@@ -22,7 +22,7 @@ the mocks the existing test file already has.
 | Spec | Models | Issue it found |
 |---|---|---|
 | `specs/preview_manager.qnt` | `PreviewManager` open / close / dispose and the async `"closed"` event | #114 |
-| `specs/shared_texture_receiver.qnt` | push-mode fan-out: slots, `pending`, held `_pending`, `SharedImport` refs | #115 |
+| `specs/shared_texture_receiver.qnt` | push-mode fan-out: slots, `pending`, held `_pending`, `SharedImport` refs; receive sources (push subscribe, fallback to poll, `_tick` drop-latest), the circuit breaker (`_recordTickError`, push rejections); `phaseOf` maps the lifecycle fields (and only them: `Tripped` = stopped with `_consecutiveErrors` at the threshold) onto the R7b phases (`Idle` / `Polling` / `Pushing` / `Tripped` / `Disposed`), `slotPhaseOf` maps each slot's `inFlight` / `pending` onto `SlotIdle` / `Sending` / `SendingQueued`; witness `deliveryNeverLeavesTripped`; bug modules per invariant; run with `--main=correct` | #115; the breaker re-tripping on an already-stopped receiver (#287, `noTripWhileStopped` fails on purpose until fixed) |
 | `specs/texture_bridge_resize.qnt` | `TextureBridge`: `resize()` rollback and the preview tap, `forwardFrames` registrations (refusals, the later `"destroyed"` event, status dedupe), the Windows preview poll timer, and the `_disposed` guards. Run with `--main=correct` / `--main=bug…` | #116 |
 | `specs/frame_source_sender.qnt` | sender plugin: plugin phase (`Open` / `Disposed`, #251), shared receiver (`Idle` / `Receiving` / `Stopped` / `Released`) and connection (`Pending` / `Attached` / `Detached`) reducers, flipY-keyed registry, re-entrant callbacks, a throwing `forwardFrames`, the circuit breaker stopping the receiver (`receiverStopsItself`), with an onError that re-enters `connect` for the same key mid-broadcast (#176, witness `neverRestartedByReentry`); bug modules per invariant | the admit-before-forward regression of the first reducer draft (caught before merge); a stopped receiver never restarting on reconnect (`bugNoRestartAfterStop`, review); a connect after plugin dispose building an unreleased receiver (`bugConnectAfterDispose`, #251) |
 | `specs/frame_source_router.qnt` | router prefix checks, longest-prefix routing, `Open` / `Disposed` reducer (dispose with throwing plugins, connect refused after dispose); bug modules per invariant | connect still routing after dispose (`bugConnectAfterDispose`, review) |
@@ -45,7 +45,7 @@ pnpm exec quint run ... --mbt                 # also print the action taken at e
 ```
 
 - To get a short trace, lower `--max-steps` until the violation is just barely still found.
-- Specs with bool consts (the `frame_source_*` ones) are run through an instance module: add `--main=correct` (must hold) or `--main=bug<Name>` (must be violated). The commands are in each spec's header.
+- Specs with bool consts (most of them now; check for `const` at the top of the module) are run through an instance module: add `--main=correct` (must hold) or `--main=bug<Name>` (must be violated). The commands are in each spec's header.
 - `quint verify` needs Apalache (Java). It is not installed here; `run` has been enough.
 
 ## Modeling recipe
