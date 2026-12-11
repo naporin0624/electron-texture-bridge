@@ -3,17 +3,18 @@
  * `createSharedTextureReceiver` (or `TextureBridge.forwardFrames`) in the main
  * process.
  *
- * `bindSharedTextureReceiver(sharedTexture)` binds Electron's single
- * `sharedTexture.setSharedTextureReceiver` slot to a consumer pool (one
+ * `bindSharedTextureReceiver(sharedTexture, { registry })` binds Electron's
+ * single `sharedTexture.setSharedTextureReceiver` slot to a consumer pool (one
  * `createMultiDispatcher` per binding) and returns a handle:
  *
  * - `consume(handlers)` — registers one consumer into that binding's pool.
  *   Purely a registration; never touches the Electron slot.
  * - `dispose()` — tears the binding down. Idempotent.
  *
- * The `sharedTexture` module is injected rather than imported so the binding
- * has an explicit owner and lifetime (and so tests can pass a fake). Binding
- * the same target twice without disposing throws
+ * Both the `sharedTexture` module and the registry of live bindings are
+ * injected rather than held in this module, so the binding has an explicit
+ * owner and lifetime (and so tests can pass fakes). Binding the same target
+ * twice through the same registry without disposing throws
  * `SharedTextureReceiverAlreadyBoundError`.
  *
  * Every active consumer receives its own `VideoFrame` per incoming imported
@@ -69,6 +70,28 @@ export interface SharedTextureConsumerRegistration {
  */
 export type SharedTextureReceiverTarget = Pick<Electron.SharedTexture, "setSharedTextureReceiver">;
 
+/**
+ * Records which targets have a live (not yet disposed) binding, so a second
+ * {@link bindSharedTextureReceiver} on the same target throws
+ * `SharedTextureReceiverAlreadyBoundError`.
+ *
+ * Create one per renderer process with
+ * {@link createSharedTextureBindingRegistry} and pass it to every bind in that
+ * process. Registries are independent: binding the same target through two
+ * registries is not detected, and Electron's slot is last-wins, so the first
+ * binding's consumers silently stop receiving frames.
+ */
+export type SharedTextureBindingRegistry = Pick<
+  WeakSet<SharedTextureReceiverTarget>,
+  "has" | "add" | "delete"
+>;
+
+/** Options for {@link bindSharedTextureReceiver}. */
+export interface BindSharedTextureReceiverOptions {
+  /** Where this binding is recorded while it is live. */
+  readonly registry: SharedTextureBindingRegistry;
+}
+
 /** Handle returned by {@link bindSharedTextureReceiver}. */
 export interface BoundSharedTextureReceiver {
   /**
@@ -99,11 +122,12 @@ type DispatchArgs = readonly [Electron.ReceivedSharedTextureData, ...unknown[]];
 type Dispatcher = MultiDispatcher<DispatchArgs, Promise<void>>;
 
 /**
- * Targets with a live (not yet disposed) binding. Keyed on the injected
- * object, so distinct targets bind independently and a disposed target can be
- * bound again.
+ * Create an empty {@link SharedTextureBindingRegistry}. Keyed on the injected
+ * target object, so distinct targets bind independently and a disposed target
+ * can be bound again.
  */
-const boundTargets = new WeakSet<SharedTextureReceiverTarget>();
+export const createSharedTextureBindingRegistry = (): SharedTextureBindingRegistry =>
+  new WeakSet<SharedTextureReceiverTarget>();
 
 const createConsumerPool = (): Dispatcher =>
   createMultiDispatcher<DispatchArgs, Promise<void>>({
@@ -181,46 +205,116 @@ const registerConsumer = (
   return { dispose: unregister };
 };
 
+/** A binding owns its consumer pool only while it is bound. */
+type BindingPhase =
+  | { readonly kind: "bound"; readonly dispatcher: Dispatcher }
+  | { readonly kind: "disposed" };
+
+/** What disposing a binding does, in the order it must happen. */
+type DisposeEffect =
+  | { readonly kind: "release-target" }
+  | { readonly kind: "reset-pool"; readonly dispatcher: Dispatcher };
+
+type DisposeStep = { readonly next: BindingPhase; readonly effects: readonly DisposeEffect[] };
+
+/**
+ * `dispose()` as a pure transition. Releasing the target first lets it be
+ * bound again even if a consumer's teardown throws; a second dispose is a no-op.
+ */
+const disposeBinding = (phase: BindingPhase): DisposeStep => {
+  switch (phase.kind) {
+    case "bound":
+      return {
+        next: { kind: "disposed" },
+        effects: [{ kind: "release-target" }, { kind: "reset-pool", dispatcher: phase.dispatcher }],
+      };
+    case "disposed":
+      return { next: phase, effects: [] };
+    default: {
+      const _exhaustive: never = phase;
+      throw new Error(`unhandled binding phase: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
+const runDisposeEffect = (
+  registry: SharedTextureBindingRegistry,
+  target: SharedTextureReceiverTarget,
+  effect: DisposeEffect,
+): void => {
+  switch (effect.kind) {
+    case "release-target":
+      registry.delete(target);
+      return;
+    case "reset-pool":
+      effect.dispatcher.reset();
+      return;
+    default: {
+      const _exhaustive: never = effect;
+      throw new Error(`unhandled dispose effect: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
+/** `consume()` on a binding: register while bound, refuse once disposed. */
+const consumeOn = (
+  phase: BindingPhase,
+  handlers: SharedTextureConsumerHandlers,
+): SharedTextureConsumerRegistration => {
+  switch (phase.kind) {
+    case "bound":
+      return registerConsumer(phase.dispatcher, handlers);
+    case "disposed":
+      throw new SharedTextureReceiverDisposedError();
+    default: {
+      const _exhaustive: never = phase;
+      throw new Error(`unhandled binding phase: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
 /**
  * Bind Electron's `sharedTexture.setSharedTextureReceiver` slot to a fresh
  * consumer pool and return a handle to register consumers and tear down.
  *
- * Call once at renderer startup with Electron's `sharedTexture` module:
+ * Call once at renderer startup with Electron's `sharedTexture` module and the
+ * process's binding registry:
  *
  * ```ts
  * import { sharedTexture } from "electron";
- * const receiver = bindSharedTextureReceiver(sharedTexture);
+ * const registry = createSharedTextureBindingRegistry();
+ * const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
  * const reg = receiver.consume({ onFrame: ({ videoFrame }) => draw(videoFrame) });
  * ```
  *
  * @throws {SharedTextureReceiverAlreadyBoundError} `target` already has a live
- * binding (dispose it first).
+ * binding in `registry` (dispose it first).
  *
  * @experimental Requires Electron 40+ `sharedTexture` module.
  */
 export const bindSharedTextureReceiver = (
   target: SharedTextureReceiverTarget,
+  { registry }: BindSharedTextureReceiverOptions,
 ): BoundSharedTextureReceiver => {
-  if (boundTargets.has(target)) throw new SharedTextureReceiverAlreadyBoundError();
+  if (registry.has(target)) throw new SharedTextureReceiverAlreadyBoundError();
 
   const dispatcher = createConsumerPool();
   installReceiver(target, dispatcher);
   // Mark as bound only after the install succeeded, so a throwing
   // `setSharedTextureReceiver` does not leave the target permanently locked.
-  boundTargets.add(target);
+  registry.add(target);
 
-  let disposed = false;
+  // The handle's only lifecycle state; `dispose()` is its sole assignment.
+  let phase: BindingPhase = { kind: "bound", dispatcher };
 
   return {
     consume(handlers) {
-      if (disposed) throw new SharedTextureReceiverDisposedError();
-      return registerConsumer(dispatcher, handlers);
+      return consumeOn(phase, handlers);
     },
     dispose() {
-      if (disposed) return;
-      disposed = true;
-      boundTargets.delete(target);
-      dispatcher.reset();
+      const { next, effects } = disposeBinding(phase);
+      phase = next;
+      for (const effect of effects) runDisposeEffect(registry, target, effect);
     },
   };
 };

@@ -53,6 +53,7 @@ describe("preview-preload.js", () => {
 
   it("binds through bindSharedTextureReceiver instead of the raw Electron slot", () => {
     expect(preload).toContain("bindSharedTextureReceiver(");
+    expect(preload).toContain("createSharedTextureBindingRegistry(");
     expect(preload).not.toMatch(/\.setSharedTextureReceiver\(/);
   });
 

@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { bindSharedTextureReceiver } from "../client/shared-texture-consumer";
+import {
+  bindSharedTextureReceiver,
+  createSharedTextureBindingRegistry,
+} from "../client/shared-texture-consumer";
 import {
   SharedTextureReceiverAlreadyBoundError,
   SharedTextureReceiverDisposedError,
@@ -52,10 +55,11 @@ const installedCallback = (target: FakeTarget): ReceiverCallback => {
 /** Bind a fresh target and return both the handle and a frame-delivery helper. */
 const setup = () => {
   const target = makeTarget();
-  const bound = bindSharedTextureReceiver(target);
+  const registry = createSharedTextureBindingRegistry();
+  const bound = bindSharedTextureReceiver(target, { registry });
   const deliver = (data: Electron.ReceivedSharedTextureData, ...args: unknown[]) =>
     installedCallback(target)(data, ...args);
-  return { target, bound, deliver };
+  return { target, registry, bound, deliver };
 };
 
 /** A promise the test resolves by hand, to hold an async consumer open. */
@@ -80,16 +84,18 @@ describe("bindSharedTextureReceiver — binding lifecycle", () => {
   });
 
   it("throws SharedTextureReceiverAlreadyBoundError when the same target is bound twice", () => {
-    const { target } = setup();
-    expect(() => bindSharedTextureReceiver(target)).toThrow(SharedTextureReceiverAlreadyBoundError);
+    const { target, registry } = setup();
+    expect(() => bindSharedTextureReceiver(target, { registry })).toThrow(
+      SharedTextureReceiverAlreadyBoundError,
+    );
     // The failed bind must not overwrite the existing callback.
     expect(target.setSharedTextureReceiver).toHaveBeenCalledTimes(1);
   });
 
   it("the already-bound error has a stable name", () => {
-    const { target } = setup();
+    const { target, registry } = setup();
     try {
-      bindSharedTextureReceiver(target);
+      bindSharedTextureReceiver(target, { registry });
       expect.unreachable("second bind should throw");
     } catch (err) {
       expect(err).toBeInstanceOf(SharedTextureReceiverAlreadyBoundError);
@@ -107,11 +113,11 @@ describe("bindSharedTextureReceiver — binding lifecycle", () => {
   });
 
   it("allows re-binding the same target after dispose (Electron last-wins replaces the callback)", async () => {
-    const { target, bound } = setup();
+    const { target, registry, bound } = setup();
     const firstCallback = installedCallback(target);
     bound.dispose();
 
-    const rebound = bindSharedTextureReceiver(target);
+    const rebound = bindSharedTextureReceiver(target, { registry });
     expect(target.setSharedTextureReceiver).toHaveBeenCalledTimes(2);
     expect(installedCallback(target)).not.toBe(firstCallback);
 
@@ -153,14 +159,16 @@ describe("bindSharedTextureReceiver — binding lifecycle", () => {
   });
 
   it("a stale handle's dispose() after re-bind does not unbind the new handle", () => {
-    const { target, bound } = setup();
+    const { target, registry, bound } = setup();
     bound.dispose();
-    const rebound = bindSharedTextureReceiver(target);
+    const rebound = bindSharedTextureReceiver(target, { registry });
 
     bound.dispose();
 
     // The target is still bound by `rebound`, so a third bind must still throw.
-    expect(() => bindSharedTextureReceiver(target)).toThrow(SharedTextureReceiverAlreadyBoundError);
+    expect(() => bindSharedTextureReceiver(target, { registry })).toThrow(
+      SharedTextureReceiverAlreadyBoundError,
+    );
     expect(() => rebound.consume({ onFrame: vi.fn() }).dispose()).not.toThrow();
     rebound.dispose();
   });
@@ -196,6 +204,73 @@ describe("bindSharedTextureReceiver — binding lifecycle", () => {
     reg.dispose();
     bound.consume({ onFrame: vi.fn() }).dispose();
     expect(target.setSharedTextureReceiver).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("bindSharedTextureReceiver — injected registry", () => {
+  it("each createSharedTextureBindingRegistry() call returns a fresh, independent registry", () => {
+    expect(createSharedTextureBindingRegistry()).not.toBe(createSharedTextureBindingRegistry());
+  });
+
+  it("records the live binding in the injected registry and removes it on dispose", () => {
+    const { target, registry, bound } = setup();
+    expect(registry.has(target)).toBe(true);
+    bound.dispose();
+    expect(registry.has(target)).toBe(false);
+  });
+
+  it("does not record the target when setSharedTextureReceiver throws", () => {
+    const target = makeTarget();
+    target.setSharedTextureReceiver.mockImplementationOnce(() => {
+      throw new Error("install failed");
+    });
+    const registry = createSharedTextureBindingRegistry();
+    expect(() => bindSharedTextureReceiver(target, { registry })).toThrow("install failed");
+    expect(registry.has(target)).toBe(false);
+    expect(() => bindSharedTextureReceiver(target, { registry }).dispose()).not.toThrow();
+  });
+
+  it("a second registry on the same target is last-wins: the first binding's consumers stop receiving", async () => {
+    const target = makeTarget();
+    const first = bindSharedTextureReceiver(target, {
+      registry: createSharedTextureBindingRegistry(),
+    });
+    const firstOnFrame = vi.fn();
+    first.consume({ onFrame: firstOnFrame });
+
+    // Not guarded: registries are independent, so this does not throw.
+    const second = bindSharedTextureReceiver(target, {
+      registry: createSharedTextureBindingRegistry(),
+    });
+    const secondOnFrame = vi.fn();
+    second.consume({ onFrame: secondOnFrame });
+
+    expect(target.setSharedTextureReceiver).toHaveBeenCalledTimes(2);
+    const imported = makeMockImported();
+    await installedCallback(target)(makeMockData(imported));
+    await flush();
+
+    expect(firstOnFrame).not.toHaveBeenCalled();
+    expect(secondOnFrame).toHaveBeenCalledTimes(1);
+    first.dispose();
+    second.dispose();
+  });
+
+  it("disposing a binding in one registry does not free the target in another", () => {
+    const target = makeTarget();
+    const registryA = createSharedTextureBindingRegistry();
+    const registryB = createSharedTextureBindingRegistry();
+    const inA = bindSharedTextureReceiver(target, { registry: registryA });
+    const inB = bindSharedTextureReceiver(target, { registry: registryB });
+
+    inA.dispose();
+
+    expect(registryA.has(target)).toBe(false);
+    expect(registryB.has(target)).toBe(true);
+    expect(() => bindSharedTextureReceiver(target, { registry: registryB })).toThrow(
+      SharedTextureReceiverAlreadyBoundError,
+    );
+    inB.dispose();
   });
 });
 

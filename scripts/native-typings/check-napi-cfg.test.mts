@@ -264,7 +264,7 @@ describe("checkNapiCfg", () => {
       p.endsWith(".rs"),
     );
     expect([...reached].toSorted()).toEqual(onDisk.toSorted());
-    expect(reached.size).toBe(17);
+    expect(reached.size).toBe(19);
   });
 });
 

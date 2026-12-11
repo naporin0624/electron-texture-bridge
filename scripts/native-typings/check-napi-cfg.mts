@@ -1,7 +1,7 @@
 /**
  * Fails when a `#[napi]` export of packages/native can differ between Linux and macOS/Windows (#231).
  *
- * CI generates packages/native/index.d.ts on Linux (#223), so an export behind `#[cfg(target_os = …)]`, or
+ * CI generates packages/native/native.d.ts on Linux (#223), so an export behind `#[cfg(target_os = …)]`, or
  * inside a cfg-gated `mod` / `impl`, would be missing from those typings — and a stale or missing entry for it
  * would go unnoticed. Platform differences belong inside function bodies or behind non-`#[napi]` helpers.
  *
@@ -42,7 +42,7 @@ export type ReadFile = (path: string) => string | undefined;
 const RULE = ".claude/rules/native-napi-exports.md";
 
 const WHY =
-  "Any non-test cfg on a #[napi] export is rejected — target_os, but also debug_assertions, feature, unix and the like. CI generates packages/native/index.d.ts from a single Linux build (#223), so an export whose cfg can be false in that build (another OS, another profile, a feature it does not enable) is missing from or differs in the typings, and nothing shows a diff. Only test cfgs are allowed, because test builds never produce the typings. Keep #[napi] exports unconditional: put the difference inside the function body or behind a non-#[napi] helper.";
+  "Any non-test cfg on a #[napi] export is rejected — target_os, but also debug_assertions, feature, unix and the like. CI generates packages/native/native.d.ts from a single Linux build (#223), so an export whose cfg can be false in that build (another OS, another profile, a feature it does not enable) is missing from or differs in the typings, and nothing shows a diff. Only test cfgs are allowed, because test builds never produce the typings. Keep #[napi] exports unconditional: put the difference inside the function body or behind a non-#[napi] helper.";
 
 const FAIL_CLOSED =
   "The checker fails closed: code it cannot read could hide a cfg-gated #[napi] export.";

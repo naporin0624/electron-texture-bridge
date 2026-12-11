@@ -58,6 +58,18 @@ fn build_windows(vendor_dir: &std::path::Path) {
         println!("cargo:rustc-link-lib={lib}");
     }
 
+    // SpoutUtils.h imports TaskDialogIndirect / LoadIconMetric from comctl32 v6
+    // (by ordinal) and requests Common-Controls v6 with a
+    // `#pragma comment(linker, "/manifestdependency:...")`. Without an
+    // embedded manifest that request only lands in a side-by-side
+    // `.dll.manifest`, which the loader ignores for a DLL, so a host whose own
+    // manifest lacks Common-Controls v6 (plain node.exe; Electron has it)
+    // binds comctl32 v5 and fails with "The operating system cannot run %1."
+    // (#306). Embedding puts the manifest at resource ID 2, which the loader
+    // activates before resolving the addon's static imports.
+    println!("cargo:rustc-cdylib-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-cdylib-link-arg=/MANIFESTUAC:NO");
+
     let bench_libs = std::iter::once("spout_bridge").chain(system_libs);
     link_benches(
         &bench_libs

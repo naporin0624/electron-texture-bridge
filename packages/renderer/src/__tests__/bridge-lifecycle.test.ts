@@ -31,6 +31,7 @@ vi.mock("@napolab/texture-bridge-core", () => ({
 }));
 
 vi.mock("@napolab/texture-bridge-core/electron", () => ({
+  importTexture: vi.fn(),
   forwardSharedTexture: vi.fn(async () => undefined),
 }));
 
@@ -320,7 +321,7 @@ describe("TextureBridgeImpl.openPreview / closePreview", () => {
 
     expect(previewInstances).toHaveLength(1);
     const [instance] = previewInstances;
-    expect(instance?.args).toEqual([1920, 1080, { title: "P" }]);
+    expect(instance?.args).toEqual([1920, 1080, { title: "P" }, expect.any(Function)]);
     expect(instance?.open).toHaveBeenCalledTimes(2);
   });
 

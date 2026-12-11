@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lets `napi build --dts` produce packages/native/index.d.ts without building
+# Lets `napi build --dts` produce packages/native/native.d.ts without building
 # the addon, so CI can check the committed typings on ubuntu (#223).
 #
 # Pass this script as `CARGO=` to `napi build`. napi-rs v2's `type-def`
@@ -15,7 +15,7 @@
 # only), so a failing `cargo check` is reported but not fatal. What gates the
 # result is the type definition file: if it is empty, nothing was expanded and
 # this script fails. A syntax error that stops expansion half way shows up as
-# a diff against the committed index.d.ts.
+# a diff against the committed native.d.ts.
 #
 # napi then copies the build artifact next to the package, so an empty
 # placeholder is left where it looks for one. Only `build` is rewritten; any
