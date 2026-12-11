@@ -1349,6 +1349,19 @@ mod tests {
     // - Read-only methods call `self.phase.receiver().map_or(default, ...)` → safe defaults
     // `TextureSender` still uses the Option<Inner> pattern (`stop()` takes it).
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn a_push_frame_hands_push_delivery_its_native_handle() {
+        use push_delivery::PushedFrame;
+        let frame = PushFrame {
+            handle: 0x1234_5678,
+            width: 1,
+            height: 1,
+            pixel_format: "bgra".to_string(),
+        };
+        assert_eq!(frame.handle(), 0x1234_5678);
+    }
+
     // ---- parse_senders_json tests ----
 
     #[test]
