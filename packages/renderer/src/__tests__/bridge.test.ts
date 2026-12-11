@@ -565,7 +565,48 @@ describe("TextureBridgeImpl.resize — OSR scale policy", () => {
     // The rolled-back sender is functional: a subsequent resize succeeds.
     expect(() => bridge.resize(1024, 512)).not.toThrow();
   });
+
+  it("disposes the bridge and reports both errors when the rollback sender also fails (#116)", () => {
+    const original = new TextureSender("t", 16, 9);
+    const bridge = new TextureBridgeImpl(
+      new BrowserWindow(),
+      original,
+      null,
+      baseOpts,
+      "unit-scale",
+    );
+    const onDisposed = vi.fn();
+    bridge.on("disposed", onDisposed);
+
+    // Both the new sender and the rollback sender fail to construct.
+    senderCtorBehavior.throwsRemaining = 2;
+    const thrown = captureThrow(() => bridge.resize(1280, 720));
+
+    expect(thrown).toBeInstanceOf(AggregateError);
+    if (!(thrown instanceof AggregateError)) return;
+    expect(thrown.errors).toHaveLength(2);
+    const [first, rollback] = thrown.errors;
+    expect(first).toBeInstanceOf(Error);
+    expect(rollback).toBeInstanceOf(Error);
+    // errors[1] is the rollback construction's own failure, not the original.
+    expect(rollback).not.toBe(first);
+    expect(thrown.cause).toBe(first);
+
+    // No live bridge is left holding the sender resize() stopped.
+    expect(bridge.isDisposed).toBe(true);
+    expect(onDisposed).toHaveBeenCalledTimes(1);
+    expect(original.stop).toHaveBeenCalled();
+  });
 });
+
+const captureThrow = (run: () => void): unknown => {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the call to throw");
+};
 
 describe("createTextureBridge — OSR scale policy wiring", () => {
   const withElectronMajor = async (version: string, run: () => Promise<void>): Promise<void> => {

@@ -58,8 +58,13 @@ module texture_bridge_resize {
   pure def freshSender(st: State): State =
     applyTap({ ...st, senderStopped: false, senderHasTap: false, appliedPreview: false })
 
+  // dispose(): the sender is stopped and the tap detached.
+  pure def disposeState(st: State): State =
+    { ...st, disposed: true, senderStopped: true, senderHasTap: false, appliedPreview: false }
+
   // resize(): stop the old sender, build a new one; on failure rebuild one
-  // with the previous size; if that throws too, the exception escapes.
+  // with the previous size; if that throws too, the bridge disposes itself
+  // (#116) and the AggregateError escapes.
   action resize = all {
     not(s.disposed),
     nondet newOk = Set(true, false).oneOf()
@@ -68,7 +73,7 @@ module texture_bridge_resize {
     s' =
       if (newOk) freshSender(stopped)
       else if (fallbackOk) freshSender(stopped)
-      else stopped, // createSender(prev) threw: this.sender is the stopped one
+      else disposeState(stopped), // createSender(prev) threw too
   }
 
   // handlePaint(): sendTextureFromPaintEvent throws on a stopped sender and
@@ -80,7 +85,7 @@ module texture_bridge_resize {
 
   action dispose = all {
     not(s.disposed),
-    s' = { ...s, disposed: true, senderStopped: true, senderHasTap: false, appliedPreview: false },
+    s' = disposeState(s),
   }
 
   action step = any { addPreview, removePreview, resize, paint, dispose }

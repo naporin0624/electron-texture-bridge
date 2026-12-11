@@ -259,6 +259,41 @@ describe("TextureBridgeImpl.forwardPreviewFrames", () => {
     );
   });
 
+  it("disposes the bridge with the tap cleared when resize() cannot rebuild any sender (#116)", () => {
+    const newSenderError = new Error("new sender failed");
+    const rollbackError = new Error("rollback sender failed");
+    const failures = [newSenderError, rollbackError];
+    const createSender = (): Sender => {
+      const failure = failures.shift();
+      if (failure) throw failure;
+      return new TextureSender("t", 1, 1);
+    };
+    const first = new TextureSender("t", 1920, 1080);
+    const bridge = new TextureBridgeImpl(
+      new BrowserWindow(),
+      first,
+      null,
+      baseOpts,
+      "unit-scale",
+      createSender,
+    );
+    const target = makeTarget();
+    const forward = bridge.forwardPreviewFrames(target.wc, { width: 384, height: 216 });
+    expect(forward.active).toBe(true);
+
+    const thrown = captureThrow(() => bridge.resize(1280, 720));
+
+    expect(thrown).toBeInstanceOf(AggregateError);
+    if (!(thrown instanceof AggregateError)) return;
+    expect(thrown.errors).toEqual([newSenderError, rollbackError]);
+    expect(thrown.cause).toBe(newSenderError);
+    expect(bridge.isDisposed).toBe(true);
+    // The registration ends with the bridge instead of claiming a tap on the
+    // stopped sender, and a same-bounds registration is not silently "active".
+    expect(forward.active).toBe(false);
+    expect(bridge.forwardPreviewFrames(target.wc, { width: 384, height: 216 }).active).toBe(false);
+  });
+
   it("drops frames that arrive after dispose and disables the tap before stopping", () => {
     const sender = new TextureSender("t", 1920, 1080);
     const bridge = makeBridge(sender);
@@ -553,3 +588,12 @@ describe("TextureBridgeImpl preview polling (Windows readback)", () => {
     expect(errors).toEqual([]);
   });
 });
+
+const captureThrow = (run: () => void): unknown => {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the call to throw");
+};
