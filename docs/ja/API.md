@@ -578,9 +578,12 @@ try {
 }
 
 // `using` 宣言で使うための Symbol.dispose にも対応しています。
-// Node.js 22+（または Symbol.dispose 対応ランタイム）と、
-// tsconfig.json の `"lib": ["ESNext.Disposable"]` が必要です。
-// ランタイムの Symbol.dispose パッチには @napolab/texture-bridge-core からインポートしてください。
+// native アドオンが読み込まれるときに、TextureSender と TextureReceiver に
+// [Symbol.dispose]()（stop() と同じ）を定義します。そのため
+// @napolab/texture-bridge と @napolab/texture-bridge-core のどちらから import しても使えます。
+// Symbol.dispose のあるランタイム（Node.js 20+ / Electron 29+）が必要です。無いランタイムでは定義されません。
+// 型定義が Symbol.dispose を参照するので、skipLibCheck を使わない場合は
+// tsconfig.json に `"lib": ["ESNext.Disposable"]`（または Symbol.dispose を宣言する @types/node）が必要です。
 using sender = new TextureSender("MyApp", 1920, 1080);
 ```
 

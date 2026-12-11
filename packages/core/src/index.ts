@@ -17,30 +17,6 @@ import type {
   PaintDefect,
 } from "./types";
 
-// Attach Symbol.dispose to native classes so `using` declarations work.
-// napi-rs cannot expose symbol-named methods, so we patch the prototypes here.
-// `function` expressions (not arrows) are required for the `this` binding.
-if (typeof Symbol.dispose === "symbol") {
-  TextureSender.prototype[Symbol.dispose] = function (this: InstanceType<typeof TextureSender>) {
-    this.stop();
-  };
-  TextureReceiver.prototype[Symbol.dispose] = function (
-    this: InstanceType<typeof TextureReceiver>,
-  ) {
-    this.stop();
-  };
-}
-
-// Augment native class types with Symbol.dispose (added at runtime above).
-declare module "@napolab/texture-bridge" {
-  interface TextureSender {
-    [Symbol.dispose](): void;
-  }
-  interface TextureReceiver {
-    [Symbol.dispose](): void;
-  }
-}
-
 export { TextureSender, TextureReceiver, closeNativeHandle, getPlatform, listSenders };
 export { TextureSendError } from "./errors";
 export type {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 const mockSend = vi.fn();
 const mockSendSurface = vi.fn();
@@ -59,40 +59,27 @@ describe("core re-exports", () => {
 });
 
 describe("Symbol.dispose", () => {
-  beforeEach(() => {
-    // The patch mutates the native classes' prototypes, which outlive a
-    // single evaluation of ../index. Re-evaluate the mock and ../index so
-    // each test sees only what this evaluation of the patch installed.
+  // The native addon defines [Symbol.dispose] on its classes when it loads
+  // (#261). Importing core must not patch the native prototypes.
+  it("importing core leaves the native prototypes untouched", async () => {
     vi.resetModules();
-    mockStop.mockReset();
-    mockReceiverStop.mockReset();
+    const { TextureSender, TextureReceiver } = await import("../index");
+
+    expect(Object.getOwnPropertySymbols(TextureSender.prototype)).not.toContain(Symbol.dispose);
+    expect(Object.getOwnPropertySymbols(TextureReceiver.prototype)).not.toContain(Symbol.dispose);
   });
 
-  it("TextureSender[Symbol.dispose]() calls stop()", async () => {
-    const { TextureSender } = await import("../index");
-    const sender = new TextureSender("Test", 1920, 1080);
+  // Checked by `pnpm typecheck`: the hand-written typings entry of the native
+  // package declares the method that the addon defines at load time.
+  it("the native typings declare [Symbol.dispose] on both classes", async () => {
+    const { TextureSender, TextureReceiver } = await import("../index");
 
-    sender[Symbol.dispose]();
-
-    expect(mockStop).toHaveBeenCalledTimes(1);
-  });
-
-  it("TextureReceiver[Symbol.dispose]() calls stop()", async () => {
-    const { TextureReceiver } = await import("../index");
-    const receiver = new TextureReceiver("Test", "App", "uuid");
-
-    receiver[Symbol.dispose]();
-
-    expect(mockReceiverStop).toHaveBeenCalledTimes(1);
-  });
-
-  it("a `using` declaration stops the sender at the end of its scope", async () => {
-    const { TextureSender } = await import("../index");
-    {
-      using _sender = new TextureSender("Test", 1920, 1080);
-      expect(mockStop).not.toHaveBeenCalled();
-    }
-    expect(mockStop).toHaveBeenCalledTimes(1);
+    expectTypeOf<InstanceType<typeof TextureSender>[typeof Symbol.dispose]>().toEqualTypeOf<
+      () => void
+    >();
+    expectTypeOf<InstanceType<typeof TextureReceiver>[typeof Symbol.dispose]>().toEqualTypeOf<
+      () => void
+    >();
   });
 });
 

@@ -68,7 +68,8 @@ bridge.dispose(); // now deterministic
 **`using` 宣言**（Node.js 22+、`"lib": ["ESNext.Disposable"]`）：
 
 ```typescript
-// Import from @napolab/texture-bridge-core for Symbol.dispose support
+// @napolab/texture-bridge と @napolab/texture-bridge-core のどちらからでも使える:
+// native アドオンが読み込み時にクラスへ [Symbol.dispose]() を定義する
 using sender = new TextureSender("MyApp", 1920, 1080);
 // resources automatically released at end of scope
 ```

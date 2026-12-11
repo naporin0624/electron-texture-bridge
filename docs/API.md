@@ -702,9 +702,13 @@ try {
 }
 
 // Also supports Symbol.dispose for use with `using` declarations.
-// Requires Node.js 22+ (or a runtime with Symbol.dispose support) and
-// `"lib": ["ESNext.Disposable"]` in your tsconfig.json.
-// Import from @napolab/texture-bridge-core for runtime Symbol.dispose patching.
+// The native addon defines [Symbol.dispose]() (same as stop()) on
+// TextureSender and TextureReceiver when it loads, so this works whether you
+// import @napolab/texture-bridge or @napolab/texture-bridge-core.
+// Requires a runtime with Symbol.dispose (Node.js 20+ / Electron 29+); on one
+// without it, the method is not defined. The typings name Symbol.dispose, so
+// TypeScript needs `"lib": ["ESNext.Disposable"]` (or @types/node, which
+// declares it) unless you use `skipLibCheck`.
 using sender = new TextureSender("MyApp", 1920, 1080);
 ```
 
