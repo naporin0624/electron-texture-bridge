@@ -77,6 +77,14 @@ jobs:
       - name: Native bench build
         run: cargo bench --no-run --manifest-path packages/native/Cargo.toml
 
+      # Starts each bench executable and runs every benchmark body once
+      # (criterion's --test mode, no measuring), reusing the binaries built
+      # above. Catches what --no-run cannot: a bench that fails to load its
+      # native libraries (rpath / framework / DLL) or fails at Syphon/Spout
+      # init. About a second.
+      - name: Native bench run (one iteration each)
+        run: cargo bench --manifest-path packages/native/Cargo.toml -- --test
+
       - name: Build native addon
         run: pnpm build:native
 
@@ -169,6 +177,14 @@ jobs:
       # Compiles and links the criterion benches (pre-push A/B) without running them.
       - name: Native bench build
         run: cargo bench --no-run --manifest-path packages/native/Cargo.toml
+
+      # Starts each bench executable and runs every benchmark body once
+      # (criterion's --test mode, no measuring), reusing the binaries built
+      # above. Catches what --no-run cannot: a bench that fails to load its
+      # native libraries (rpath / framework / DLL) or fails at Syphon/Spout
+      # init. About a second.
+      - name: Native bench run (one iteration each)
+        run: cargo bench --manifest-path packages/native/Cargo.toml -- --test
 
       - name: Build native addon
         run: pnpm build:native
