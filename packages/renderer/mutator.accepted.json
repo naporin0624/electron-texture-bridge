@@ -84,7 +84,7 @@
     "where": "src/discovery.ts:77:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   },
   "1oqvhonsecp": {
-    "reason": "exhaustive never default over TargetSlot (PrimarySlot | ForwardSlot): slots are built only inside SharedTextureReceiver (the primary slot in its constructor, forward slots in its forward path) and the slot types are not exported, so no runtime value reaches this branch",
+    "reason": "exhaustive never default over TargetSlot (PrimarySlot | ForwardSlot): slots are built only inside SharedTextureReceiverBridgeImpl in shared-texture-receiver.ts (the primary slot in its constructor, forward slots in its forward path) and the slot types are not exported, so no runtime value reaches this branch",
     "where": "src/shared-texture-receiver.ts:855:29 `unhandled slot: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "1rbcgw6lznz": {
@@ -108,11 +108,11 @@
     "where": "src/shared-texture-receiver-phase.ts:331:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "1vel3w0g8kz": {
-    "reason": "exhaustive never default over TargetSlot (PrimarySlot | ForwardSlot): slots are built only inside SharedTextureReceiver (the primary slot in its constructor, forward slots in its forward path) and the slot types are not exported, so no runtime value reaches this branch",
+    "reason": "exhaustive never default over TargetSlot (PrimarySlot | ForwardSlot): slots are built only inside SharedTextureReceiverBridgeImpl in shared-texture-receiver.ts (the primary slot in its constructor, forward slots in its forward path) and the slot types are not exported, so no runtime value reaches this branch",
     "where": "src/shared-texture-receiver.ts:853:20 { const _exhaustive: never = slot; throw new Error(`unhandl… -> {}"
   },
   "1xge7gjuccf": {
-    "reason": "exhaustive never default: PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported; bridge.ts is its only importer), so no public input can carry an unknown kind (#266); unreachable for every typed value",
+    "reason": "exhaustive never default: PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported from the package entry points index / client / worker-protocol; bridge.ts is its only non-test importer), so no public input can carry an unknown kind (#266); unreachable for every typed value",
     "where": "src/preview-manager-phase.ts:230:23 `unhandled preview event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "1xj40d3gkd2": {
@@ -120,7 +120,7 @@
     "where": "src/shared-texture-receiver.ts:587:27 `unhandled slot effect: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "1z8g7pu54oj": {
-    "reason": "exhaustive never default: PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported; bridge.ts is its only importer), so no public input can carry an unknown kind (#266); unreachable for every typed value",
+    "reason": "exhaustive never default: PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported from the package entry points index / client / worker-protocol; bridge.ts is its only non-test importer), so no public input can carry an unknown kind (#266); unreachable for every typed value",
     "where": "src/preview-manager-phase.ts:136:23 `unhandled preview event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "1zncy1fkjuo": {
@@ -168,11 +168,11 @@
     "where": "src/receiver-lifecycle.ts:77:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "2fkrewivjwu": {
-    "reason": "exhaustive never default: PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported; bridge.ts is its only importer), so no public input can carry an unknown kind (#266); unreachable for every typed value",
+    "reason": "exhaustive never default: PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported from the package entry points index / client / worker-protocol; bridge.ts is its only non-test importer), so no public input can carry an unknown kind (#266); unreachable for every typed value",
     "where": "src/preview-manager.ts:179:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   },
   "2g5rkgw6rsy": {
-    "reason": "exhaustive never default: PreviewPhase / PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported), so no public input can carry an unknown kind (#266); unreachable for every typed value",
+    "reason": "exhaustive never default: PreviewPhase / PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported from the package entry points index / client / worker-protocol), so no public input can carry an unknown kind (#266); unreachable for every typed value",
     "where": "src/preview-manager-phase.ts:232:23 `unhandled preview phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "2gkftoj13at": {
@@ -188,7 +188,7 @@
     "where": "src/frame-source/sender.ts:138:23 \"sender frame source: a connect resolved no receiver\" -> \"\""
   },
   "4ti6v6m2q9": {
-    "reason": "exhaustive never default: PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported; bridge.ts is its only importer), so no public input can carry an unknown kind (#266); unreachable for every typed value",
+    "reason": "exhaustive never default: PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported from the package entry points index / client / worker-protocol; bridge.ts is its only non-test importer), so no public input can carry an unknown kind (#266); unreachable for every typed value",
     "where": "src/preview-manager.ts:181:25 `unhandled preview effect: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "4ylr18ohzl": {
@@ -196,11 +196,11 @@
     "where": "src/bridge.ts:76:36 \"\" -> \"Stryker was here!\""
   },
   "7qk617k6fc": {
-    "reason": "exhaustive never default: PreviewPhase / PreviewFailure values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported), so no public input can carry an unknown kind (#266); unreachable for every typed value",
+    "reason": "exhaustive never default: PreviewPhase / PreviewFailure values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported from the package entry points index / client / worker-protocol), so no public input can carry an unknown kind (#266); unreachable for every typed value",
     "where": "src/preview-manager-phase.ts:317:23 `unhandled preview failure: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "9b859xpnjh": {
-    "reason": "exhaustive never default: PreviewPhase / PreviewFailure values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported), so no public input can carry an unknown kind (#266); unreachable for every typed value",
+    "reason": "exhaustive never default: PreviewPhase / PreviewFailure values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported from the package entry points index / client / worker-protocol), so no public input can carry an unknown kind (#266); unreachable for every typed value",
     "where": "src/preview-manager-phase.ts:338:23 `unhandled preview phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "9o0aimfcxs": {
@@ -244,7 +244,7 @@
     "where": "src/shared-texture-receiver.ts:754:16 { const _exhaustive: never = route; throw new Error(`unhand… -> {}"
   },
   "j9qjd4fdge": {
-    "reason": "exhaustive never default: PreviewPhase / PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported), so no public input can carry an unknown kind (#266); unreachable for every typed value",
+    "reason": "exhaustive never default: PreviewPhase / PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported from the package entry points index / client / worker-protocol), so no public input can carry an unknown kind (#266); unreachable for every typed value",
     "where": "src/preview-manager-phase.ts:216:23 `unhandled preview phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "kp50x1la19": {
@@ -268,7 +268,7 @@
     "where": "src/frame-source/shared-receiver.ts:498:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "pyfr0bcxoa": {
-    "reason": "exhaustive never default: PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported; bridge.ts is its only importer), so no public input can carry an unknown kind (#266); unreachable for every typed value",
+    "reason": "exhaustive never default: PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported from the package entry points index / client / worker-protocol; bridge.ts is its only non-test importer), so no public input can carry an unknown kind (#266); unreachable for every typed value",
     "where": "src/preview-manager-phase.ts:267:23 `unhandled preview event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "t72d3bajcb": {
