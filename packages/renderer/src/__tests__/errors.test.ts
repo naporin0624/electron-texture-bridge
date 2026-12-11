@@ -3,6 +3,7 @@ import {
   FrameReceiveError,
   FrameSourceNotFoundError,
   FrameSourcePrefixConflictError,
+  FrameSourceRouterDisposedError,
   ReceiverStoppedError,
   SharedTextureReceiverAlreadyBoundError,
   SharedTextureReceiverDisposedError,
@@ -78,6 +79,15 @@ describe("renderer error classes", () => {
     expect(error.name).toBe("FrameSourceNotFoundError");
     expect(error.ref).toBe("local:missing");
     expect(error.message).toBe('frame source "local:missing" was not found');
+  });
+
+  it("FrameSourceRouterDisposedError names the ref connected after dispose", () => {
+    const error = new FrameSourceRouterDisposedError("sender:Resolume");
+    expect(error.name).toBe("FrameSourceRouterDisposedError");
+    expect(error.ref).toBe("sender:Resolume");
+    expect(error.message).toBe(
+      'frame source router has been disposed; cannot connect "sender:Resolume"',
+    );
   });
 
   it("FrameSourcePrefixConflictError distinguishes empty and duplicate prefixes", () => {

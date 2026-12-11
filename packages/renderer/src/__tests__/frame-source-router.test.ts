@@ -1,9 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { WebContents } from "electron";
+
+// The entry-point export check imports ../index, which loads Electron and
+// the native addon; stub them like frame-source-sender.test.ts does.
+vi.mock("electron", () => ({ sharedTexture: {} }));
+vi.mock("@napolab/texture-bridge-core", () => ({
+  TextureReceiver: class {},
+  closeNativeHandle: vi.fn(),
+  listSenders: vi.fn(() => []),
+}));
+
 import { createFrameSourceRouter } from "../frame-source/router";
 import type { FrameSourcePlugin, FrameSourcePluginItem } from "../frame-source/types";
-import { FrameSourcePrefixConflictError, UnknownFrameSourceError } from "../errors";
+import {
+  FrameSourcePrefixConflictError,
+  FrameSourceRouterDisposedError,
+  UnknownFrameSourceError,
+} from "../errors";
 import type { FrameForward } from "../types";
 
 const targetStub: unknown = {};
@@ -153,6 +167,21 @@ describe("createFrameSourceRouter", () => {
     expect(() => router.dispose()).toThrow("a failed");
     expect(() => router.dispose()).not.toThrow();
     expect(plugin.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("throws FrameSourceRouterDisposedError on connect after dispose, without routing", () => {
+    const plugin = fakePlugin("a:");
+    const router = createFrameSourceRouter([plugin]);
+    router.dispose();
+
+    expect(() => router.connect("a:x", target)).toThrow(new FrameSourceRouterDisposedError("a:x"));
+    expect(() => router.connect("nope:x", target)).toThrow(FrameSourceRouterDisposedError);
+    expect(plugin.connect).not.toHaveBeenCalled();
+  });
+
+  it("exports FrameSourceRouterDisposedError from the package entry point", async () => {
+    const entry = await import("../index");
+    expect(entry.FrameSourceRouterDisposedError).toBe(FrameSourceRouterDisposedError);
   });
 
   it("does not require plugins to implement dispose", () => {

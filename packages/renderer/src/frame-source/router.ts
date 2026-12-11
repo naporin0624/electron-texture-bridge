@@ -1,6 +1,10 @@
 import type { WebContents } from "electron";
 import { Result, err, ok } from "neverthrow";
-import { FrameSourcePrefixConflictError, UnknownFrameSourceError } from "../errors";
+import {
+  FrameSourcePrefixConflictError,
+  FrameSourceRouterDisposedError,
+  UnknownFrameSourceError,
+} from "../errors";
 import { toError } from "../to-error";
 import type { FrameForward } from "../types";
 import { createRunner } from "./runner";
@@ -86,11 +90,19 @@ const listPlugin = (
     .map((items) => toEntries(plugin, items))
     .unwrapOr([]);
 
-/**
- * Run one effect; a throwing plugin becomes `err`, so the rest still run.
- * `RouterEffect` has a single variant, so there is nothing to branch on.
- */
-const runRouterEffect = (effect: RouterEffect): Result<void, Error> => safeDispose(effect.plugin);
+/** Run one effect; a throwing plugin becomes `err`, so the rest still run. */
+const runRouterEffect = (effect: RouterEffect): Result<void, Error> => {
+  switch (effect.kind) {
+    case "dispose-plugin":
+      return safeDispose(effect.plugin);
+    case "refuse-connect":
+      return err(new FrameSourceRouterDisposedError(effect.ref));
+    default: {
+      const _exhaustive: never = effect;
+      throw new Error(`unhandled router effect: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
 
 class FrameSourceRouterImpl implements FrameSourceRouter {
   private readonly plugins: readonly FrameSourcePlugin[];
@@ -109,7 +121,9 @@ class FrameSourceRouterImpl implements FrameSourceRouter {
     return this.plugins.flatMap((plugin) => listPlugin(plugin, this.onListError));
   }
 
+  /** Throws `FrameSourceRouterDisposedError` after `dispose()` (the reducer refuses it). */
   connect(ref: string, target: WebContents, options: FrameSourceConnectOptions = {}): FrameForward {
+    this.dispatch({ kind: "connect", ref });
     return this.runner(ref).match(
       ({ plugin, id }) => plugin.connect(id, target, options),
       (unmatched) => {

@@ -341,6 +341,21 @@ describe("reduceRouter", () => {
     expect(plugins).toStrictEqual([first, second]);
   });
 
+  it("allowConnectWhileOpen changes nothing", () => {
+    const open: RouterPhase = { phase: "open", plugins: [first] };
+    expect(reduceRouter(open, { kind: "connect", ref: "a:x" })).toStrictEqual({
+      next: open,
+      effects: [],
+    });
+  });
+
+  it("refuseConnectWhenDisposed refuses the ref", () => {
+    expect(reduceRouter(disposed, { kind: "connect", ref: "a:x" })).toStrictEqual({
+      next: disposed,
+      effects: [{ kind: "refuse-connect", ref: "a:x" }],
+    });
+  });
+
   it("ignoreDisposeWhenDisposed changes nothing", () => {
     expect(reduceRouter(disposed, { kind: "dispose" })).toStrictEqual({
       next: disposed,

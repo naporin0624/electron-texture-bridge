@@ -78,6 +78,16 @@ export class FrameSourceNotFoundError extends Error {
   }
 }
 
+/** `FrameSourceRouter.connect` was called after the router's `dispose()`. */
+export class FrameSourceRouterDisposedError extends Error {
+  override name = "FrameSourceRouterDisposedError";
+  readonly ref: string;
+  constructor(ref: string) {
+    super(`frame source router has been disposed; cannot connect "${ref}"`);
+    this.ref = ref;
+  }
+}
+
 /** `createFrameSourceRouter` got an empty prefix, or two plugins with the same prefix. */
 export class FrameSourcePrefixConflictError extends Error {
   override name = "FrameSourcePrefixConflictError";

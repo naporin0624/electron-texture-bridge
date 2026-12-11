@@ -52,4 +52,5 @@ export {
   UnknownFrameSourceError,
   FrameSourceNotFoundError,
   FrameSourcePrefixConflictError,
+  FrameSourceRouterDisposedError,
 } from "./errors";
