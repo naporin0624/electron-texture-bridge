@@ -34,8 +34,8 @@
 //   invariant             | correct | bug module
 //   ----------------------+---------+-------------------
 //   attemptsBounded       | holds   | bugNoCap (attemptsCappedTest)
-//   driftBounded          | holds   | -
-//   clampLeftAlone        | holds   | -
+//   driftBounded          | holds   | bugNoClampGuard
+//   clampLeftAlone        | holds   | bugNoClampGuard
 //   noSetSizeAfterDispose | holds   | bugNoDisposeGuard
 //   noOvershoot           | holds   | bugNoSettle
 //
@@ -60,6 +60,8 @@
 //   pnpm exec quint test specs/texture_bridge_size_correction.qnt --main=bugNoCap --match=attemptsCappedTest
 //     (random runs rarely reach four corrections between SKIP_FRAMES paints;
 //     the run test drives them directly)
+//   pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=bugNoClampGuard --invariant=driftBounded --max-steps=20 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=bugNoClampGuard --invariant=clampLeftAlone --max-steps=20 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=bugNoDisposeGuard --invariant=noSetSizeAfterDispose --max-steps=20 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=bugNoSettle --invariant=noOvershoot --max-steps=20 --max-samples=30000 --seed=1
 module texture_bridge_size_correction {
@@ -69,6 +71,8 @@ module texture_bridge_size_correction {
   const CAP_ATTEMPTS: bool
   // Paints after dispose() do nothing (handlePaint returns early).
   const DISPOSE_GUARD: bool
+  // A mismatch larger than MAX_DELTA is a clamp: go back to `requested`.
+  const CLAMP_GUARD: bool
 
   pure val MAX_DELTA = 2
   pure val MAX_ATTEMPTS = 3
@@ -130,7 +134,8 @@ module texture_bridge_size_correction {
     else if (st.settle > 0) { ...st, settle: st.settle - 1 }
     else {
       val d = coded - st.requested
-      val target = if (abs(d) > MAX_DELTA) st.requested else max(1, st.windowSize - d)
+      val target =
+        if (CLAMP_GUARD and abs(d) > MAX_DELTA) st.requested else max(1, st.windowSize - d)
       if (d == 0 or target == st.windowSize) st
       else if (CAP_ATTEMPTS and st.attempts >= MAX_ATTEMPTS) st
       else setWindow({ ...st, attempts: st.attempts + 1 }, target, inFlight)
@@ -243,17 +248,21 @@ module texture_bridge_size_correction {
 }
 
 module correct {
-  import texture_bridge_size_correction(SKIP_FRAMES = 3, CAP_ATTEMPTS = true, DISPOSE_GUARD = true).*
+  import texture_bridge_size_correction(SKIP_FRAMES = 3, CAP_ATTEMPTS = true, DISPOSE_GUARD = true, CLAMP_GUARD = true).*
 }
 
 module bugNoCap {
-  import texture_bridge_size_correction(SKIP_FRAMES = 3, CAP_ATTEMPTS = false, DISPOSE_GUARD = true).*
+  import texture_bridge_size_correction(SKIP_FRAMES = 3, CAP_ATTEMPTS = false, DISPOSE_GUARD = true, CLAMP_GUARD = true).*
 }
 
 module bugNoSettle {
-  import texture_bridge_size_correction(SKIP_FRAMES = 0, CAP_ATTEMPTS = true, DISPOSE_GUARD = true).*
+  import texture_bridge_size_correction(SKIP_FRAMES = 0, CAP_ATTEMPTS = true, DISPOSE_GUARD = true, CLAMP_GUARD = true).*
 }
 
 module bugNoDisposeGuard {
-  import texture_bridge_size_correction(SKIP_FRAMES = 3, CAP_ATTEMPTS = true, DISPOSE_GUARD = false).*
+  import texture_bridge_size_correction(SKIP_FRAMES = 3, CAP_ATTEMPTS = true, DISPOSE_GUARD = false, CLAMP_GUARD = true).*
+}
+
+module bugNoClampGuard {
+  import texture_bridge_size_correction(SKIP_FRAMES = 3, CAP_ATTEMPTS = true, DISPOSE_GUARD = true, CLAMP_GUARD = false).*
 }
