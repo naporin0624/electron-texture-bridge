@@ -10,7 +10,7 @@
 //
 //   code effect (receiver_phase.rs) | spec steps
 //   --------------------------------+---------------------------------------------
-//   Create(callback)                | Create (nondet: ok → Subscribed, fail → stop)
+//   Create(callback)                | Create (nondet: ok → Subscribed; fails → later steps dropped, phase stays Polling)
 //   Install                         | Install(sub)
 //   Retire(sub)                     | ClearCallback(sub) → AbortTsfn(sub) → CloseCell(sub)
 //   Discard(sub)                    | AbortTsfn(sub) → CloseCell(sub)
@@ -84,9 +84,11 @@ module texture_receiver_push {
   // stop() destroys the native receiver before retiring the subscription (the
   // old field-drop-order reliance). Correct: false.
   //
-  // Not observably harmful today: the real `destroy()` itself clears the
-  // callback and waits for a running one, so a destroy-first stop pushes no
-  // frame after it returns (noSinkAfterStop holds either way). The two
+  // Not observably harmful today: the real `destroy()` itself shuts the push
+  // path down under the callback mutex (mac) / joins the push worker (win)
+  // before returning, so a destroy-first stop pushes no frame after it returns
+  // and leaks nothing (bugDestroyFirst keeps noSinkAfterStop and
+  // everyHandleClosedOnce). The two
   // invariants this flips, noSubscriptionWithoutReceiver and
   // destroyAfterTeardown, encode a design rule: a live TSFN never outlives the
   // native receiver that feeds it, and teardown order lives in the effect
