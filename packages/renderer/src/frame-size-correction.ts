@@ -19,15 +19,21 @@ export const MAX_CORRECTION_DELTA = 2;
 /** Corrections allowed per requested size; `resize()` starts a new budget. */
 export const MAX_CORRECTION_ATTEMPTS = 3;
 
+/**
+ * Paints skipped after every setSize the bridge makes: frames painted for
+ * the previous window size can still arrive, and a paint event does not say
+ * which size it was painted for (#189). Assumes no more than this many
+ * frames are in flight; the reporter saw the size settle in about 40 ms.
+ */
+export const SETTLE_FRAMES = 3;
+
 export type SizeCorrectionState = {
   /** The pixel size the caller asked for. */
   readonly requested: Size;
   /** The size last passed to the window (constructor, resize or correction). */
   readonly windowSize: Size;
-  /** Frames of exactly this size were painted before our last setSize: skip them. */
-  readonly staleCoded: Size | null;
-  /** codedSize of the last paint. */
-  readonly lastCoded: Size | null;
+  /** Paints still to skip after the last setSize (see SETTLE_FRAMES). */
+  readonly settle: number;
   readonly attempts: number;
 };
 
@@ -37,8 +43,7 @@ export type SizeCorrectionStep = {
   readonly setSize: Size | null;
 };
 
-const sameSize = (a: Size | null, b: Size): boolean =>
-  a !== null && a.width === b.width && a.height === b.height;
+const sameSize = (a: Size, b: Size): boolean => a.width === b.width && a.height === b.height;
 
 /**
  * Window size along one axis for a frame `coded` px long: shrink or grow the
@@ -53,34 +58,32 @@ const correctAxis = (requested: number, windowSize: number, coded: number): numb
   return Math.max(1, windowSize - delta);
 };
 
-/** A fresh state for a window that was just set to `requested`. */
-export const startSizeCorrection = (
-  requested: Size,
-  lastCoded: Size | null = null,
-): SizeCorrectionState => ({
+/**
+ * A fresh state for a window that was just set to `requested`. `settle` is
+ * 0 for a new window (nothing painted before it) and SETTLE_FRAMES after a
+ * resize (frames of the old size may still be in flight).
+ */
+export const startSizeCorrection = (requested: Size, settle = 0): SizeCorrectionState => ({
   requested,
   windowSize: requested,
-  // Frames still in flight from before this size look like the last seen one.
-  staleCoded: lastCoded,
-  lastCoded,
+  settle,
   attempts: 0,
 });
 
 /** Decide what one paint of `coded` px does to the window. */
 export const stepSizeCorrection = (state: SizeCorrectionState, coded: Size): SizeCorrectionStep => {
-  if (sameSize(state.staleCoded, coded)) {
-    return { state: { ...state, lastCoded: coded }, setSize: null };
+  if (state.settle > 0) {
+    return { state: { ...state, settle: state.settle - 1 }, setSize: null };
   }
-  const seen: SizeCorrectionState = { ...state, lastCoded: coded, staleCoded: null };
   const target: Size = {
     width: correctAxis(state.requested.width, state.windowSize.width, coded.width),
     height: correctAxis(state.requested.height, state.windowSize.height, coded.height),
   };
   if (sameSize(target, state.windowSize) || state.attempts >= MAX_CORRECTION_ATTEMPTS) {
-    return { state: seen, setSize: null };
+    return { state, setSize: null };
   }
   return {
-    state: { ...seen, windowSize: target, staleCoded: coded, attempts: state.attempts + 1 },
+    state: { ...state, windowSize: target, settle: SETTLE_FRAMES, attempts: state.attempts + 1 },
     setSize: target,
   };
 };

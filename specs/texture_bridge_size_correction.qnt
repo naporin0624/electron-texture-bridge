@@ -1,33 +1,43 @@
 // Model of the codedSize correction in packages/renderer/src/bridge.ts
-// (TextureBridgeImpl.correctFrameSize, frame-size-correction.ts, #111), one axis only: width and height
-// are corrected independently by the same rule.
+// (TextureBridgeImpl.correctFrameSize) and frame-size-correction.ts (#111,
+// #189). One axis only: width and height are corrected independently by the
+// same rule.
+//
+// The correction only runs when it is enabled: Windows, Electron >= 41
+// (unit-scale policy, DIP == px) and `correctFrameSize` not `false`. When it
+// is disabled no action below touches the window; the model covers the
+// enabled case.
 //
 // Environment (Windows, fractional display scaling): the offscreen window
 // paints frames of `render(windowSize)` pixels, which can be off by a small
 // quirk (1921 for 1920 at 150%), or clamped to the display (the #102 case:
-// 1080 for 1920). Frames arrive in order, but frames painted before a setSize
-// can still arrive after it (`inflight`), for ~40 ms.
+// 1080 for 1920). Frames arrive in order. Frames painted before a setSize can
+// still arrive after it (`pending`); at most SETTLE frames are in flight at
+// any time (assumption: Chromium's OSR pipeline depth; the reporter saw the
+// size settle in about 40 ms). A paint does not say which window size it was
+// painted for.
 //
-// Rule under test (unit-scale only, where DIP == px):
+// Rule under test:
 //   paint(coded):
-//     disposed                     -> nothing
-//     coded == staleCoded          -> nothing (frame painted before our setSize)
+//     disposed                       -> nothing
+//     settle > 0                     -> settle -= 1 (may be a frame painted
+//                                       before our last setSize)
 //     d = coded - requested
-//     target = |d| > MAX_DELTA ? requested      (a real clamp: undo our own
-//                                                correction, never chase it)
+//     target = |d| > MAX_DELTA ? requested   (a real clamp: undo our own
+//                                             correction, never chase it)
 //                              : max(1, windowSize - d)
 //     d == 0 or target == windowSize -> nothing
-//     attempts >= MAX_ATTEMPTS     -> nothing
-//     else setSize(target), attempts += 1, staleCoded = coded
-//   resize(n): setSize(n), attempts = 0, staleCoded = lastCoded
+//     attempts >= MAX_ATTEMPTS       -> nothing
+//     else setSize(target), attempts += 1, settle = SETTLE
+//   resize(n): setSize(n), attempts = 0, settle = SETTLE
 //
 //   invariant             | correct | bug module
-//   ----------------------+---------+----------------
-//   attemptsBounded       | holds   | bugNoCap
+//   ----------------------+---------+-------------------
+//   attemptsBounded       | holds   | bugNoCap (attemptsCappedTest)
 //   driftBounded          | holds   | -
 //   clampLeftAlone        | holds   | -
 //   noSetSizeAfterDispose | holds   | bugNoDisposeGuard
-//   noOvershoot           | holds   | bugNoStaleSkip
+//   noOvershoot           | holds   | bugNoSettle
 //
 // The quirk can change while the bridge runs (`displayChange`: the window
 // moves to another display). Without the attempt cap, a quirk that keeps
@@ -36,29 +46,25 @@
 // noOvershoot excludes traces with a display change since the last resize():
 // a correction made for the old quirk is wrong for the new one until fresh
 // frames show it (a small new mismatch is corrected again, a large one undoes
-// the correction).
-//
-// noOvershoot also excludes `raced` traces: a resize() to a size within
-// 2 * MAX_DELTA of the previous one. Frames of the previous size that are
-// still in flight, and that no paint has shown yet, then look like a small
-// mismatch of the new size and can trigger one wrong correction. Later fresh
-// frames undo it (attempts permitting), driftBounded still caps it, and the
-// next resize() resets it. The bridge cannot tell such a frame from a fresh
-// one: a paint event does not say which window size it was painted for.
+// the correction). It does not exclude anything else: bugNoSettle shows the
+// #189 trace (a 1-2 px resize() mis-corrected by an in-flight frame of the
+// old size), which the settle frames rule out.
 //
 // Holds (expect "[ok] No violation found"):
 //   for inv in attemptsBounded driftBounded clampLeftAlone noSetSizeAfterDispose noOvershoot; do
 //     pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=correct \
-//       --invariant=$inv --max-steps=12 --max-samples=30000 --seed=1; done
+//       --invariant=$inv --max-steps=20 --max-samples=30000 --seed=1; done
 //   pnpm exec quint test specs/texture_bridge_size_correction.qnt --main=correct
 //
 // Violated (expect "[violation] Found an issue"):
-//   pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=bugNoCap --invariant=attemptsBounded --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=bugNoDisposeGuard --invariant=noSetSizeAfterDispose --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=bugNoStaleSkip --invariant=noOvershoot --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint test specs/texture_bridge_size_correction.qnt --main=bugNoCap --match=attemptsCappedTest
+//     (random runs rarely reach four corrections between SKIP_FRAMES paints;
+//     the run test drives them directly)
+//   pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=bugNoDisposeGuard --invariant=noSetSizeAfterDispose --max-steps=20 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=bugNoSettle --invariant=noOvershoot --max-steps=20 --max-samples=30000 --seed=1
 module texture_bridge_size_correction {
-  // Skip frames whose size equals the one that triggered the last setSize.
-  const SKIP_STALE: bool
+  // Paints skipped after every setSize the bridge makes (SETTLE_FRAMES).
+  const SKIP_FRAMES: int
   // Stop after MAX_ATTEMPTS corrections per requested size.
   const CAP_ATTEMPTS: bool
   // Paints after dispose() do nothing (handlePaint returns early).
@@ -66,6 +72,8 @@ module texture_bridge_size_correction {
 
   pure val MAX_DELTA = 2
   pure val MAX_ATTEMPTS = 3
+  // Most frames in flight at once (environment assumption).
+  pure val IN_FLIGHT = 3
   pure val NONE = -1
 
   type State = {
@@ -74,11 +82,9 @@ module texture_bridge_size_correction {
     windowSize: int, // the size last passed to setSize
     quirk: int, // what the platform adds to the window size
     clamp: int, // largest frame the display allows
-    inflight: int, // a frame size painted before the last setSize, or NONE
-    lastCoded: int, // codedSize of the last paint, or NONE
-    staleCoded: int, // codedSize to skip, or NONE
+    pending: List[int], // frames painted before the last setSize, oldest first
+    settle: int,
     attempts: int,
-    raced: bool, // see noOvershoot
     displayChanged: bool, // see noOvershoot
     windowSizeAtDispose: int, // windowSize when dispose() ran, or NONE
   }
@@ -90,6 +96,16 @@ module texture_bridge_size_correction {
   pure def max(a: int, b: int): int = if (a > b) a else b
   pure def render(st: State, w: int): int = min(w + st.quirk, st.clamp)
 
+  // The window is set to `w`: up to IN_FLIGHT frames of the old size may
+  // still arrive, and the bridge starts skipping SKIP_FRAMES paints.
+  pure def setWindow(st: State, w: int, inFlight: int): State = {
+    val old = render(st, st.windowSize)
+    val queued = range(0, inFlight).foldl(st.pending, (acc, _i) => acc.append(old))
+    val n = queued.length()
+    val kept = if (n > IN_FLIGHT) queued.slice(n - IN_FLIGHT, n) else queued
+    { ...st, windowSize: w, pending: kept, settle: SKIP_FRAMES }
+  }
+
   action init = all {
     nondet quirk = Set(-1, 0, 1, 2, 3).oneOf()
     nondet clamp = Set(8, 100).oneOf()
@@ -100,61 +116,46 @@ module texture_bridge_size_correction {
       windowSize: requested,
       quirk: quirk,
       clamp: clamp,
-      inflight: NONE,
-      lastCoded: NONE,
-      staleCoded: NONE,
+      pending: [],
+      settle: 0,
       attempts: 0,
-      raced: false,
       displayChanged: false,
       windowSizeAtDispose: NONE,
     },
   }
 
-  // correctFrameSize(coded)
-  pure def correct(st: State, coded: int): State =
+  // stepSizeCorrection(coded), behind handlePaint's dispose guard.
+  pure def correct(st: State, coded: int, inFlight: int): State =
     if (DISPOSE_GUARD and st.disposed) st
-    else if (SKIP_STALE and coded == st.staleCoded) { ...st, lastCoded: coded }
+    else if (st.settle > 0) { ...st, settle: st.settle - 1 }
     else {
       val d = coded - st.requested
-      val seen = { ...st, lastCoded: coded, staleCoded: NONE }
       val target = if (abs(d) > MAX_DELTA) st.requested else max(1, st.windowSize - d)
-      if (d == 0 or target == st.windowSize) seen
-      else if (CAP_ATTEMPTS and st.attempts >= MAX_ATTEMPTS) seen
-      else {
-        ...seen,
-        windowSize: target,
-        attempts: st.attempts + 1,
-        staleCoded: coded,
-        inflight: render(st, st.windowSize),
-      }
+      if (d == 0 or target == st.windowSize) st
+      else if (CAP_ATTEMPTS and st.attempts >= MAX_ATTEMPTS) st
+      else setWindow({ ...st, attempts: st.attempts + 1 }, target, inFlight)
     }
 
-  // A frame of the current window size; older frames can no longer arrive.
+  // A frame of the current window size: every older frame has arrived.
   action paintFresh = all {
-    val coded = render(s, s.windowSize)
-    s' = correct({ ...s, inflight: NONE }, coded),
+    s.pending.length() == 0,
+    nondet inFlight = 0.to(IN_FLIGHT).oneOf()
+    s' = correct(s, render(s, s.windowSize), inFlight),
   }
 
-  // A frame painted before the last setSize.
+  // The oldest frame painted before the last setSize.
   action paintStale = all {
-    s.inflight != NONE,
-    s' = correct(s, s.inflight),
+    s.pending.length() > 0,
+    nondet inFlight = 0.to(IN_FLIGHT).oneOf()
+    s' = correct({ ...s, pending: s.pending.tail() }, s.pending.head(), inFlight),
   }
 
   // resize(n)
   action resize = all {
     not(s.disposed),
     nondet n = Set(10, 11, 20).oneOf()
-    s' = {
-      ...s,
-      requested: n,
-      windowSize: n,
-      attempts: 0,
-      inflight: render(s, s.windowSize),
-      staleCoded: s.lastCoded,
-      raced: s.raced or abs(n - s.requested) <= 2 * MAX_DELTA,
-      displayChanged: false,
-    },
+    nondet inFlight = 0.to(IN_FLIGHT).oneOf()
+    s' = { ...setWindow(s, n, inFlight), requested: n, attempts: 0, displayChanged: false },
   }
 
   // The window moves to a display with another scale: the quirk changes.
@@ -192,35 +193,67 @@ module texture_bridge_size_correction {
     abs(corrected) <= abs(uncorrected) and corrected * uncorrected >= 0
   }
 
-  val noOvershoot: bool = s.raced or s.displayChanged or noWorse(s)
+  val noOvershoot: bool = s.displayChanged or noWorse(s)
 
   // ---- tests ----
 
-  // The #111 case: +1 px, one stale frame in flight, then the fix lands.
-  run convergesPastStaleFrameTest =
+  // The #111 case: +1 px, frames in flight, then the fix lands.
+  run convergesPastStaleFramesTest =
     init
       .then(all {
         s' = { ...s, quirk: 1, clamp: 100, requested: 20, windowSize: 20 },
       })
-      .then(paintFresh)
+      .then(all { s' = correct(s, render(s, s.windowSize), IN_FLIGHT) })
+      .then(paintStale)
+      .then(paintStale)
       .then(paintStale)
       .then(paintFresh)
-      .then(paintFresh)
       .expect(render(s, s.windowSize) == s.requested and s.attempts == 1)
+
+  // A display change before each correction: the quirk keeps moving, and
+  // only the attempt cap stops the corrections (fails in bugNoCap).
+  action paintAndSettle = all {
+    s' = range(0, SKIP_FRAMES + 1).foldl(s, (st, _i) => correct(st, render(st, st.windowSize), 0)),
+  }
+  pure def withQuirk(st: State, q: int): State = { ...st, quirk: q }
+  run attemptsCappedTest =
+    init
+      .then(all { s' = { ...s, quirk: 1, clamp: 100, requested: 20, windowSize: 20 } })
+      .then(paintAndSettle)
+      .then(all { s' = withQuirk(s, 2) })
+      .then(paintAndSettle)
+      .then(all { s' = withQuirk(s, -1) })
+      .then(paintAndSettle)
+      .then(all { s' = withQuirk(s, 1) })
+      .then(paintAndSettle)
+      .expect(s.attempts <= MAX_ATTEMPTS)
+
+  // The #189 case: a 1 px resize() before any frame of the old size arrived.
+  run onePxResizeIgnoresOldFramesTest =
+    init
+      .then(all {
+        s' = { ...s, quirk: 0, clamp: 100, requested: 11, windowSize: 11 },
+      })
+      .then(all {
+        s' = { ...setWindow(s, 10, 1), requested: 10, attempts: 0 },
+      })
+      .then(paintStale)
+      .then(paintFresh)
+      .expect(s.windowSize == 10 and s.attempts == 0)
 }
 
 module correct {
-  import texture_bridge_size_correction(SKIP_STALE = true, CAP_ATTEMPTS = true, DISPOSE_GUARD = true).*
+  import texture_bridge_size_correction(SKIP_FRAMES = 3, CAP_ATTEMPTS = true, DISPOSE_GUARD = true).*
 }
 
 module bugNoCap {
-  import texture_bridge_size_correction(SKIP_STALE = true, CAP_ATTEMPTS = false, DISPOSE_GUARD = true).*
+  import texture_bridge_size_correction(SKIP_FRAMES = 3, CAP_ATTEMPTS = false, DISPOSE_GUARD = true).*
 }
 
-module bugNoStaleSkip {
-  import texture_bridge_size_correction(SKIP_STALE = false, CAP_ATTEMPTS = true, DISPOSE_GUARD = true).*
+module bugNoSettle {
+  import texture_bridge_size_correction(SKIP_FRAMES = 0, CAP_ATTEMPTS = true, DISPOSE_GUARD = true).*
 }
 
 module bugNoDisposeGuard {
-  import texture_bridge_size_correction(SKIP_STALE = true, CAP_ATTEMPTS = true, DISPOSE_GUARD = false).*
+  import texture_bridge_size_correction(SKIP_FRAMES = 3, CAP_ATTEMPTS = true, DISPOSE_GUARD = false).*
 }

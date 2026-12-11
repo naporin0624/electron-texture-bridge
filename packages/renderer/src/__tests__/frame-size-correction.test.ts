@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_CORRECTION_ATTEMPTS,
   MAX_CORRECTION_DELTA,
+  SETTLE_FRAMES,
   startSizeCorrection,
   stepSizeCorrection,
   type Size,
@@ -10,6 +11,9 @@ import {
 
 const HD: Size = { width: 1920, height: 1080 };
 const size = (width: number, height: number): Size => ({ width, height });
+
+/** `count` copies of a frame size. */
+const frames = (count: number, coded: Size): Size[] => Array.from({ length: count }, () => coded);
 
 /** Feed paints in order; collect every setSize the steps ask for. */
 const run = (
@@ -30,6 +34,7 @@ describe("stepSizeCorrection", () => {
     expect(step.setSize).toEqual(size(1919, 1079));
     expect(step.state.windowSize).toEqual(size(1919, 1079));
     expect(step.state.attempts).toBe(1);
+    expect(step.state.settle).toBe(SETTLE_FRAMES);
   });
 
   it("grows the window when frames come out smaller, per axis", () => {
@@ -40,8 +45,7 @@ describe("stepSizeCorrection", () => {
   it("does nothing for an exact frame", () => {
     const step = stepSizeCorrection(startSizeCorrection(HD), HD);
     expect(step.setSize).toBeNull();
-    expect(step.state.attempts).toBe(0);
-    expect(step.state.lastCoded).toEqual(HD);
+    expect(step.state).toEqual(startSizeCorrection(HD));
   });
 
   it(`corrects a mismatch of exactly ${MAX_CORRECTION_DELTA} px`, () => {
@@ -69,77 +73,72 @@ describe("stepSizeCorrection", () => {
   });
 
   it("undoes its own correction when a later frame shows a large mismatch", () => {
-    const corrected = stepSizeCorrection(startSizeCorrection(HD), size(1921, 1081)).state;
-    const step = stepSizeCorrection(corrected, size(1000, 1000));
-    expect(step.setSize).toEqual(HD);
+    const { sets } = run(startSizeCorrection(HD), [
+      size(1921, 1081),
+      ...frames(SETTLE_FRAMES, size(1921, 1081)),
+      size(1000, 1000),
+    ]);
+    expect(sets).toEqual([size(1919, 1079), HD]);
   });
 
-  it("skips frames painted before its setSize, then converges on the fresh one", () => {
+  it(`skips the ${SETTLE_FRAMES} paints after its setSize, then converges on a fresh one`, () => {
     const { state, sets } = run(startSizeCorrection(HD), [
       size(1921, 1081),
-      size(1921, 1081), // still in flight from the old window size
-      size(1921, 1081),
+      ...frames(SETTLE_FRAMES, size(1921, 1081)), // still in flight from the old window size
       HD, // the corrected window
       HD,
     ]);
     expect(sets).toEqual([size(1919, 1079)]);
     expect(state.windowSize).toEqual(size(1919, 1079));
     expect(state.attempts).toBe(1);
-    expect(state.staleCoded).toBeNull();
+    expect(state.settle).toBe(0);
+  });
+
+  it("acts on the first paint after the settle frames", () => {
+    const { sets } = run(startSizeCorrection(HD, SETTLE_FRAMES), [
+      ...frames(SETTLE_FRAMES, size(1921, 1081)),
+      size(1921, 1081),
+    ]);
+    expect(sets).toEqual([size(1919, 1079)]);
   });
 
   it("corrects again when the first correction was not enough", () => {
-    const { sets } = run(startSizeCorrection(HD), [size(1922, 1080), size(1921, 1080)]);
+    const { sets } = run(startSizeCorrection(HD), [
+      size(1922, 1080),
+      ...frames(SETTLE_FRAMES, size(1922, 1080)),
+      size(1921, 1080),
+    ]);
     expect(sets).toEqual([size(1918, 1080), size(1917, 1080)]);
   });
 
   it(`stops after ${MAX_CORRECTION_ATTEMPTS} corrections per requested size`, () => {
-    const { sets, state } = run(startSizeCorrection(HD), [
-      size(1921, 1080),
-      size(1922, 1080),
-      size(1921, 1080),
-      size(1922, 1080),
-      size(1921, 1080),
-    ]);
+    const cycle = [size(1921, 1080), ...frames(SETTLE_FRAMES, HD)];
+    const { sets, state } = run(startSizeCorrection(HD), [...cycle, ...cycle, ...cycle, ...cycle]);
     expect(sets).toHaveLength(MAX_CORRECTION_ATTEMPTS);
     expect(state.attempts).toBe(MAX_CORRECTION_ATTEMPTS);
   });
 
-  it("still records the last frame once the budget is spent", () => {
-    const spent: SizeCorrectionState = {
-      ...startSizeCorrection(HD),
-      attempts: MAX_CORRECTION_ATTEMPTS,
-    };
-    const step = stepSizeCorrection(spent, size(1921, 1080));
-    expect(step.setSize).toBeNull();
-    expect(step.state.lastCoded).toEqual(size(1921, 1080));
-  });
-
-  it("only skips a frame whose width and height both match the stale size", () => {
-    const state: SizeCorrectionState = { ...startSizeCorrection(HD), staleCoded: size(1921, 1081) };
-    expect(stepSizeCorrection(state, size(1921, 1080)).setSize).toEqual(size(1919, 1080));
-    expect(stepSizeCorrection(state, size(1920, 1081)).setSize).toEqual(size(1920, 1079));
-    const skipped = stepSizeCorrection(state, size(1921, 1081));
-    expect(skipped.setSize).toBeNull();
-    expect(skipped.state.staleCoded).toEqual(size(1921, 1081));
-    expect(skipped.state.lastCoded).toEqual(size(1921, 1081));
+  // #189 (specs/texture_bridge_size_correction.qnt, noOvershoot): a 1 px
+  // resize before any paint of the old size was seen. The in-flight frame of
+  // the old size must not be taken for a 1 px mismatch of the new one.
+  it("does not mistake an in-flight frame of the old size for a mismatch after a 1px resize (#189)", () => {
+    const resized = startSizeCorrection(size(1919, 1080), SETTLE_FRAMES);
+    const { sets } = run(resized, [size(1920, 1080), size(1919, 1080), size(1919, 1080)]);
+    expect(sets).toEqual([]);
   });
 });
 
 describe("startSizeCorrection", () => {
-  it("starts at the requested size with a full budget", () => {
+  it("starts at the requested size with a full budget and nothing to skip", () => {
     expect(startSizeCorrection(HD)).toEqual({
       requested: HD,
       windowSize: HD,
-      staleCoded: null,
-      lastCoded: null,
+      settle: 0,
       attempts: 0,
     });
   });
 
-  it("treats the last seen frame size as stale after a resize", () => {
-    const state = startSizeCorrection(size(1280, 720), HD);
-    expect(state.staleCoded).toEqual(HD);
-    expect(state.lastCoded).toEqual(HD);
+  it("skips the given number of paints", () => {
+    expect(startSizeCorrection(HD, SETTLE_FRAMES).settle).toBe(SETTLE_FRAMES);
   });
 });

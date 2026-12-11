@@ -22,6 +22,7 @@ import type {
 } from "./types";
 import { toError } from "./to-error";
 import {
+  SETTLE_FRAMES,
   startSizeCorrection,
   stepSizeCorrection,
   type Size,
@@ -353,7 +354,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
   private restartSizeCorrection(): void {
     this.sizeCorrection = startSizeCorrection(
       { width: this.options.width, height: this.options.height },
-      this.sizeCorrection.lastCoded,
+      SETTLE_FRAMES,
     );
   }
 
