@@ -11,6 +11,16 @@ const target = targetStub as WebContents;
 
 const inertForward = (): FrameForward => ({ dispose: vi.fn(), active: true });
 
+/** The value `fn` throws, or `undefined` when it returns. */
+const captureThrow = (fn: () => void): unknown => {
+  try {
+    fn();
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+};
+
 type FakePlugin = FrameSourcePlugin & {
   readonly connect: Mock<FrameSourcePlugin["connect"]>;
   readonly dispose: Mock<() => void>;
@@ -107,6 +117,42 @@ describe("createFrameSourceRouter", () => {
     router.dispose();
 
     expect(order).toEqual(["b", "a"]);
+  });
+
+  it("disposes every plugin even when some throw, then rethrows the first error", () => {
+    const order: string[] = [];
+    const first = fakePlugin("a:");
+    const second = fakePlugin("b:");
+    const third = fakePlugin("c:");
+    const thirdFailure = new Error("c failed");
+    const firstFailure = new Error("a failed");
+    first.dispose.mockImplementation(() => {
+      order.push("a");
+      throw firstFailure;
+    });
+    second.dispose.mockImplementation(() => order.push("b"));
+    third.dispose.mockImplementation(() => {
+      order.push("c");
+      throw thirdFailure;
+    });
+    const router = createFrameSourceRouter([first, second, third]);
+
+    const thrown = captureThrow(() => router.dispose());
+
+    expect(order).toEqual(["c", "b", "a"]);
+    expect(thrown).toBe(thirdFailure);
+  });
+
+  it("does not dispose again or rethrow on a second dispose after a throw", () => {
+    const plugin = fakePlugin("a:");
+    plugin.dispose.mockImplementation(() => {
+      throw new Error("a failed");
+    });
+    const router = createFrameSourceRouter([plugin]);
+
+    expect(() => router.dispose()).toThrow("a failed");
+    expect(() => router.dispose()).not.toThrow();
+    expect(plugin.dispose).toHaveBeenCalledOnce();
   });
 
   it("does not require plugins to implement dispose", () => {

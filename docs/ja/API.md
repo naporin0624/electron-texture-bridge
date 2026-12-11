@@ -370,6 +370,7 @@ router.dispose(); // 全 plugin を登録と逆の順で dispose する
 - 一番長い prefix が優先されます。空の prefix や重複した prefix は、生成時に `FrameSourcePrefixConflictError` を投げます。
 - どの prefix にも当たらない ref では `connect` が `UnknownFrameSourceError` を投げます。plugin が知らない id では plugin が `FrameSourceNotFoundError` を投げます。そのため `ipcMain.handle` の invoke は、つながったように見えずに reject されます。
 - `list()` が throw した plugin は `onListError` に渡され、0 件として扱われます。他の plugin の結果は返ります。
+- `router.dispose()` は全 plugin を登録と逆の順で dispose します。`dispose()` が throw した plugin があっても残りの plugin は dispose され、全部を試した後で最初のエラーを投げ直します。2 回目以降の呼び出しは何もしません。
 
 | Plugin | prefix / group | 説明 |
 | --- | --- | --- |

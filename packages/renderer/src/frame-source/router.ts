@@ -49,6 +49,21 @@ const safeList = Result.fromThrowable(
   toError,
 );
 
+/** `plugin.dispose()` with its throw folded into a Result, so one failure cannot skip the rest. */
+const safeDispose = Result.fromThrowable(
+  (plugin: FrameSourcePlugin): void => plugin.dispose?.(),
+  toError,
+);
+
+/** Throw the first error of `results`, if any. */
+const throwFirstError = (results: readonly Result<void, Error>[]): void =>
+  Result.combine([...results]).match(
+    () => undefined,
+    (error) => {
+      throw error;
+    },
+  );
+
 const toEntries = (
   plugin: FrameSourcePlugin,
   items: readonly FrameSourcePluginItem[],
@@ -97,9 +112,7 @@ class FrameSourceRouterImpl implements FrameSourceRouter {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const plugin of [...this.plugins].reverse()) {
-      plugin.dispose?.();
-    }
+    throwFirstError([...this.plugins].reverse().map((plugin) => safeDispose(plugin)));
   }
 }
 

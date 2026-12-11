@@ -67,6 +67,10 @@ export interface FrameSourceRouter {
   list(): readonly FrameSourceEntry[];
   /** Throws `UnknownFrameSourceError` when no plugin's prefix matches `ref` */
   connect(ref: string, target: WebContents, options?: FrameSourceConnectOptions): FrameForward;
-  /** Dispose every plugin in reverse registration order. Idempotent */
+  /**
+   * Dispose every plugin in reverse registration order. A throwing plugin
+   * does not stop the rest; once all were attempted, the first error is
+   * rethrown. Idempotent: a second call does nothing, even after a throw
+   */
   dispose(): void;
 }

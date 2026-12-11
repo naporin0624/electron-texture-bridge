@@ -481,6 +481,7 @@ router.dispose(); // disposes every plugin, in reverse registration order
 - The longest matching prefix wins. An empty or duplicate prefix throws `FrameSourcePrefixConflictError` at creation.
 - `connect` throws `UnknownFrameSourceError` when no prefix matches, and the plugin throws `FrameSourceNotFoundError` for an unknown id — so an `ipcMain.handle` invoke rejects instead of looking connected.
 - A plugin whose `list()` throws is reported to `onListError` and counts as empty; the other plugins' entries are still returned.
+- `router.dispose()` disposes every plugin in reverse registration order. A plugin whose `dispose()` throws does not stop the rest; after all were attempted, the first error is rethrown. A second call does nothing.
 
 | Plugin | Prefix / group | Notes |
 | --- | --- | --- |
