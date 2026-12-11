@@ -89,11 +89,11 @@ const reduceStarting = <T>(
       return stay(phase);
     case "stop":
       // The timer is still on its way; it lands in `idle` and is cleared there.
-      return stay({ phase: "idle" });
+      return { next: { phase: "idle" }, effects: [] };
     case "dispose":
       return { next: { phase: "disposed" }, effects: disposeEffects() };
     case "timer-started":
-      return stay({ phase: "polling", timer: event.timer });
+      return { next: { phase: "polling", timer: event.timer }, effects: [] };
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled receiver event: ${JSON.stringify(_exhaustive)}`);
