@@ -53,7 +53,7 @@ Renderer page: draw continuously (rAF loop); a static page stops producing paint
 
 ## Electron 40 Retina/DPI Warning
 
-The #1 cause of black or garbled receiver output on Electron 40: the offscreen framebuffer is sized in DIP × display scaleFactor, so a 1920×1080 bridge on Retina produces a 3840×2160 texture that mismatches the declared sender size. Fix: `pixelExact: true`. On Electron ≥ 41 the bridge pins `deviceScaleFactor: 1` automatically and this is a non-issue.
+The #1 cause of black or garbled receiver output on Electron 40: the offscreen framebuffer is sized in DIP × display scaleFactor, so a 1920×1080 bridge on Retina produces a 3840×2160 texture that mismatches the declared sender size. Fix: `pixelExact: true`. On Electron ≥ 41 the bridge pins `deviceScaleFactor: 1` automatically and this is a non-issue. On Windows fractional scaling (150%) frames can still come out 1–2 px larger than asked; the bridge nudges the window size from each paint's `codedSize` to fix that (#111, Windows only), so do not resize the window yourself to compensate — or pass `correctFrameSize: false` if you must.
 
 ## electron-vite (ESM)
 
