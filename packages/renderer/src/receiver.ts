@@ -1,8 +1,8 @@
 import { EventEmitter } from "events";
 import { TextureReceiver } from "@napolab/texture-bridge-core";
 import type { ReceivedFrame } from "@napolab/texture-bridge-core";
-import { FpsCounter } from "./fps-counter";
 import { ok, Result } from "neverthrow";
+import { FpsCounter } from "./fps-counter";
 import { reduceReceiver } from "./receiver-lifecycle";
 import type { ReceiverEffect, ReceiverEvent, ReceiverPhase } from "./receiver-lifecycle";
 import { toError } from "./to-error";
@@ -54,7 +54,7 @@ const safeReceiveFrame = Result.fromThrowable(
   toError,
 );
 
-/** Hand one frame to the listeners and report fps; a throwing listener becomes an `"error"`. */
+/** Hand one frame to the listeners and report fps. */
 const deliverFrame = (
   emitter: EventEmitter,
   fpsCounter: FpsCounter,
@@ -65,7 +65,28 @@ const deliverFrame = (
   if (fps !== null) emitter.emit("fps", fps);
 };
 
+/** `deliverFrame` with a throwing `"frame"` / `"fps"` listener folded into a Result. */
 const safeDeliverFrame = Result.fromThrowable(deliverFrame, toError);
+
+const emitError = (emitter: EventEmitter, error: Error): void => {
+  emitter.emit("error", error);
+};
+
+/** `emitError` with a throwing `"error"` listener folded into a Result. */
+const safeEmitError = Result.fromThrowable(emitError, toError);
+
+/**
+ * Deliver one frame; a throwing `"frame"` / `"fps"` listener is reported on
+ * `"error"` right here. Only a throw from that `"error"` listener comes back
+ * as `err`, so the caller reports it once more — the two-level catch the
+ * bridge always had.
+ */
+const deliverOrReport = (
+  emitter: EventEmitter,
+  fpsCounter: FpsCounter,
+  frame: ReceivedFrame,
+): Result<void, Error> =>
+  safeDeliverFrame(emitter, fpsCounter, frame).orElse((error) => safeEmitError(emitter, error));
 
 class TextureReceiverBridgeImpl extends EventEmitter implements TextureReceiverBridge {
   private readonly receiver: NativeReceiver;
@@ -139,11 +160,15 @@ class TextureReceiverBridgeImpl extends EventEmitter implements TextureReceiverB
     }
   }
 
-  /** One poll: a missing frame is not an error; a throw from the receiver or a listener is. */
+  /**
+   * One poll: a missing frame is not an error; a throw from the receiver, or
+   * from the `"error"` listener while reporting a listener throw, is emitted
+   * as `"error"` here. A throw from that final emit escapes the timer tick.
+   */
   private receiveOnce(): void {
     safeReceiveFrame(this.receiver)
       .andThen((frame) =>
-        frame === null ? ok(undefined) : safeDeliverFrame(this, this.fpsCounter, frame),
+        frame === null ? ok(undefined) : deliverOrReport(this, this.fpsCounter, frame),
       )
       .match(
         () => undefined,
