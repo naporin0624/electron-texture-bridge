@@ -2,6 +2,9 @@
 name = "electron-texture-bridge-native"
 version = "0.1.0"
 edition = "2021"
+# Minimum Rust that builds this crate (AtomicUsize::try_update is stable from
+# 1.95). CI and local work use the pinned toolchain in /rust-toolchain.toml.
+rust-version = "1.95"
 description = "Cross-platform GPU texture sharing: Spout (Windows) + Syphon Metal (macOS)"
 
 [lib]
