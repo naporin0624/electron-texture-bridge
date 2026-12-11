@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   FrameReceiveError,
+  FrameSourceNotFoundError,
+  FrameSourcePrefixConflictError,
   ReceiverStoppedError,
   SharedTextureReceiverAlreadyBoundError,
   SharedTextureReceiverDisposedError,
   TextureDeliveryError,
   TextureImportError,
+  UnknownFrameSourceError,
   UnsupportedPixelFormatError,
 } from "../errors";
 
@@ -60,6 +63,30 @@ describe("renderer error classes", () => {
     expect(error.name).toBe("SharedTextureReceiverDisposedError");
     expect(error.message).toBe(
       "shared texture receiver binding has been disposed; consume() is no longer available",
+    );
+  });
+
+  it("UnknownFrameSourceError names the ref no plugin matched", () => {
+    const error = new UnknownFrameSourceError("nope:x");
+    expect(error.name).toBe("UnknownFrameSourceError");
+    expect(error.ref).toBe("nope:x");
+    expect(error.message).toBe('no frame source plugin matches "nope:x"');
+  });
+
+  it("FrameSourceNotFoundError names the ref the plugin does not know", () => {
+    const error = new FrameSourceNotFoundError("local:missing");
+    expect(error.name).toBe("FrameSourceNotFoundError");
+    expect(error.ref).toBe("local:missing");
+    expect(error.message).toBe('frame source "local:missing" was not found');
+  });
+
+  it("FrameSourcePrefixConflictError distinguishes empty and duplicate prefixes", () => {
+    const duplicate = new FrameSourcePrefixConflictError("local:");
+    expect(duplicate.name).toBe("FrameSourcePrefixConflictError");
+    expect(duplicate.prefix).toBe("local:");
+    expect(duplicate.message).toBe('frame source prefix "local:" is registered more than once');
+    expect(new FrameSourcePrefixConflictError("").message).toBe(
+      "frame source prefix must not be empty",
     );
   });
 });

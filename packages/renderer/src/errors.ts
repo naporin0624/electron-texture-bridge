@@ -57,3 +57,37 @@ export class SharedTextureReceiverDisposedError extends Error {
     super("shared texture receiver binding has been disposed; consume() is no longer available");
   }
 }
+
+/** `FrameSourceRouter.connect` got a ref that no registered plugin's prefix matches. */
+export class UnknownFrameSourceError extends Error {
+  override name = "UnknownFrameSourceError";
+  readonly ref: string;
+  constructor(ref: string) {
+    super(`no frame source plugin matches "${ref}"`);
+    this.ref = ref;
+  }
+}
+
+/** A frame source plugin matched the ref's prefix but does not know its id. */
+export class FrameSourceNotFoundError extends Error {
+  override name = "FrameSourceNotFoundError";
+  readonly ref: string;
+  constructor(ref: string) {
+    super(`frame source "${ref}" was not found`);
+    this.ref = ref;
+  }
+}
+
+/** `createFrameSourceRouter` got an empty prefix, or two plugins with the same prefix. */
+export class FrameSourcePrefixConflictError extends Error {
+  override name = "FrameSourcePrefixConflictError";
+  readonly prefix: string;
+  constructor(prefix: string) {
+    super(
+      prefix === ""
+        ? "frame source prefix must not be empty"
+        : `frame source prefix "${prefix}" is registered more than once`,
+    );
+    this.prefix = prefix;
+  }
+}
