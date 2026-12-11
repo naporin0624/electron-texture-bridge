@@ -24,13 +24,15 @@ the mocks the existing test file already has.
 | `specs/preview_manager.qnt` | `PreviewManager` open / close / dispose and the async `"closed"` event | #114 |
 | `specs/shared_texture_receiver.qnt` | push-mode fan-out: slots, `pending`, held `_pending`, `SharedImport` refs | #115 |
 | `specs/texture_bridge_resize.qnt` | `TextureBridge.resize()` rollback and the preview tap | #116 |
-| `specs/frame_source_sender.qnt` | sender plugin: shared receiver (`Idle` / `Receiving` / `Stopped` / `Released`) and connection (`Pending` / `Attached` / `Detached`) reducers, flipY-keyed registry, re-entrant callbacks, a throwing `forwardFrames`, the circuit breaker stopping the receiver (`receiverStopsItself`), with an onError that re-enters `connect` for the same key mid-broadcast (#176, witness `neverReentered`); bug modules per invariant | the admit-before-forward regression of the first reducer draft (caught before merge); a stopped receiver never restarting on reconnect (`bugNoRestartAfterStop`, review) |
+| `specs/frame_source_sender.qnt` | sender plugin: shared receiver (`Idle` / `Receiving` / `Stopped` / `Released`) and connection (`Pending` / `Attached` / `Detached`) reducers, flipY-keyed registry, re-entrant callbacks, a throwing `forwardFrames`, the circuit breaker stopping the receiver (`receiverStopsItself`), with an onError that re-enters `connect` for the same key mid-broadcast (#176, witness `neverRestartedByReentry`); bug modules per invariant | the admit-before-forward regression of the first reducer draft (caught before merge); a stopped receiver never restarting on reconnect (`bugNoRestartAfterStop`, review) |
 | `specs/frame_source_router.qnt` | router prefix checks, longest-prefix routing, `Open` / `Disposed` reducer (dispose with throwing plugins, connect refused after dispose); bug modules per invariant | connect still routing after dispose (`bugConnectAfterDispose`, review) |
 | `specs/texture_receiver_push.qnt` | native `TextureReceiver` push lifecycle (`Polling` / `Pushing` / `Stopped`), teardown effects interleaved with the native push thread, the `Open` / `Closed` pending cell, a `tsfn.call` that can fail; bug modules per invariant | — (no reproducible counterexample on `correct`; written for #180) |
 
 While an issue is open, its invariant **fails on purpose**: the spec models
 the current code. When you fix the issue, change the matching action in the
 spec so it follows the new code, and check that the invariant passes.
+
+A **reachability witness** (for example `neverRestartedByReentry`) is a second kind of invariant that fails on purpose, permanently. It states "this path never happens", so its violation on `correct` proves the search reaches the path another invariant guards. It is not a bug. Mark it in the spec header as violated by design.
 
 ## Commands
 
