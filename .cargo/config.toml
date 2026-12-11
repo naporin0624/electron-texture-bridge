@@ -3,5 +3,11 @@
 # build-dir layout, and link args would also reach the shipped .node). Cargo
 # finds this file from the current directory upward, so run cargo from inside
 # the repository. Ignored on other platforms.
+#
+# Not `force`d: a DYLD_FALLBACK_FRAMEWORK_PATH already set in the shell wins.
+# Setting it replaces dyld's default fallback list (~/Library/Frameworks,
+# /Library/Frameworks, /System/Library/Frameworks); fine while Syphon is the
+# only @rpath framework, but add those back here if another one is ever loaded
+# through @rpath.
 [env]
 DYLD_FALLBACK_FRAMEWORK_PATH = { value = "vendor", relative = true }
