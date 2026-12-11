@@ -13,7 +13,8 @@ jobs:
     name: macOS Native Smoke
     # The bench build below only checks that the criterion benches compile and
     # link. The release profile's fat LTO made that step take ~30-40s (each bench
-    # binary is LTO-linked); without it the step is a few seconds. Job-level so
+    # binary is LTO-linked); without it the warm step takes ~12s (macOS) / ~18s
+    # (Windows), mostly the crate and build.rs. Job-level so
     # rust-cache hashes it into its key and caches the matching dependency
     # builds. Local `cargo bench` and the pre-push A/B keep LTO.
     env:
@@ -111,7 +112,8 @@ jobs:
     name: Windows Native Smoke
     # The bench build below only checks that the criterion benches compile and
     # link. The release profile's fat LTO made that step take ~30-40s (each bench
-    # binary is LTO-linked); without it the step is a few seconds. Job-level so
+    # binary is LTO-linked); without it the warm step takes ~12s (macOS) / ~18s
+    # (Windows), mostly the crate and build.rs. Job-level so
     # rust-cache hashes it into its key and caches the matching dependency
     # builds. Local `cargo bench` and the pre-push A/B keep LTO.
     env:
