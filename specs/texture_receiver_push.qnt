@@ -3,14 +3,36 @@
 //
 //   ReceiverPhase = Polling | Pushing(sub) | Stopped
 //   ReceiverEvent = Subscribe | Unsubscribe | Subscribed | Stop
-//   teardown effects, in order: ClearCallback → AbortTsfn → CloseCell → DestroyNative
 //
-// The reducer assigns the next phase first; the driver then runs the effects
+// Phases have the code's names. Each code effect that touches native state is
+// split into the ordered steps the driver runs, so the push thread can
+// interleave between them:
+//
+//   code effect (receiver_phase.rs) | spec steps
+//   --------------------------------+---------------------------------------------
+//   Create(callback)                | Create (nondet: ok → Subscribed, fail → stop)
+//   Install                         | Install(sub)
+//   Retire(sub)                     | ClearCallback(sub) → AbortTsfn(sub) → CloseCell(sub)
+//   Discard(sub)                    | AbortTsfn(sub) → CloseCell(sub)
+//   Shutdown { receiver, Some(sub) }| Retire(sub) steps → DestroyNative
+//   Shutdown { receiver, None }     | DestroyNative
+//   RejectStopped                   | the `subscribe` / `unsubscribe` guards (no state change)
+//
+// `subscribe` is `Subscribe`: the reducer keeps (or returns to) Polling and
+// emits [Retire(old)?, Create]. `Create` builds the TSFN and the Open cell
+// and dispatches `Subscribed` within the same effect; if it fails
+// (`PushSubscription::new` errors) the driver's `try_for_each` stops and the
+// phase stays Polling. Because `Subscribed` is dispatched synchronously from
+// `Create`, the phase it meets is always Polling: the `Pushing + Subscribed`
+// and `Stopped + Subscribed` (→ Discard) rows are defensive. They are modelled
+// in `subscribed` below but unreachable here, as in the code.
+//
+// The reducer assigns the next phase first; the driver then runs the steps
 // one by one (`advance`). The native push thread (`push`) may run between any
-// two effects, but `set_frame_callback(None)` and `destroy()` are barriers:
+// two steps, but `set_frame_callback(None)` and `destroy()` are barriers:
 // once they return, no sink call is running or can start (the C side takes
 // the callback mutex / joins the push worker). JS-thread work (`consume`, a
-// public call) cannot interleave with a public call's effects.
+// public call) cannot interleave with a public call's steps.
 //
 // The pending cell shared with the push thread is `Open(handles) | Closed`.
 // A push into a Closed cell closes its own handle; a failed `tsfn.call`
@@ -21,13 +43,23 @@
 //   everyHandleClosedOnce (leak)   | holds   | bugDrainBeforeAbortNoClosedCell
 //   everyHandleClosedOnce (double) | holds   | bugCloseWithoutTake
 //   noSinkAfterStop                | holds   | bugStopLeavesSink
-//   noSubscriptionWithoutReceiver  | holds   | bugDestroyFirst
-//   destroyAfterTeardown           | holds   | bugDestroyFirst
+//   noSubscriptionWithoutReceiver  | holds   | bugDestroyFirst (design rule, see DESTROY_FIRST)
+//   destroyAfterTeardown           | holds   | bugDestroyFirst (design rule, see DESTROY_FIRST)
+//
+// The leak needs both flips of bugDrainBeforeAbortNoClosedCell. Each alone
+// keeps everyHandleClosedOnce (modules drainBeforeAbortOnly / noClosedCellOnly
+// hold): with drain-first alone a late push finds the cell Closed and closes
+// its own handle; with an Open-but-empty cell alone the ClearCallback barrier
+// already ran, so no push can land after the drain. The Closed cell is
+// defence in depth behind the native barrier.
 //
 // Holds (expect "[ok] No violation found"):
 //   for inv in everyHandleClosedOnce noSinkAfterStop noSubscriptionWithoutReceiver destroyAfterTeardown; do
 //     pnpm exec quint run specs/texture_receiver_push.qnt --main=correct \
 //       --invariant=$inv --max-steps=12 --max-samples=30000 --seed=1; done
+//   for m in drainBeforeAbortOnly noClosedCellOnly; do
+//     pnpm exec quint run specs/texture_receiver_push.qnt --main=$m \
+//       --invariant=everyHandleClosedOnce --max-steps=12 --max-samples=30000 --seed=1; done
 //
 // Violated (expect "[violation] Found an issue"):
 //   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugDrainBeforeAbortNoClosedCell --invariant=everyHandleClosedOnce --max-steps=12 --max-samples=30000 --seed=1
@@ -51,6 +83,14 @@ module texture_receiver_push {
   const STOP_DESTROYS: bool
   // stop() destroys the native receiver before retiring the subscription (the
   // old field-drop-order reliance). Correct: false.
+  //
+  // Not observably harmful today: the real `destroy()` itself clears the
+  // callback and waits for a running one, so a destroy-first stop pushes no
+  // frame after it returns (noSinkAfterStop holds either way). The two
+  // invariants this flips, noSubscriptionWithoutReceiver and
+  // destroyAfterTeardown, encode a design rule: a live TSFN never outlives the
+  // native receiver that feeds it, and teardown order lives in the effect
+  // list rather than in what `destroy()` happens to do.
   const DESTROY_FIRST: bool
 
   pure val NONE = -1
@@ -61,11 +101,11 @@ module texture_receiver_push {
 
   type ReceiverPhase = Polling | Pushing(int) | Stopped
   type Cell = Open(Set[int]) | Closed
-  type Effect = ClearCallback(int) | AbortTsfn(int) | CloseCell(int) | Install(int) | DestroyNative
+  type Effect = Create | Install(int) | ClearCallback(int) | AbortTsfn(int) | CloseCell(int) | DestroyNative
 
   type State = {
     phase: ReceiverPhase,
-    effects: List[Effect], // the current public call's effects not yet run
+    effects: List[Effect], // the current public call's steps not yet run
     sink: int, // subscription the native callback feeds (NONE = cleared)
     nativeAlive: bool,
     tsfnAlive: int -> bool,
@@ -97,10 +137,21 @@ module texture_receiver_push {
 
   pure def destroyEffects: List[Effect] = if (STOP_DESTROYS) [DestroyNative] else []
 
-  pure def subscribeEffects(phase: ReceiverPhase, sub: int): List[Effect] = match phase {
-    | Polling => [Install(sub)]
-    | Pushing(old) => retireEffects(old).concat([Install(sub)])
+  pure def discardEffects(sub: int): List[Effect] = [AbortTsfn(sub), CloseCell(sub)]
+
+  // Subscribe: Polling + Subscribe → Polling [Create];
+  //            Pushing(old) + Subscribe → Polling [Retire(old), Create].
+  pure def subscribeEffects(phase: ReceiverPhase): List[Effect] = match phase {
+    | Polling => [Create]
+    | Pushing(old) => retireEffects(old).concat([Create])
     | Stopped => []
+  }
+
+  // Subscribed(sub), dispatched by a successful Create.
+  pure def subscribed(phase: ReceiverPhase, sub: int): { phase: ReceiverPhase, effects: List[Effect] } = match phase {
+    | Polling => { phase: Pushing(sub), effects: [Install(sub)] }
+    | Pushing(old) => { phase: Pushing(sub), effects: retireEffects(old).concat([Install(sub)]) }
+    | Stopped => { phase: Stopped, effects: discardEffects(sub) }
   }
 
   pure def unsubscribeEffects(phase: ReceiverPhase): List[Effect] = match phase {
@@ -130,18 +181,28 @@ module texture_receiver_push {
     | Closed => false
   }
 
-  pure def runEffect(st: State, e: Effect): State = match e {
+  // `createOk` is only read by Create: `PushSubscription::new` can fail.
+  // Create runs the nested `Subscribed` dispatch's steps before the rest.
+  pure def runEffect(st: State, e: Effect, createOk: bool): State = match e {
+    | Create =>
+      if (not(createOk)) { ...st, effects: [] }
+      else {
+        val sub = st.nextSub
+        val created = {
+          ...st,
+          nextSub: sub + 1,
+          tsfnAlive: st.tsfnAlive.set(sub, true),
+          cells: st.cells.set(sub, Open(Set())),
+        }
+        val r = subscribed(st.phase, sub)
+        { ...created, phase: r.phase, effects: r.effects.concat(st.effects) }
+      }
+    | Install(sub) => { ...st, sink: sub }
     | ClearCallback(sub) => if (st.sink == sub) { ...st, sink: NONE } else st
     | AbortTsfn(sub) => { ...st, tsfnAlive: st.tsfnAlive.set(sub, false) }
     | CloseCell(sub) => match st.cells.get(sub) {
       | Open(hs) => closeAll({ ...st, cells: st.cells.set(sub, if (CLOSED_CELL) Closed else Open(Set())) }, hs)
       | Closed => st
-    }
-    | Install(sub) => {
-      ...st,
-      sink: sub,
-      tsfnAlive: st.tsfnAlive.set(sub, true),
-      cells: st.cells.set(sub, Open(Set())),
     }
     | DestroyNative => {
       ...st,
@@ -204,7 +265,7 @@ module texture_receiver_push {
       | Pushing(_) => true
       | Stopped => false
     },
-    s' = { ...s, phase: Pushing(s.nextSub), effects: subscribeEffects(s.phase, s.nextSub), nextSub: s.nextSub + 1 },
+    s' = { ...s, phase: Polling, effects: subscribeEffects(s.phase) },
   }
 
   action unsubscribe = all {
@@ -223,9 +284,12 @@ module texture_receiver_push {
     s' = { ...s, phase: Stopped, effects: stopEffects(s.phase) },
   }
 
-  action advance = all {
-    s.effects.length() > 0,
-    s' = runEffect({ ...s, effects: s.effects.tail() }, s.effects.head()),
+  action advance = {
+    nondet createOk = Set(true, false).oneOf()
+    all {
+      s.effects.length() > 0,
+      s' = runEffect({ ...s, effects: s.effects.tail() }, s.effects.head(), createOk),
+    }
   }
 
   action push = {
@@ -277,6 +341,16 @@ module texture_receiver_push {
 
 module correct {
   import texture_receiver_push(DRAIN_BEFORE_ABORT = false, CLOSED_CELL = true, TAKE_BEFORE_CLOSE = true, STOP_DESTROYS = true, DESTROY_FIRST = false).*
+}
+
+// Single flips of bugDrainBeforeAbortNoClosedCell: each alone keeps
+// everyHandleClosedOnce (see the header).
+module drainBeforeAbortOnly {
+  import texture_receiver_push(DRAIN_BEFORE_ABORT = true, CLOSED_CELL = true, TAKE_BEFORE_CLOSE = true, STOP_DESTROYS = true, DESTROY_FIRST = false).*
+}
+
+module noClosedCellOnly {
+  import texture_receiver_push(DRAIN_BEFORE_ABORT = false, CLOSED_CELL = false, TAKE_BEFORE_CLOSE = true, STOP_DESTROYS = true, DESTROY_FIRST = false).*
 }
 
 module bugDrainBeforeAbortNoClosedCell {
