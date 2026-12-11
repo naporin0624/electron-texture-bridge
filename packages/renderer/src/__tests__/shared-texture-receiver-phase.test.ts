@@ -112,12 +112,17 @@ const TABLE: readonly (readonly [string, Phase, Event, Step])[] = [
   ["idle + frame-held releases the frame", idle(3), ev.frameHeld, run(idle(3), releasePushed)],
   ["idle + push-rejected is ignored", idle(3), ev.pushRejected, stay(idle(3))],
   [
-    "idle + failed counts below the threshold (#287)",
+    "idle + failed reports the late failure without counting it (#287, iii)",
     idle(3),
     ev.failed,
-    run(idle(4), emitFailure),
+    run(idle(3), emitFailure),
   ],
-  ["idle + failed at the threshold trips (#287, iii)", idle(LAST), ev.failed, run(tripped, trip)],
+  [
+    "idle + failed one short of the threshold does not trip (#287, iii)",
+    idle(LAST),
+    ev.failed,
+    run(idle(LAST), emitFailure),
+  ],
   ["idle + delivered resets the count", idle(3), ev.delivered, run(idle(0), countFps)],
   [
     "idle + send-settled finishes the slot",
@@ -311,7 +316,12 @@ const TABLE: readonly (readonly [string, Phase, Event, Step])[] = [
   ],
   ["tripped + frame-held releases the frame", tripped, ev.frameHeld, run(tripped, releasePushed)],
   ["tripped + push-rejected is ignored", tripped, ev.pushRejected, stay(tripped)],
-  ["tripped + failed trips again (#287, iii)", tripped, ev.failed, run(tripped, trip)],
+  [
+    "tripped + failed reports the late failure without tripping again (#287, iii)",
+    tripped,
+    ev.failed,
+    run(tripped, emitFailure),
+  ],
   [
     "tripped + delivered goes idle with the count at 0 (ii)",
     tripped,
