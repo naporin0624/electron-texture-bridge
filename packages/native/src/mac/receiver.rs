@@ -385,7 +385,9 @@ mod tests {
     #[test]
     fn decode_iosurface_return_code_0_returns_some_info_with_handle() {
         let result = decode_iosurface_return(0, 0xdead_beef_0000_1234, 1920, 1080, 1);
-        let info = result.expect("ret=0 must not error").expect("ret=0 must yield Some");
+        let info = result
+            .expect("ret=0 must not error")
+            .expect("ret=0 must yield Some");
         assert_eq!(info.iosurface_ptr, 0xdead_beef_0000_1234);
         assert_eq!(info.width, 1920);
         assert_eq!(info.height, 1080);
@@ -483,17 +485,17 @@ mod tests {
     fn convert_bgra_to_rgba_multiple_pixels() {
         let bgra: [u8; 12] = [
             0, 128, 255, 200, // pixel 0: B=0, G=128, R=255, A=200
-            50, 100, 150, 0,  // pixel 1: B=50, G=100, R=150, A=0
-            1, 2, 3, 4,       // pixel 2: B=1, G=2, R=3, A=4
+            50, 100, 150, 0, // pixel 1: B=50, G=100, R=150, A=0
+            1, 2, 3, 4, // pixel 2: B=1, G=2, R=3, A=4
         ];
         let mut rgba = [0u8; 12];
         unsafe { ffi::syphon_convert_bgra_to_rgba(bgra.as_ptr(), rgba.as_mut_ptr(), 3) };
         assert_eq!(
             rgba,
             [
-                255, 128, 0, 200,  // R=255, G=128, B=0, A=200
-                150, 100, 50, 0,   // R=150, G=100, B=50, A=0
-                3, 2, 1, 4,        // R=3, G=2, B=1, A=4
+                255, 128, 0, 200, // R=255, G=128, B=0, A=200
+                150, 100, 50, 0, // R=150, G=100, B=50, A=0
+                3, 2, 1, 4, // R=3, G=2, B=1, A=4
             ]
         );
     }
@@ -509,8 +511,8 @@ mod tests {
     #[test]
     fn convert_bgra_to_rgba_in_place() {
         let mut data: [u8; 8] = [
-            10, 20, 30, 40,  // pixel 0: B=10, G=20, R=30, A=40
-            50, 60, 70, 80,  // pixel 1: B=50, G=60, R=70, A=80
+            10, 20, 30, 40, // pixel 0: B=10, G=20, R=30, A=40
+            50, 60, 70, 80, // pixel 1: B=50, G=60, R=70, A=80
         ];
         unsafe {
             ffi::syphon_convert_bgra_to_rgba(data.as_ptr(), data.as_mut_ptr(), 2);
@@ -522,12 +524,12 @@ mod tests {
     fn convert_bgra_to_rgba_preserves_alpha() {
         // Test with fully transparent and fully opaque
         let bgra: [u8; 8] = [
-            100, 100, 100, 0,    // fully transparent
-            100, 100, 100, 255,  // fully opaque
+            100, 100, 100, 0, // fully transparent
+            100, 100, 100, 255, // fully opaque
         ];
         let mut rgba = [0u8; 8];
         unsafe { ffi::syphon_convert_bgra_to_rgba(bgra.as_ptr(), rgba.as_mut_ptr(), 2) };
-        assert_eq!(rgba[3], 0);   // alpha preserved as 0
+        assert_eq!(rgba[3], 0); // alpha preserved as 0
         assert_eq!(rgba[7], 255); // alpha preserved as 255
     }
 

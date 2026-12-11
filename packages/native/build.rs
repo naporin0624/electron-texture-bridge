@@ -7,6 +7,7 @@ fn main() {
         .unwrap() // packages/
         .parent()
         .unwrap(); // root
+
     // `_vendor_dir` is only consumed on mac/win; silence unused warning on others.
     let _vendor_dir = workspace_root.join("vendor");
 
