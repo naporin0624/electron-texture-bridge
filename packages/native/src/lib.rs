@@ -1,5 +1,7 @@
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod preview_gate;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod receiver_phase;
 mod rgba_layout;
 mod types;
 // Only the Windows receiver maps DXGI formats; benches/ measure it everywhere.
@@ -694,32 +696,15 @@ fn close_pending_handle(handle: u64) {
 }
 
 /// Native handles (IOSurface pointers / NT HANDLEs) queued on the push TSFN
-/// but not yet handed to JS. Each is owned by whoever would receive it; on
-/// unsubscribe the aborted TSFN never dispatches them, so they are released
-/// from here instead.
+/// but not yet handed to JS live in a `receiver_phase::PendingCell`. Each is
+/// owned by whoever would receive it; on unsubscribe the aborted TSFN never
+/// dispatches them, so they are released when the cell is closed, and a push
+/// that finds the cell closed releases its own handle.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-type PendingHandles = std::sync::Arc<std::sync::Mutex<Vec<u64>>>;
-
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn lock_pending(pending: &PendingHandles) -> std::sync::MutexGuard<'_, Vec<u64>> {
-    pending
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Remove one occurrence of `handle` from the pending list. Returns whether
-/// it was present (i.e. whether the caller now owns it).
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn take_pending(pending: &PendingHandles, handle: u64) -> bool {
-    let mut guard = lock_pending(pending);
-    match guard.iter().position(|&p| p == handle) {
-        Some(index) => {
-            guard.swap_remove(index);
-            true
-        }
-        None => false,
-    }
-}
+use receiver_phase::{
+    admit_pending, close_pending, open_pending, reduce, retire, shut_down_receiver, take_pending,
+    PushSource, ReceiverEffect, ReceiverEvent, ReceiverPhase, Retirable, SharedPending,
+};
 
 /// One `onSharedTexture` subscription: the JS callback wrapped in a
 /// ThreadsafeFunction plus the frames queued on it.
@@ -736,13 +721,13 @@ struct PushSubscription {
             napi::threadsafe_function::ErrorStrategy::Fatal,
         >,
     >,
-    pending: PendingHandles,
+    pending: SharedPending,
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl PushSubscription {
     fn new(callback: &JsFunction) -> Result<Self> {
-        let pending: PendingHandles = Default::default();
+        let pending = open_pending();
         let pending_js = pending.clone();
         // Runs on the JS thread right before the callback is invoked: from
         // here on JS owns the handle.
@@ -780,7 +765,11 @@ impl PushSubscription {
                 }
             };
             let handle = frame.handle;
-            lock_pending(&pending).push(handle);
+            if !admit_pending(&pending, handle) {
+                // The subscription was retired while this frame was staged.
+                close_pending_handle(handle);
+                return;
+            }
             let status = tsfn.call(
                 frame,
                 napi::threadsafe_function::ThreadsafeFunctionCallMode::NonBlocking,
@@ -793,37 +782,57 @@ impl PushSubscription {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-impl Drop for PushSubscription {
-    fn drop(&mut self) {
+impl Retirable for PushSubscription {
+    /// Abort the TSFN, then close the pending cell and release every handle
+    /// JS never received. Idempotent.
+    fn shut_down(&mut self) {
         if let Some(tsfn) = self.tsfn.take() {
             let _ = tsfn.abort();
         }
-        let leftovers = std::mem::take(&mut *lock_pending(&self.pending));
-        for handle in leftovers {
+        for handle in close_pending(&self.pending) {
             close_pending_handle(handle);
         }
     }
 }
 
-/// Stop native push delivery, then tear the subscription down. Order matters:
-/// the native unsubscribe guarantees the sink is no longer running before the
-/// TSFN is aborted and queued handles are released.
+/// Safety net only: the receiver's teardown effects call
+/// `receiver_phase::shut_down_receiver` (which calls `Retirable::shut_down`)
+/// in order; this `Drop` only covers a subscription that never reached them.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn detach_push(inner: &mut NativeReceiver, push: &mut Option<PushSubscription>) {
-    inner.set_frame_callback(None);
-    push.take();
+impl Drop for PushSubscription {
+    fn drop(&mut self) {
+        self.shut_down();
+    }
 }
+
+/// Stop native push delivery: `set_frame_callback(None)` returns only once
+/// the sink is no longer running (the C side takes the callback mutex / joins
+/// the push worker): the barrier `receiver_phase::retire` orders the TSFN
+/// abort after.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl PushSource for NativeReceiver {
+    fn clear_callback(&mut self) {
+        self.set_frame_callback(None);
+    }
+
+    fn destroy(&mut self) {
+        NativeReceiver::destroy(self);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+type Phase = ReceiverPhase<NativeReceiver, PushSubscription>;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+type Event = ReceiverEvent<JsFunction, PushSubscription>;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+type Effect = ReceiverEffect<NativeReceiver, PushSubscription, JsFunction>;
 
 #[napi]
 pub struct TextureReceiver {
-    #[cfg(target_os = "macos")]
-    inner: Option<mac::receiver::Receiver>,
-    #[cfg(target_os = "windows")]
-    inner: Option<win::receiver::Receiver>,
-    /// Declared after `inner` so an un-stopped receiver drops (destroys) the
-    /// native side before the subscription.
+    /// `Polling` / `Pushing` (with its subscription) / `Stopped`. Changed only
+    /// by `dispatch`; teardown order lives in its effects, not in drop order.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    push: Option<PushSubscription>,
+    phase: Phase,
 
     #[allow(dead_code)]
     sender_name: String,
@@ -833,6 +842,66 @@ pub struct TextureReceiver {
     #[cfg(target_os = "macos")]
     #[allow(dead_code)]
     server_uuid: Option<String>,
+}
+
+/// The driver: the only code that assigns `phase` or runs effects.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl TextureReceiver {
+    fn dispatch(&mut self, event: Event) -> Result<()> {
+        let phase = std::mem::replace(&mut self.phase, ReceiverPhase::Stopped);
+        let (next, effects) = reduce(phase, event);
+        self.phase = next;
+        effects
+            .into_iter()
+            .try_for_each(|effect| self.run_effect(effect))
+    }
+
+    fn run_effect(&mut self, effect: Effect) -> Result<()> {
+        match effect {
+            ReceiverEffect::Create(func) => {
+                let subscription = PushSubscription::new(&func)?;
+                self.dispatch(ReceiverEvent::Subscribed(subscription))
+            }
+            ReceiverEffect::Install => {
+                let (receiver, subscription) = self
+                    .phase
+                    .pushing_mut()
+                    .expect("reduce emits Install only together with a Pushing phase");
+                receiver.set_frame_callback(subscription.frame_sink());
+                Ok(())
+            }
+            ReceiverEffect::Retire(subscription) => {
+                let receiver = self.phase.receiver_mut().expect(
+                    "reduce emits Retire only together with a phase that keeps the receiver",
+                );
+                retire(receiver, subscription);
+                Ok(())
+            }
+            ReceiverEffect::Discard(mut subscription) => {
+                subscription.shut_down();
+                Ok(())
+            }
+            ReceiverEffect::Shutdown {
+                receiver,
+                subscription,
+            } => {
+                shut_down_receiver(receiver, subscription);
+                Ok(())
+            }
+            ReceiverEffect::RejectStopped => {
+                Err(Error::from_reason("TextureReceiver has been stopped"))
+            }
+        }
+    }
+}
+
+/// A receiver dropped without `stop()` takes the same teardown path. Idempotent
+/// after `stop()` (`Stopped` + `Stop` emits nothing).
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl Drop for TextureReceiver {
+    fn drop(&mut self) {
+        let _ = self.dispatch(ReceiverEvent::Stop);
+    }
 }
 
 #[napi]
@@ -862,9 +931,7 @@ impl TextureReceiver {
             win::receiver::Receiver::new(&sender_name).map_err(|e| Error::from_reason(e))?;
 
         let result = Self {
-            inner: Some(inner),
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            push: None,
+            phase: ReceiverPhase::Polling { receiver: inner },
             sender_name,
             #[cfg(target_os = "macos")]
             app_name,
@@ -879,16 +946,15 @@ impl TextureReceiver {
     /// Returns false if `stop()` has been called.
     #[napi]
     pub fn has_new_frame(&self) -> bool {
-        self.inner.as_ref().map_or(false, |r| r.has_new_frame())
+        self.phase.receiver().map_or(false, |r| r.has_new_frame())
     }
 
     /// Receive the current frame as RGBA pixel data.
     /// Returns null if no frame is available or if `stop()` has been called.
     #[napi]
     pub fn receive_frame(&mut self) -> Result<Option<ReceivedFrame>> {
-        let inner = match &mut self.inner {
-            Some(r) => r,
-            None => return Ok(None),
+        let Some(inner) = self.phase.receiver_mut() else {
+            return Ok(None);
         };
         match inner.receive_rgba() {
             Ok(Some((data, width, height))) => Ok(Some(ReceivedFrame {
@@ -911,9 +977,8 @@ impl TextureReceiver {
     /// `closeNativeHandle()` exactly once (see `SharedTextureFrame`).
     #[napi]
     pub fn receive_shared_texture(&self) -> Result<Option<SharedTextureFrame>> {
-        let inner = match &self.inner {
-            Some(r) => r,
-            None => return Ok(None),
+        let Some(inner) = self.phase.receiver() else {
+            return Ok(None);
         };
 
         #[cfg(target_os = "windows")]
@@ -951,7 +1016,7 @@ impl TextureReceiver {
     /// Returns false if `stop()` has been called.
     #[napi]
     pub fn is_connected(&self) -> bool {
-        match &self.inner {
+        match self.phase.receiver() {
             Some(r) => {
                 #[cfg(target_os = "macos")]
                 return r.is_valid();
@@ -966,14 +1031,14 @@ impl TextureReceiver {
     /// Returns 0 if `stop()` has been called.
     #[napi]
     pub fn get_width(&self) -> u32 {
-        self.inner.as_ref().map_or(0, |r| r.width())
+        self.phase.receiver().map_or(0, |r| r.width())
     }
 
     /// Get the height of the last received texture.
     /// Returns 0 if `stop()` has been called.
     #[napi]
     pub fn get_height(&self) -> u32 {
-        self.inner.as_ref().map_or(0, |r| r.height())
+        self.phase.receiver().map_or(0, |r| r.height())
     }
 
     /// Stop the receiver and release native resources immediately.
@@ -981,12 +1046,7 @@ impl TextureReceiver {
     /// Repeated calls are safe and idempotent.
     #[napi]
     pub fn stop(&mut self) -> Result<()> {
-        if let Some(mut r) = self.inner.take() {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            detach_push(&mut r, &mut self.push);
-            r.destroy();
-        }
-        Ok(())
+        self.dispatch(ReceiverEvent::Stop)
     }
 
     /// Subscribe to frames pushed as soon as they are staged on the GPU
@@ -1015,18 +1075,11 @@ impl TextureReceiver {
     pub fn on_shared_texture(&mut self, callback: Option<JsFunction>) -> Result<()> {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            let inner = self
-                .inner
-                .as_mut()
-                .ok_or_else(|| Error::from_reason("TextureReceiver has been stopped"))?;
-            detach_push(inner, &mut self.push);
-            let Some(func) = callback else {
-                return Ok(());
+            let event = match callback {
+                Some(func) => ReceiverEvent::Subscribe(func),
+                None => ReceiverEvent::Unsubscribe,
             };
-            let subscription = PushSubscription::new(&func)?;
-            inner.set_frame_callback(subscription.frame_sink());
-            self.push = Some(subscription);
-            Ok(())
+            self.dispatch(event)
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -1050,7 +1103,7 @@ impl TextureReceiver {
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     pub fn set_flip_y(&self, flip: bool) -> Result<()> {
         #[cfg(target_os = "macos")]
-        if let Some(r) = &self.inner {
+        if let Some(r) = self.phase.receiver() {
             r.set_flip_y(flip);
         }
         Ok(())
@@ -1059,7 +1112,10 @@ impl TextureReceiver {
     /// Returns true if native resources have been released via `stop()`.
     #[cfg(test)]
     pub fn is_stopped(&self) -> bool {
-        self.inner.is_none()
+        match self.phase {
+            ReceiverPhase::Stopped => true,
+            ReceiverPhase::Polling { .. } | ReceiverPhase::Pushing { .. } => false,
+        }
     }
 
     /// Get the current platform name.
@@ -1150,10 +1206,14 @@ mod tests {
     // is tested at the integration level via TypeScript tests in the core and
     // renderer packages.
     //
-    // The compile-time contract is enforced by the Option<Inner> pattern:
-    // - `stop()` calls `self.inner.take()` → deterministic drop
-    // - Operational methods call `self.inner.as_mut().ok_or_else(...)` → error after stop
-    // - Read-only methods call `self.inner.as_ref().map_or(default, ...)` → safe defaults
+    // `TextureReceiver`'s contract is enforced by `ReceiverPhase`
+    // (src/receiver_phase.rs, table-tested there):
+    // - `stop()` dispatches `Stop` → `Stopped`, whose `Shutdown` effect retires
+    //   the subscription and then destroys the native receiver (the order is
+    //   `receiver_phase::shut_down_receiver`, tested there with recording doubles)
+    // - `onSharedTexture` reaching `Stopped` gets `RejectStopped` → error after stop
+    // - Read-only methods call `self.phase.receiver().map_or(default, ...)` → safe defaults
+    // `TextureSender` still uses the Option<Inner> pattern (`stop()` takes it).
 
     // ---- parse_senders_json tests ----
 
