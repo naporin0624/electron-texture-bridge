@@ -33,3 +33,5 @@ packages/renderer/dist/
 
 # mutator (mutation testing) cache and reports
 .mutator/
+# merge-base checkout of the pre-push bench (scripts/bench/pre-push.mts)
+.bench-base/
