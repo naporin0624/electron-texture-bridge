@@ -1,0 +1,590 @@
+import { EventEmitter } from "events";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+type MockFrame = {
+  readonly width: number;
+  readonly height: number;
+  readonly pixelFormat: string;
+  readonly ownerPid: number;
+  readonly handle: Buffer;
+};
+
+type MockImported = {
+  readonly id: number;
+  readonly release: ReturnType<typeof vi.fn>;
+};
+
+type SendCall = {
+  readonly frame: unknown;
+  readonly imported: MockImported;
+  readonly args: readonly unknown[];
+  readonly resolve: () => void;
+  readonly reject: (error: Error) => void;
+};
+
+const mockReceiver = {
+  receiveSharedTexture: vi.fn<() => MockFrame | null>().mockReturnValue(null),
+  stop: vi.fn(),
+  setFlipY: vi.fn<(flip: boolean) => void>(),
+  onSharedTexture: vi.fn<(callback: ((frame: MockFrame) => void) | null) => void>(),
+};
+
+/** Every imported texture minted by the mock, in import order. */
+const importedTextures: MockImported[] = [];
+const mintImported = (_opts: unknown): MockImported => {
+  const imported = { id: importedTextures.length, release: vi.fn() };
+  importedTextures.push(imported);
+  return imported;
+};
+const mockImportSharedTexture = vi.fn(mintImported);
+
+/** Every `sendSharedTexture` call, settled manually through resolve/reject. */
+const sendCalls: SendCall[] = [];
+/** mainFrames whose sends resolve immediately instead of waiting. */
+const autoResolveFrames = new Set<unknown>();
+
+const mockSendSharedTexture = vi.fn(
+  (opts: { frame: unknown; importedSharedTexture: MockImported }, ...args: unknown[]) =>
+    new Promise<void>((resolve, reject) => {
+      sendCalls.push({
+        frame: opts.frame,
+        imported: opts.importedSharedTexture,
+        args,
+        resolve,
+        reject,
+      });
+      if (autoResolveFrames.has(opts.frame)) resolve();
+    }),
+);
+
+vi.mock("electron", () => ({
+  sharedTexture: {
+    importSharedTexture: (opts: unknown) => mockImportSharedTexture(opts),
+    sendSharedTexture: (
+      opts: { frame: unknown; importedSharedTexture: MockImported },
+      ...args: unknown[]
+    ) => mockSendSharedTexture(opts, ...args),
+  },
+}));
+
+const mockCloseNativeHandle = vi.fn<(handle: Buffer) => void>();
+
+vi.mock("@napolab/texture-bridge-core", () => ({
+  TextureReceiver: class MockTextureReceiver {
+    receiveSharedTexture = mockReceiver.receiveSharedTexture;
+    stop = mockReceiver.stop;
+    setFlipY = mockReceiver.setFlipY;
+    onSharedTexture = mockReceiver.onSharedTexture;
+  },
+  closeNativeHandle: (handle: Buffer) => mockCloseNativeHandle(handle),
+}));
+
+import { createSharedTextureReceiver } from "../shared-texture-receiver";
+import { FrameReceiveError, TextureDeliveryError, TextureImportError } from "../errors";
+
+type TargetStub = {
+  readonly webContents: Electron.WebContents;
+  readonly mainFrame: object;
+  /** Mark destroyed and fire "destroyed", like Electron does. */
+  destroy(): void;
+};
+
+const makeTarget = (): TargetStub => {
+  const mainFrame = {};
+  const state = { destroyed: false };
+  const emitter = Object.assign(new EventEmitter(), {
+    mainFrame,
+    isDestroyed: () => state.destroyed,
+  });
+  const stub: unknown = emitter;
+  return {
+    webContents: stub as Electron.WebContents,
+    mainFrame,
+    destroy: () => {
+      state.destroyed = true;
+      emitter.emit("destroyed");
+    },
+  };
+};
+
+/** A live WebContents whose page has no main frame yet (e.g. mid-navigation). */
+const makeFramelessTarget = (): Electron.WebContents => {
+  const stub: unknown = Object.assign(new EventEmitter(), {
+    mainFrame: null,
+    isDestroyed: () => false,
+  });
+  return stub as Electron.WebContents;
+};
+
+const makeFrame = (byte: number): MockFrame => ({
+  width: 1920,
+  height: 1080,
+  pixelFormat: "bgra",
+  ownerPid: 1234,
+  handle: Buffer.alloc(8, byte),
+});
+
+const flushPromises = async () => {
+  for (const _ of Array.from({ length: 20 })) {
+    await Promise.resolve();
+  }
+};
+
+/** Push callbacks registered via `onSharedTexture(fn)`, oldest first. */
+const registeredCallbacks = (): Array<(frame: MockFrame) => void> =>
+  mockReceiver.onSharedTexture.mock.calls
+    .map(([callback]) => callback)
+    .filter((callback) => callback !== null);
+
+/** The push callback most recently registered via `onSharedTexture(fn)`. */
+const capturedCallback = (): ((frame: MockFrame) => void) => {
+  const last = registeredCallbacks().at(-1);
+  if (!last) throw new Error("onSharedTexture was never called with a callback");
+  return last;
+};
+
+/** How many times the push subscription was dropped (`onSharedTexture(null)`). */
+const unsubscribeCount = (): number =>
+  mockReceiver.onSharedTexture.mock.calls.filter(([callback]) => callback === null).length;
+
+const sendsTo = (target: TargetStub): SendCall[] =>
+  sendCalls.filter((call) => call.frame === target.mainFrame);
+
+const importedAt = (index: number): MockImported => {
+  const imported = importedTextures[index];
+  if (!imported) throw new Error(`no imported texture #${index}`);
+  return imported;
+};
+
+const sendAt = (calls: readonly SendCall[], index: number): SendCall => {
+  const call = calls[index];
+  if (!call) throw new Error(`no send #${index}`);
+  return call;
+};
+
+const closedHandles = (): Buffer[] => mockCloseNativeHandle.mock.calls.map(([handle]) => handle);
+
+const timesClosed = (handle: Buffer): number =>
+  closedHandles().filter((closed) => closed.equals(handle)).length;
+
+const throwImportFailure = (): never => {
+  throw new Error("import failed");
+};
+
+const originalPlatform = process.platform;
+const setPlatform = (p: NodeJS.Platform) => {
+  Object.defineProperty(process, "platform", { value: p, configurable: true });
+};
+
+describe("SharedTextureReceiverBridge lifecycle", () => {
+  beforeEach(() => {
+    setPlatform("linux");
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    importedTextures.length = 0;
+    sendCalls.length = 0;
+    autoResolveFrames.clear();
+    mockImportSharedTexture.mockImplementation(mintImported);
+    mockReceiver.receiveSharedTexture.mockReturnValue(null);
+    mockReceiver.onSharedTexture.mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    setPlatform(originalPlatform);
+  });
+
+  // -- restart ----------------------------------------------------------------
+
+  it("receives again after stop() then start() in poll mode", async () => {
+    const target = makeTarget();
+    autoResolveFrames.add(target.mainFrame);
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "poll",
+      pollIntervalMs: 10,
+      target: target.webContents,
+    });
+    bridge.start();
+    bridge.stop();
+
+    bridge.start();
+    mockReceiver.receiveSharedTexture.mockReturnValueOnce(makeFrame(0x1));
+    await vi.advanceTimersByTimeAsync(15);
+
+    expect(sendsTo(target)).toHaveLength(1);
+    bridge.dispose();
+  });
+
+  it("counts FPS from zero after a restart", async () => {
+    const target = makeTarget();
+    autoResolveFrames.add(target.mainFrame);
+    const fps = vi.fn();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: target.webContents,
+    });
+    bridge.on("fps", fps);
+    bridge.start();
+    capturedCallback()(makeFrame(0x1));
+    await flushPromises();
+    bridge.stop();
+
+    await vi.advanceTimersByTimeAsync(5000);
+    bridge.start();
+    capturedCallback()(makeFrame(0x2));
+    await flushPromises();
+    // The frame before the restart must not count: 2 frames over 5s would
+    // report 0.4 here.
+    expect(fps).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    capturedCallback()(makeFrame(0x3));
+    await flushPromises();
+    expect(fps.mock.calls).toEqual([[2]]);
+
+    bridge.dispose();
+  });
+
+  // -- push subscription --------------------------------------------------------
+
+  it("drops the push subscription once, however many times it is stopped", () => {
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: makeTarget().webContents,
+    });
+    bridge.start();
+    bridge.stop();
+    bridge.dispose();
+
+    expect(unsubscribeCount()).toBe(1);
+  });
+
+  it("never touches the push subscription in poll mode", () => {
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "poll",
+      target: makeTarget().webContents,
+    });
+    bridge.start();
+    bridge.dispose();
+
+    expect(mockReceiver.onSharedTexture).not.toHaveBeenCalled();
+  });
+
+  it("releases a pushed frame that arrives after stop() without importing it", () => {
+    const target = makeTarget();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: target.webContents,
+    });
+    bridge.start();
+    const push = capturedCallback();
+    bridge.stop();
+
+    const late = makeFrame(0x7);
+    push(late);
+
+    expect(timesClosed(late.handle)).toBe(1);
+    expect(mockImportSharedTexture).not.toHaveBeenCalled();
+    expect(sendCalls).toHaveLength(0);
+    bridge.dispose();
+  });
+
+  it("releases a pushed frame that arrives after dispose() without importing it", () => {
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: makeTarget().webContents,
+    });
+    bridge.start();
+    const push = capturedCallback();
+    bridge.dispose();
+
+    const late = makeFrame(0x7);
+    push(late);
+
+    expect(timesClosed(late.handle)).toBe(1);
+    expect(mockImportSharedTexture).not.toHaveBeenCalled();
+  });
+
+  // -- held frames and per-target queues ---------------------------------------
+
+  it("releases a target's queued frame when a held frame replaces it and that import fails", async () => {
+    const primary = makeTarget();
+    const extra = makeTarget();
+    const errors = vi.fn();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: primary.webContents,
+    });
+    bridge.on("error", errors);
+    bridge.forwardFrames(extra.webContents);
+    bridge.start();
+    const push = capturedCallback();
+
+    push(makeFrame(0x1)); // both targets sending frame 1
+    await flushPromises();
+    sendAt(sendsTo(extra), 0).resolve(); // extra idle, primary still busy
+    await flushPromises();
+    push(makeFrame(0x2)); // extra sends 2, primary queues 2
+    await flushPromises();
+    push(makeFrame(0x3)); // both busy: 3 is held
+    await flushPromises();
+
+    mockImportSharedTexture.mockImplementationOnce(throwImportFailure);
+    sendAt(sendsTo(primary), 0).resolve(); // held 3 wins over queued 2, its import fails
+    await flushPromises();
+    sendAt(sendsTo(extra), 1).resolve();
+    await flushPromises();
+
+    expect(errors).toHaveBeenCalledWith(expect.any(TextureImportError));
+    // Frame 2 was dropped from primary's queue, so its last reference went
+    // with extra's send.
+    expect(importedAt(1).release).toHaveBeenCalledTimes(1);
+    expect(sendsTo(primary)).toHaveLength(1);
+    bridge.dispose();
+  });
+
+  it("skips a queued frame for a primary target destroyed while it was sending", async () => {
+    const primary = makeTarget();
+    const extra = makeTarget();
+    autoResolveFrames.add(extra.mainFrame);
+    const errors = vi.fn();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: primary.webContents,
+    });
+    bridge.on("error", errors);
+    bridge.forwardFrames(extra.webContents);
+    bridge.start();
+    const push = capturedCallback();
+
+    push(makeFrame(0x1));
+    await flushPromises();
+    push(makeFrame(0x2)); // primary busy: queues 2
+    await flushPromises();
+    primary.destroy();
+    sendAt(sendsTo(primary), 0).resolve();
+    await flushPromises();
+
+    expect(sendsTo(primary)).toHaveLength(1);
+    expect(errors).not.toHaveBeenCalled();
+    expect(importedAt(1).release).toHaveBeenCalledTimes(1);
+    bridge.dispose();
+  });
+
+  it("skips a target with no main frame instead of failing", async () => {
+    const errors = vi.fn();
+    const statuses = vi.fn();
+    const bridge = createSharedTextureReceiver({ senderName: "test", mode: "push" });
+    bridge.on("error", errors);
+    bridge.forwardFrames(makeFramelessTarget(), { onStatus: statuses });
+    bridge.start();
+    capturedCallback()(makeFrame(0x1));
+    await flushPromises();
+
+    expect(mockSendSharedTexture).not.toHaveBeenCalled();
+    expect(errors).not.toHaveBeenCalled();
+    expect(statuses).toHaveBeenCalledWith({ ok: false, reason: "target-destroyed" });
+    expect(importedAt(0).release).toHaveBeenCalledTimes(1);
+    bridge.dispose();
+  });
+
+  // -- poll backpressure --------------------------------------------------------
+
+  it("keeps polling for an idle target while another target is still sending", async () => {
+    const slow = makeTarget();
+    const fast = makeTarget();
+    autoResolveFrames.add(fast.mainFrame);
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "poll",
+      pollIntervalMs: 10,
+      target: slow.webContents,
+    });
+    bridge.forwardFrames(fast.webContents);
+    bridge.start();
+
+    mockReceiver.receiveSharedTexture.mockReturnValueOnce(makeFrame(0x1));
+    await vi.advanceTimersByTimeAsync(10);
+    mockReceiver.receiveSharedTexture.mockReturnValueOnce(makeFrame(0x2));
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(sendsTo(slow)).toHaveLength(1);
+    expect(sendsTo(fast)).toHaveLength(2);
+    bridge.dispose();
+  });
+
+  it("does not poll while every target is still sending", async () => {
+    const target = makeTarget();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "poll",
+      pollIntervalMs: 10,
+      target: target.webContents,
+    });
+    bridge.start();
+
+    mockReceiver.receiveSharedTexture.mockReturnValueOnce(makeFrame(0x1));
+    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(30);
+
+    expect(mockReceiver.receiveSharedTexture).toHaveBeenCalledTimes(1);
+    bridge.dispose();
+  });
+
+  // -- dispose --------------------------------------------------------------------
+
+  it("emits nothing for a send that settles after dispose()", async () => {
+    const target = makeTarget();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: target.webContents,
+    });
+    bridge.start();
+    await vi.advanceTimersByTimeAsync(1500);
+    capturedCallback()(makeFrame(0x1));
+    await flushPromises();
+    bridge.dispose();
+
+    const fps = vi.fn();
+    bridge.on("fps", fps);
+    sendAt(sendsTo(target), 0).resolve();
+    await flushPromises();
+
+    expect(fps).not.toHaveBeenCalled();
+    expect(importedAt(0).release).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops every listener on dispose()", () => {
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "poll",
+      target: makeTarget().webContents,
+    });
+    bridge.on("fps", vi.fn());
+    bridge.on("error", vi.fn());
+    bridge.dispose();
+
+    const emitter: unknown = bridge;
+    if (!(emitter instanceof EventEmitter)) throw new Error("bridge is not an EventEmitter");
+    expect(emitter.eventNames()).toEqual([]);
+  });
+
+  // -- options and error causes -------------------------------------------------
+
+  it("sends to the primary target with no extra args by default", async () => {
+    const target = makeTarget();
+    autoResolveFrames.add(target.mainFrame);
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: target.webContents,
+    });
+    bridge.start();
+    capturedCallback()(makeFrame(0x1));
+    await flushPromises();
+
+    expect(sendAt(sendsTo(target), 0).args).toEqual([]);
+    bridge.dispose();
+  });
+
+  it("names the option in the pollIntervalMs error", () => {
+    expect(() => createSharedTextureReceiver({ senderName: "test", pollIntervalMs: 0 })).toThrow(
+      "pollIntervalMs must be a positive finite number",
+    );
+  });
+
+  it("keeps the native receive error as the FrameReceiveError cause", async () => {
+    const cause = new Error("receive failed");
+    mockReceiver.receiveSharedTexture.mockImplementationOnce(() => {
+      throw cause;
+    });
+    const errors = vi.fn();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "poll",
+      pollIntervalMs: 10,
+      target: makeTarget().webContents,
+    });
+    bridge.on("error", errors);
+    bridge.start();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const [error] = errors.mock.calls[0] ?? [];
+    expect(error).toBeInstanceOf(FrameReceiveError);
+    expect(error).toHaveProperty("cause", cause);
+    bridge.dispose();
+  });
+
+  it("keeps the subscription error as the FrameReceiveError cause", () => {
+    const cause = new Error("no push support");
+    mockReceiver.onSharedTexture.mockImplementationOnce(() => {
+      throw cause;
+    });
+    const errors = vi.fn();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: makeTarget().webContents,
+    });
+    bridge.on("error", errors);
+    bridge.start();
+
+    const [error] = errors.mock.calls[0] ?? [];
+    expect(error).toBeInstanceOf(FrameReceiveError);
+    expect(error).toHaveProperty("cause", cause);
+    bridge.dispose();
+  });
+
+  it("keeps the import error as the TextureImportError cause", async () => {
+    const cause = new Error("import failed");
+    mockImportSharedTexture.mockImplementationOnce(() => {
+      throw cause;
+    });
+    const errors = vi.fn();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: makeTarget().webContents,
+    });
+    bridge.on("error", errors);
+    bridge.start();
+    capturedCallback()(makeFrame(0x1));
+    await flushPromises();
+
+    const [error] = errors.mock.calls[0] ?? [];
+    expect(error).toBeInstanceOf(TextureImportError);
+    expect(error).toHaveProperty("cause", cause);
+    bridge.dispose();
+  });
+
+  it("keeps the send rejection as the TextureDeliveryError cause", async () => {
+    const target = makeTarget();
+    const errors = vi.fn();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: target.webContents,
+    });
+    bridge.on("error", errors);
+    bridge.start();
+    capturedCallback()(makeFrame(0x1));
+    await flushPromises();
+    const cause = new Error("send failed");
+    sendAt(sendsTo(target), 0).reject(cause);
+    await flushPromises();
+
+    const [error] = errors.mock.calls[0] ?? [];
+    expect(error).toBeInstanceOf(TextureDeliveryError);
+    expect(error).toHaveProperty("cause", cause);
+    bridge.dispose();
+  });
+});

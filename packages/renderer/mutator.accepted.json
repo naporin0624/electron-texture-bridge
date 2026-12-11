@@ -1,0 +1,42 @@
+{
+  "14vrthovh0f": {
+    "reason": "stop() drops the held frame and every slot queue, and nothing can be queued while stopped, so _deliverNext has nothing to send without this guard",
+    "where": "src/shared-texture-receiver.ts:645:9 this._disposed || !this._started -> (this._disposed && !this._started)"
+  },
+  "19bwyf6577f": {
+    "reason": "log label for console.error only",
+    "where": "src/shared-texture-receiver.ts:729:58 \"forwardFrames onStatus\" -> \"\""
+  },
+  "1eiz3v12oqx": {
+    "reason": "stop() drops the held frame and every slot queue, and nothing can be queued while stopped, so _deliverNext has nothing to send without this guard",
+    "where": "src/shared-texture-receiver.ts:645:9 this._disposed || !this._started -> false"
+  },
+  "1m7ackfmut5": {
+    "reason": "the poll interval discards the _tick promise, so awaiting the dispatch is unobservable",
+    "where": "src/shared-texture-receiver.ts:782:5 await this._dispatchFrame(frame) -> this._dispatchFrame(frame)"
+  },
+  "1vlv50doms0": {
+    "reason": "dedupe key only: lastStatus starts as null, so an empty string behaves the same as ok",
+    "where": "src/shared-texture-receiver.ts:725:36 \"ok\" -> \"\""
+  },
+  "1zncy1fkjuo": {
+    "reason": "refs only decrements: without the guard a second release takes refs from 0 to -1, which never equals 0 again, so imported.release() still runs exactly once",
+    "where": "src/shared-texture-receiver.ts:154:9 this.refs === 0 -> false"
+  },
+  "dd90cqyxdm": {
+    "reason": "_tick runs only from the poll interval, which dispose() clears through stop(), so no tick starts after dispose",
+    "where": "src/shared-texture-receiver.ts:769:9 this._disposed -> false"
+  },
+  "ejnccavuyd": {
+    "reason": "an idle slot never holds a queued frame: _deliverNext consumes or drops it, and stop() drops every slot queue; this drop is defensive",
+    "where": "src/shared-texture-receiver.ts:597:7 dropSlotPending(slot); -> ;"
+  },
+  "hbaldtozxp": {
+    "reason": "the default pollIntervalMs (16) passes the same validation, so always validating gives the same result",
+    "where": "src/shared-texture-receiver.ts:909:7 options.pollIntervalMs !== undefined -> true"
+  },
+  "lkwepnops5": {
+    "reason": "_deliverTo returns on _disposed as soon as the send settles, before the result is consumed, so mapping a post-dispose rejection to skipped is unobservable",
+    "where": "src/shared-texture-receiver.ts:848:9 this._disposed -> false"
+  }
+}
