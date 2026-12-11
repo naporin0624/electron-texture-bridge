@@ -1,0 +1,34 @@
+{
+  "11nr1ddx4d7": {
+    "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
+    "where": "src/bridge.ts:256:59 \"forwardFrames onStatus\" -> \"\""
+  },
+  "1c23q39d1at": {
+    "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
+    "where": "src/bridge.ts:258:68 \"forwardStatus listener\" -> \"\""
+  },
+  "1mg6hjgartj": {
+    "reason": "timer.unref?.() -> timer.unref(): Node timers always have unref; the unref call itself is asserted by bridge-lifecycle.test.ts",
+    "where": "src/bridge.ts:491:16 ?. -> "
+  },
+  "1nnof6w6trb": {
+    "reason": "\"ok\" is only the internal dedupe key stored in entry.lastStatus; any constant distinct from every failure reason (\"\" included) dedupes the same way and nothing outside settleForward reads it",
+    "where": "src/bridge.ts:251:36 \"ok\" -> \"\""
+  },
+  "1u2aj92ytmd": {
+    "reason": "applyPreviewTap after dispose IS reachable (unhookDestroyedListener returns early for an already-destroyed target, so its onDestroyed can still fire later; or dispose() runs during a \"destroyed\" emit), but the guard is equivalent: dispose() clears previewEntries and sets appliedPreview to null, so wanted === applied === null and the bounds check right below returns before touching the sender",
+    "where": "src/bridge.ts:446:9 this._disposed -> false"
+  },
+  "234169klb4i": {
+    "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
+    "where": "src/bridge.ts:75:41 \"\" -> \"Stryker was here!\""
+  },
+  "4ylr18ohzl": {
+    "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
+    "where": "src/bridge.ts:76:36 \"\" -> \"Stryker was here!\""
+  },
+  "9o0aimfcxs": {
+    "reason": "handlePreviewFrame after dispose: dispose() clears previewEntries, so the fan-out loop has no target even without the guard",
+    "where": "src/bridge.ts:522:9 this._disposed -> false"
+  }
+}
