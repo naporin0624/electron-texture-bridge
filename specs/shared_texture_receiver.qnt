@@ -1,51 +1,59 @@
 // Model of packages/renderer/src/shared-texture-receiver.ts
-// (SharedTextureReceiverBridgeImpl): the frame-delivery core (push fan-out,
-// held frame, per-slot in-flight / pending, SharedImport refs) plus the
-// receive sources and the circuit breaker:
+// (SharedTextureReceiverBridgeImpl) and its reducers in
+// shared-texture-receiver-phase.ts: the frame-delivery core (push fan-out,
+// held frame, per-slot Sending{queued?}, SharedImport refs) plus the receive
+// sources and the circuit breaker. Actions and helpers carry the names of
+// the reducer events and effects they mirror:
 //
-//   - start(): "push" mode subscribes (_startPush); a failed subscription
-//     emits "error" and falls back to polling. "poll" mode starts the timer.
-//   - _tick (poll timer): drop-latest when every live target is busy, then
-//     one native receive: a frame, nothing, or a receive error.
-//   - _onPushedFrame / _onPushRejected (push callbacks, #220).
-//   - _recordTickError / _countTickError: receive, import and primary-send
-//     failures count toward the breaker; a delivered send resets it; at the
-//     threshold the receiver stop()s itself and announces ReceiverStoppedError
-//     (#168, #172). Forward send failures and "skipped" sends never count.
+//   start / stop / dispose       events "start" / "stop" / "dispose"; the
+//                                source opens through the "open-source"
+//                                effect and its follow-up event ("subscribed",
+//                                "subscribe-failed" → "create-timer",
+//                                "timer-started"), atomic here
+//   framePushed                  event "frame-pushed"
+//   pushRejected                 event "push-rejected" (#220)
+//   tick                         event "tick" → effect "poll"
+//   routeFrame                   effect "route-frame" (+ event "frame-held")
+//   countFailure                 event "failed": count, and at the threshold
+//                                the edge to Tripped (effect "trip", #168, #172)
+//   sendSettled(slot)            the send outcome ("delivered" / "failed")
+//                                then event "send-settled" (handOff)
+//   stopSource                   the effects of every edge out of a running
+//                                phase: clear-timer / unsubscribe /
+//                                release-handle(held) / drop-queues
 //
 // Frames are numbered 1, 2, 3, ... in arrival order. One "import" exists per
-// frame that reached _fanOut; its refcount mirrors SharedImport.refs. A
-// native handle is "held" while the receiver keeps the raw frame (the
-// bridge-level `_pending`) and released by releaseNativeHandle.
+// frame that reached the fan-out; its refcount mirrors SharedImport.refs. A
+// native handle is "held" while Pushing{held} keeps the raw frame and
+// released by releaseNativeHandle.
 //
 // Two delivery slots: the primary target "P" and one forwardFrames target
-// "F". Sends complete asynchronously (`complete(slot)`).
+// "F". Sends settle asynchronously (`sendSettled(slot)`).
 //
-// The code keeps its lifecycle in separate fields (`_started`, `_timer`,
-// `_subscribed`, `_pending`, `_consecutiveErrors`). `phaseOf` maps them, and
-// only them, onto the phases the R7b refactor (#255) will use —
+// The state stays field-encoded (`started`, `timer`, `subscribed`, `held`,
+// `errors`) so the bug modules can still reach combinations no phase
+// describes: `timer` is "a poll interval is alive", `subscribed` is "a push
+// subscription is alive". `phaseOf` maps them onto the code's phases —
 // Idle | Polling | Pushing{held?} | Tripped | Disposed — and
 // `fieldsFormOnePhase` checks that no reachable combination falls outside
-// them. The code has no field that marks Tripped, so `phaseOf` reads it from
-// the counter: stopped, not disposed and `_consecutiveErrors >= MAX_ERRORS`.
-// The ghost `tripped` ("the breaker tripped since the last start()") only
-// checks that split (`trippedPhaseHasTrip`). Three Tripped transitions that
-// R7b inherits from the current code:
-//   (i)   stop() while Tripped: stop() never writes `_consecutiveErrors`, so
-//         the fields stay Tripped (a stutter on the phase).
-//   (ii)  a primary send in flight at the trip settles "delivered":
-//         _recordDelivered resets the counter, so the fields say Idle
+// them. Tripped carries no counter in the code; here it is "stopped, not
+// disposed and `errors >= MAX_ERRORS`". The ghost `tripped` ("the breaker
+// tripped since the last start()") checks that split (`trippedPhaseHasTrip`).
+// Three Tripped transitions the code keeps on purpose:
+//   (i)   stop while Tripped is a no-op row: the phase stays Tripped.
+//   (ii)  a primary send in flight at the trip settles "delivered": the
+//         `delivered` row out of Tripped goes to Idle with the count at 0
 //         (witness `deliveryNeverLeavesTripped`, violated by design).
-//   (iii) a late failed primary send counts on a stopped receiver and can
-//         trip it (Idle -> Tripped, or Tripped again): #287,
+//   (iii) a late failed primary send is counted in Idle and Tripped and can
+//         trip again (Idle -> Tripped, or Tripped again): #287,
 //         `noTripWhileStopped`.
 // MAX_ERRORS is 3 here (MAX_CONSECUTIVE_TICK_ERRORS is 10 in the code): the
 // count only sets how long a run takes, not which orders are possible.
 //
 // Each delivery slot keeps `inFlight` / `pending`. `slotPhaseOf` maps them
-// onto the per-slot phases R7b will use — SlotIdle | Sending |
-// SendingQueued (= Sending{queued}) — and `slotsFormOnePhase` checks that an
-// idle slot never keeps a queued frame, running or not.
+// onto the slot phases — Idle | Sending{queued?} (SlotIdle | Sending |
+// SendingQueued here) — and `slotsFormOnePhase` checks that an idle slot
+// never keeps a queued frame, running or not.
 //
 //   invariant                     | correct | bug module
 //   ------------------------------+---------+--------------------------------------------------
@@ -55,10 +63,11 @@
 //   noLeakWhenStopped             | holds   | —  (existing)
 //   removedSlotHasNoPending       | holds   | —  (existing)
 //   noStrandedQueue               | holds   | bugNoHandOff  (existing, #165)
-//   fieldsFormOnePhase            | holds   | bugStopKeepsTimer, bugNoFallback, bugTickIgnoresBusy
+//   fieldsFormOnePhase            | holds   | bugStopKeepsTimer, bugNoFallback, bugTickIgnoresBusy, bugStaleTick
 //   slotsFormOnePhase             | holds   | bugStopKeepsSlotQueue, bugNoHandOff
 //   trippedPhaseHasTrip           | holds   | bugNoBreaker
-//   noReceiveWhileStopped         | holds   | bugStopKeepsTimer
+//   noReceiveWhileStopped         | holds   | bugStaleTick (a kept timer alone no longer
+//                                 |         | receives: "tick" outside Polling is a no-op row)
 //   breakerStopsAtThreshold       | holds   | bugNoBreaker
 //   errorsCountConsecutiveFailures| holds   | bugNoResetOnDelivery, bugUncountedRejection
 //   tripAnnounced                 | holds   | bugSilentTrip
@@ -81,7 +90,8 @@
 //
 // Violated (expect "[violation] Found an issue"):
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugStopKeepsTimer --invariant=fieldsFormOnePhase --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugStopKeepsTimer --invariant=noReceiveWhileStopped --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugStaleTick --invariant=fieldsFormOnePhase --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugStaleTick --invariant=noReceiveWhileStopped --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugNoFallback --invariant=fieldsFormOnePhase --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugTickIgnoresBusy --invariant=fieldsFormOnePhase --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugStopKeepsSlotQueue --invariant=slotsFormOnePhase --max-steps=12 --max-samples=30000 --seed=1
@@ -97,7 +107,7 @@
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=correct --invariant=deliveryNeverLeavesTripped --max-steps=12 --max-samples=30000 --seed=1
 //
 // Violated on `correct` while #287 is open (the spec models the current code;
-// when #287 is fixed, change recordTickError / complete so it holds):
+// when #287 is fixed, change countFailure / sendSettled so it holds):
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=correct --invariant=noTripWhileStopped --max-steps=12 --max-samples=30000 --seed=1
 module shared_texture_receiver {
   // _countTickError stops the receiver at the threshold. Correct: true.
@@ -112,12 +122,15 @@ module shared_texture_receiver {
   const FALLBACK_TO_POLL: bool
   // stop() clears the poll interval (_stopPolling). Correct: true.
   const STOP_CLEARS_TIMER: bool
-  // _tick skips the receive when every live target is busy. Correct: true.
+  // "poll" skips the receive when every live target is busy. Correct: true.
   const TICK_SKIPS_WHEN_BUSY: bool
   // stop() drops every slot's queued frame (dropSlotPending). Correct: true.
   const STOP_DROPS_SLOT_QUEUES: bool
-  // _deliverNext hands the slot its queued frame. Correct: true.
+  // "send-settled" hands the slot its queued frame. Correct: true.
   const HAND_OFF_QUEUED: bool
+  // "tick" only polls in Polling (a stale tick elsewhere is a no-op row).
+  // Correct: true.
+  const TICK_ONLY_WHILE_POLLING: bool
 
   pure val SLOTS = Set("P", "F")
   pure val NONE = 0
@@ -127,15 +140,15 @@ module shared_texture_receiver {
 
   type State = {
     mode: str, // constructor option, fixed for the bridge's lifetime
-    started: bool, // _started
+    started: bool, // phase is Polling or Pushing
     disposed: bool, // _disposed
     timer: bool, // _timer !== null
     subscribed: bool, // _subscribed
-    errors: int, // _consecutiveErrors
+    errors: int, // `errors` of Idle / Polling / Pushing (>= MAX_ERRORS: Tripped)
     present: Set[str], // this.slots
     inFlight: str -> int, // frame being sent per slot (NONE = idle)
     pending: str -> int, // slot.pending (NONE = none)
-    held: int, // bridge _pending raw frame (NONE = none)
+    held: int, // Pushing{held} raw frame (NONE = none)
     refs: int -> int, // SharedImport refs per frame
     lastSent: str -> int, // highest frame handed to sendSharedTexture per slot
     nextFrame: int,
@@ -152,13 +165,13 @@ module shared_texture_receiver {
 
   var s: State
 
-  // ---- phases (the names R7b will use) ----
+  // ---- phases (ReceiverPhase in shared-texture-receiver-phase.ts) ----
 
   type Phase = Idle | Polling | Pushing | Tripped | Disposed | Inconsistent
 
-  // Code fields only (no ghost): the code has no field that marks Tripped,
-  // so a stopped receiver whose `_consecutiveErrors` is at the threshold is
-  // Tripped, and below it Idle.
+  // Fields only (no ghost). Tripped carries no counter in the code, so a
+  // stopped receiver whose `errors` is at the threshold is Tripped, and below
+  // it Idle.
   pure def phaseOf(st: State): Phase =
     if (st.disposed)
       if (st.started or st.timer or st.subscribed or st.held != NONE) Inconsistent else Disposed
@@ -170,10 +183,10 @@ module shared_texture_receiver {
     else if (st.subscribed and not(st.timer)) Pushing
     else Inconsistent
 
-  // ---- delivery slot phases (the names R7b will use per slot) ----
+  // ---- delivery slot phases (SlotPhase in shared-texture-receiver-phase.ts) ----
   //
-  // The code keeps a slot's delivery state in two fields, `inFlight` and
-  // `pending`. R7b (#255) replaces them with `Idle | Sending{queued?}`.
+  // The code keeps a slot as `Idle | Sending{queued?}`; here it is the two
+  // fields `inFlight` and `pending`, so SlotInconsistent stays expressible.
 
   type SlotPhase = SlotIdle | Sending | SendingQueued | SlotInconsistent
 
@@ -191,16 +204,16 @@ module shared_texture_receiver {
     if (f == NONE) st
     else { ...st, refs: st.refs.setBy(f, r => if (r == 0) 0 else r - 1) }
 
-  // dropSlotPending
+  // slot event "drop"
   pure def dropPending(st: State, slot: str): State = {
     val p = st.pending.get(slot)
     if (p == NONE) st
     else release({ ...st, pending: st.pending.set(slot, NONE) }, p)
   }
 
-  // stop(): clear the poll interval, unsubscribe push, drop the held raw
-  // frame and every present slot's pending import.
-  pure def doStop(st: State): State = {
+  // The effects of an edge out of a running phase, in order: clear-timer,
+  // unsubscribe, release-handle(held), drop-queues.
+  pure def stopSource(st: State): State = {
     val cleared = {
       ...st,
       started: false,
@@ -212,14 +225,15 @@ module shared_texture_receiver {
     else cleared
   }
 
-  // _recordTickError → _countTickError: count, and at the threshold stop and
-  // announce ReceiverStoppedError. The announcement happens even when the
-  // triggering "error" emit throws (#172), so it is not conditional here.
-  pure def recordTickError(st: State): State = {
+  // event "failed": count, and at the threshold take the edge to Tripped
+  // (stopSource, then the "trip" effect announces ReceiverStoppedError). The
+  // announcement happens even when the triggering "error" emit throws (#172),
+  // so it is not conditional here.
+  pure def countFailure(st: State): State = {
     val counted = { ...st, errors: st.errors + 1, streak: st.streak + 1 }
     if (BREAKER and counted.errors >= MAX_ERRORS)
       {
-        ...doStop(counted),
+        ...stopSource(counted),
         tripped: true,
         trippedWhileStopped: counted.trippedWhileStopped or not(counted.started),
         trips: counted.trips + 1,
@@ -228,8 +242,8 @@ module shared_texture_receiver {
     else counted
   }
 
-  // _deliverTo(slot, shared) — the synchronous part: mark in flight and
-  // hand the frame to sendSharedTexture.
+  // slot effect "send": the slot is Sending and the frame goes to
+  // sendSharedTexture.
   pure def startSend(st: State, slot: str, f: int): State = {
     val violated = st.orderViolated or f <= st.lastSent.get(slot)
     {
@@ -244,26 +258,27 @@ module shared_texture_receiver {
   pure def with_pending(st: State, slot: str, f: int): State =
     { ...st, pending: st.pending.set(slot, f) }
 
-  // one iteration of _fanOut's loop
+  // slot event "offer" for one slot of the fan-out: a Sending slot queues
+  // `f` (superseding its queued frame), an Idle one sends it.
   pure def fanOutOne(st: State, slot: str, f: int): State =
     if (st.inFlight.get(slot) != NONE)
       retain(dropPending(st, slot), f).with_pending(slot, f)
     else
-      startSend(retain(dropPending(st, slot), f), slot, f)
+      startSend(retain(st, f), slot, f)
 
-  // _dispatchFrame(frame) (all present slots are live targets).
-  // this._dropPending() runs first on every path, so an older held frame
-  // is never delivered after `f` (#115). `importOk` is _prepare's outcome
-  // (pixel-format check + importSharedTexture); a failure is a frame-level
-  // error that counts toward the breaker (_recordFrameError).
-  pure def dispatch(st: State, f: int, importOk: bool): State = {
+  // effect "route-frame" (all present slots are live targets). Every edge
+  // that routes a frame out of Pushing{held} releases the held frame first,
+  // so an older held frame is never delivered after `f` (#115). `importOk`
+  // is _prepare's outcome (pixel-format check + importSharedTexture); a
+  // failure is a frame-level error that counts toward the breaker.
+  pure def routeFrame(st: State, f: int, importOk: bool): State = {
     val cleared = { ...st, held: NONE }
     val live = cleared.present
     if (live.size() == 0) cleared // releaseNativeHandle
     else if (live.forall(sl => cleared.inFlight.get(sl) != NONE))
-      // this._pending = frame
+      // event "frame-held": Pushing{held: f}
       { ...cleared, held: f }
-    else if (not(importOk)) recordTickError(cleared)
+    else if (not(importOk)) countFailure(cleared)
     else {
       // _prepare imported the frame: new SharedImport (refs = 1)
       val imported = { ...cleared, refs: cleared.refs.put(f, 1) }
@@ -272,12 +287,14 @@ module shared_texture_receiver {
     }
   }
 
-  // _deliverNext(slot)
-  pure def deliverNext(st: State, slot: str, importOk: bool): State =
+  // event "send-settled": outside Polling / Pushing the slot just goes Idle
+  // (its queue was dropped by the stop); Pushing{held} routes the held frame
+  // after the slot goes Idle; otherwise the slot sends its queued frame.
+  pure def handOff(st: State, slot: str, importOk: bool): State =
     if (st.disposed or not(st.started)) st
     else if (st.held != NONE) {
       val h = st.held
-      dispatch(dropPending({ ...st, held: NONE }, slot), h, importOk)
+      routeFrame(dropPending({ ...st, held: NONE }, slot), h, importOk)
     } else {
       val queued = st.pending.get(slot)
       if (queued == NONE or not(st.present.contains(slot)) or not(HAND_OFF_QUEUED)) st
@@ -313,9 +330,11 @@ module shared_texture_receiver {
     }
   }
 
-  // start(): reset the breaker; "push" subscribes (_startPush) and falls
-  // back to polling when the subscription fails (the failure is emitted on
-  // "error" but does not count toward the breaker); "poll" starts the timer.
+  // event "start" (Idle / Tripped): the count goes to 0 and "open-source"
+  // runs; "push" subscribes ("subscribed" → Pushing) and falls back to
+  // polling when the subscription fails ("subscribe-failed": create-timer,
+  // then the failure is emitted on "error" but not counted); "poll" creates
+  // the timer ("timer-started" → Polling).
   action start = all {
     not(s.disposed),
     not(s.started),
@@ -328,17 +347,17 @@ module shared_texture_receiver {
       else st,
   }
 
-  // stop() called by the caller. It does not touch `_consecutiveErrors`, so
-  // stopping a Tripped receiver leaves it Tripped (by fields).
-  action stop = s' = doStop(s)
+  // event "stop" called by the caller. It does not touch `errors`, so a
+  // stopped Tripped receiver stays Tripped (no-op row, transition (i)).
+  action stop = s' = stopSource(s)
 
-  // dispose()
+  // event "dispose"
   action dispose = all {
     not(s.disposed),
-    s' = { ...doStop(s), disposed: true, present: Set() },
+    s' = { ...stopSource(s), disposed: true, present: Set() },
   }
 
-  // forwardFrames(target)
+  // forwardFrames(target): event "add-target" (refused once Disposed)
   action addForward = all {
     not(s.disposed),
     not(s.present.contains("F")),
@@ -346,7 +365,7 @@ module shared_texture_receiver {
     s' = { ...s, present: s.present.union(Set("F")) },
   }
 
-  // forward.dispose() / target "destroyed" → _removeSlot
+  // forward.dispose() / target "destroyed": unregister, slot event "drop"
   action removeForward = all {
     s.present.contains("F"),
     s' = dropPending({ ...s, present: s.present.exclude(Set("F")) }, "F"),
@@ -357,27 +376,30 @@ module shared_texture_receiver {
   val pushCallbackPossible: bool =
     s.mode == "push" and (s.subscribed or not(s.started))
 
-  // native push callback → _onPushedFrame
-  action pushFrame = all {
+  // native push callback → event "frame-pushed": routed while running,
+  // released unrouted otherwise
+  action framePushed = all {
     pushCallbackPossible,
     s.nextFrame <= MAX_FRAMES,
     nondet importOk = Set(true, false).oneOf()
     val f = s.nextFrame
     val st = { ...s, nextFrame: f + 1 }
-    s' = if (st.disposed or not(st.started)) st else dispatch(st, f, importOk),
+    s' = if (st.disposed or not(st.started)) st else routeFrame(st, f, importOk),
   }
 
-  // native push rejection callback → _onPushRejected (#220)
+  // native push rejection callback → event "push-rejected" (#220): counted
+  // while running, a no-op row otherwise
   action pushRejected = all {
     pushCallbackPossible,
     s' =
       if (s.disposed or not(s.started)) s
-      else if (COUNT_REJECTIONS) recordTickError(s)
+      else if (COUNT_REJECTIONS) countFailure(s)
       else { ...s, streak: s.streak + 1 },
   }
 
-  // poll interval fires → _tick. The interval only exists while `_timer` is
-  // set; _tick itself checks only `_disposed`.
+  // the poll interval fires → event "tick". It fires while an interval is
+  // alive; the reducer polls only in Polling (the "poll" effect: drop-latest
+  // when every live target is busy, then one native receive).
   action tick = all {
     s.timer,
     nondet outcome = Set("frame", "none", "fail").oneOf()
@@ -385,18 +407,21 @@ module shared_texture_receiver {
     val busyAll = s.present.size() > 0 and s.present.forall(sl => s.inFlight.get(sl) != NONE)
     val st = { ...s, receivedWhileStopped: s.receivedWhileStopped or not(s.started) }
     s' =
-      if (s.disposed or (TICK_SKIPS_WHEN_BUSY and busyAll)) s
-      else if (outcome == "fail") recordTickError(st)
+      if (s.disposed or (TICK_ONLY_WHILE_POLLING and phaseOf(s) != Polling)) s
+      else if (TICK_SKIPS_WHEN_BUSY and busyAll) s
+      else if (outcome == "fail") countFailure(st)
       else if (outcome == "frame" and s.nextFrame <= MAX_FRAMES)
-        dispatch({ ...st, nextFrame: s.nextFrame + 1 }, s.nextFrame, importOk)
+        routeFrame({ ...st, nextFrame: s.nextFrame + 1 }, s.nextFrame, importOk)
       else st,
   }
 
-  // sendSharedTexture for `slot` settles → rest of _deliverTo: release the
-  // import, consume the outcome (unless disposed), hand the slot its next
-  // frame. "delivered" resets the breaker; a failed primary send counts
-  // toward it; a failed forward send and a "skipped" send do neither.
-  action complete(slot: str): bool = all {
+  // sendSharedTexture for `slot` settles: release the import, consume the
+  // outcome ("delivered" / "failed" are no-op rows once Disposed), then event
+  // "send-settled". "delivered" resets the count (and leaves Tripped for
+  // Idle, transition (ii)); a failed primary send is counted in every phase
+  // but Disposed (#287, transition (iii)); a failed forward send and a
+  // "skipped" send do neither.
+  action sendSettled(slot: str): bool = all {
     s.inFlight.get(slot) != NONE,
     nondet outcome = Set("delivered", "failed", "skipped").oneOf()
     nondet importOk = Set(true, false).oneOf()
@@ -406,24 +431,24 @@ module shared_texture_receiver {
       if (released.disposed) released
       else if (outcome == "delivered")
         { ...released, errors: if (RESET_ON_DELIVERY) 0 else released.errors, streak: 0 }
-      else if (outcome == "failed" and slot == "P") recordTickError(released)
+      else if (outcome == "failed" and slot == "P") countFailure(released)
       else released
-    s' = if (settled.disposed) settled else deliverNext(settled, slot, importOk),
+    s' = if (settled.disposed) settled else handOff(settled, slot, importOk),
   }
 
   // Same settle, but releasing the import or consuming the outcome throws:
   // a native release failure, an "error" / "fps" listener throws, or "error"
   // is emitted with no listener. Release and settle each run even when the
-  // other throws (#175; the outcome bookkeeping is modeled by `complete`),
-  // and _deliverNext runs in a `finally`, so the hand-off still happens
+  // other throws (#175; the outcome bookkeeping is modeled by `sendSettled`),
+  // and "send-settled" runs in a `finally`, so the hand-off still happens
   // (#165, #171); the throw only rejects the _deliverTo promise, which this
   // model does not track.
-  action completeThrowing(slot: str): bool = all {
+  action sendSettledThrowing(slot: str): bool = all {
     s.inFlight.get(slot) != NONE,
     nondet importOk = Set(true, false).oneOf()
     val f = s.inFlight.get(slot)
     val st = release({ ...s, inFlight: s.inFlight.set(slot, NONE) }, f)
-    s' = if (st.disposed) st else deliverNext(st, slot, importOk),
+    s' = if (st.disposed) st else handOff(st, slot, importOk),
   }
 
   action step = {
@@ -434,11 +459,11 @@ module shared_texture_receiver {
       dispose,
       addForward,
       removeForward,
-      pushFrame,
+      framePushed,
       pushRejected,
       tick,
-      complete(slot),
-      completeThrowing(slot),
+      sendSettled(slot),
+      sendSettledThrowing(slot),
     }
   }
 
@@ -515,41 +540,45 @@ module shared_texture_receiver {
 }
 
 module correct {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
 }
 
 module bugStopKeepsTimer {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = false, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = false, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
 }
 
 module bugNoFallback {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = false, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = false, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
 }
 
 module bugTickIgnoresBusy {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = false, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = false, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
 }
 
 module bugNoBreaker {
-  import shared_texture_receiver(BREAKER = false, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
+  import shared_texture_receiver(BREAKER = false, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
 }
 
 module bugNoResetOnDelivery {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = false, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = false, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
 }
 
 module bugUncountedRejection {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = false, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = false, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
 }
 
 module bugSilentTrip {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = false, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = false, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
 }
 
 module bugStopKeepsSlotQueue {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = false, HAND_OFF_QUEUED = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = false, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
 }
 
 module bugNoHandOff {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = false).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = false, TICK_ONLY_WHILE_POLLING = true).*
+}
+
+module bugStaleTick {
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = false, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = false).*
 }
