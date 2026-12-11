@@ -31,6 +31,10 @@
     "reason": "stop() (also run by dispose()) drops the held frame and every slot queue, and nothing can be queued while stopped or disposed, so _deliverNext — which _deliverTo's finally calls even after dispose (#171) — has nothing to send without this guard",
     "where": "src/shared-texture-receiver.ts:645:9 this._disposed || !this._started -> false"
   },
+  "1gt2fd9h466": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/frame-source/shared-receiver.ts:346:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+  },
   "1m7ackfmut5": {
     "reason": "the poll interval discards the _tick promise, so awaiting the dispatch is unobservable; when the dispatch rejects, both variants produce exactly one unhandled rejection",
     "where": "src/shared-texture-receiver.ts:782:5 await this._dispatchFrame(frame) -> this._dispatchFrame(frame)"
@@ -44,7 +48,7 @@
     "where": "src/bridge.ts:251:36 \"ok\" -> \"\""
   },
   "1rq139lkka0": {
-    "reason": "machine name only appears in UnmatchedTransitionError; the receiver table has a row for every (phase, event) pair (3x5), so the reducer never throws",
+    "reason": "machine name only appears in UnmatchedTransitionError; the receiver table has a row for every (phase, event) pair (3 phases x 6 events), so the reducer never throws",
     "where": "src/frame-source/shared-receiver.ts:232:45 \"shared receiver\" -> \"\""
   },
   "1tt9oiy9x0p": {
@@ -110,6 +114,10 @@
   "lqimb4g4sd": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/frame-source/sender-connection.ts:155:25 `unhandled connection state: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "ndwqnd61t1": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/frame-source/shared-receiver.ts:348:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "rkomk5h2js": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
