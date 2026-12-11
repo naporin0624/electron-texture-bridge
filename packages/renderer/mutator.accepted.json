@@ -1,4 +1,12 @@
 {
+  "10l6cwwb2sf": {
+    "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
+    "where": "src/receiver.ts:137:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "10z75x6dz7z": {
+    "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
+    "where": "src/receiver-lifecycle.ts:99:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "11nr1ddx4d7": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
     "where": "src/bridge.ts:256:59 \"forwardFrames onStatus\" -> \"\""
@@ -34,6 +42,10 @@
   "1c23q39d1at": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
     "where": "src/bridge.ts:258:68 \"forwardStatus listener\" -> \"\""
+  },
+  "1c9q34zprs9": {
+    "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
+    "where": "src/receiver-lifecycle.ts:164:23 `unhandled receiver phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "1eiz3v12oqx": {
     "reason": "stop() (also run by dispose()) drops the held frame and every slot queue, and nothing can be queued while stopped or disposed, so _deliverNext — which _deliverTo's finally calls even after dispose (#171) — has nothing to send without this guard",
@@ -91,13 +103,13 @@
     "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
     "where": "src/preview-manager.ts:29:19 false -> true"
   },
-  "2d64hn0l1dj": {
-    "reason": "_poll runs only from the interval, which dispose() clears through stop(), so no poll starts after dispose",
-    "where": "src/receiver.ts:105:9 this._disposed -> false"
-  },
   "2f2fnglqhl7": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/shared-texture-receiver.ts:721:20 { const _exhaustive: never = result; throw new Error(`unhan… -> {}"
+  },
+  "2fh8m7ggpw": {
+    "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
+    "where": "src/receiver-lifecycle.ts:77:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "4ylr18ohzl": {
     "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
@@ -131,6 +143,10 @@
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/shared-texture-receiver.ts:735:20 { const _exhaustive: never = slot; throw new Error(`unhandl… -> {}"
   },
+  "kp50x1la19": {
+    "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
+    "where": "src/receiver-lifecycle.ts:143:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "lkwepnops5": {
     "reason": "_deliverTo returns on _disposed as soon as the send settles, before the result is consumed, so mapping a post-dispose rejection to skipped is unobservable",
     "where": "src/shared-texture-receiver.ts:890:9 this._disposed -> false"
@@ -139,9 +155,17 @@
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/frame-source/sender-connection.ts:156:25 `unhandled connection state: ${JSON.stringify(_exhaustive)}` -> ``"
   },
+  "mpdpzxnaob": {
+    "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
+    "where": "src/receiver.ts:135:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+  },
   "ndwqnd61t1": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/frame-source/shared-receiver.ts:498:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "v1cnmvwsw4": {
+    "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
+    "where": "src/receiver-lifecycle.ts:124:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "vk42s07k1l": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
