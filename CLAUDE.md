@@ -34,6 +34,7 @@ Quint と mutator を使った spec 駆動で開発を進めること。
 - 仕様を固める時は Quint を使うこと
     - 状態やライフサイクルを持つ機能（open / close / dispose、forward の登録、フレームの fan-out、保留フレーム、resize のロールバック、後から届く Electron イベントなど）は、実装の前に `specs/*.qnt` に仕様と不変条件を書く
     - `pnpm exec quint run specs/<name>.qnt --invariant=<inv>` で反例を探す。反例は vitest で再現できたときだけバグとして扱う
+    - Quint で見つかったバグは、今のタスクで直すかどうかに関係なく全部 issue にする。1 件ずつ立て、複数なら親 issue と sub-issue でまとめる（`filing-issues` skill）。本文には spec ファイル・invariant 名・反例のトレース・再現した vitest を書く。同じ PR で直す場合も issue を立ててから `Closes #N` する
     - 修正した時は、対応する spec も同じ PR で直して不変条件が通ることを確かめる
     - 手順は `checking-lifecycles-with-quint` skill に従う
 - TDD の網羅性を見る時は mutator を使うこと
