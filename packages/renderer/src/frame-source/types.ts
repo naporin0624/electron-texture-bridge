@@ -65,7 +65,7 @@ export interface FrameSourceRouterOptions {
 export interface FrameSourceRouter {
   /** Every plugin's entries, in registration order */
   list(): readonly FrameSourceEntry[];
-  /** Throws `UnknownFrameSourceError` when no plugin's prefix matches `ref` */
+  /** Throws `UnknownFrameSourceError` when no plugin's prefix matches `ref`, and `FrameSourceRouterDisposedError` after `dispose()` */
   connect(ref: string, target: WebContents, options?: FrameSourceConnectOptions): FrameForward;
   /**
    * Dispose every plugin in reverse registration order. A throwing plugin
