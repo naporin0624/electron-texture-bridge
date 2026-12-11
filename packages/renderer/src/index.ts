@@ -6,8 +6,8 @@ export { SenderDiscovery } from "./discovery";
 export { createFrameSourceRouter } from "./frame-source/router";
 export { createLocalFrameSource } from "./frame-source/local";
 export type { LocalFrameSourceBridge } from "./frame-source/local";
-export { createSenderFrameSource } from "./frame-source/sender";
-export type { SenderFrameSourceOptions } from "./frame-source/sender";
+export { createSenderFrameSource, createSenderFrameSourceWith } from "./frame-source/sender";
+export type { SenderFrameSourceDeps, SenderFrameSourceOptions } from "./frame-source/sender";
 export type {
   FrameSourceEntry,
   FrameSourceConnectOptions,

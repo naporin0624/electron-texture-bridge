@@ -487,6 +487,20 @@ router.dispose(); // disposes every plugin, in reverse registration order
 | `createLocalFrameSource(bridges)` | `local:` / `local` | `bridges: ReadonlyMap<id, { label, bridge }>` is kept by reference (bridges added later are visible). Uses `extraArgs` / `onStatus` only. Never disposes the bridges. |
 | `createSenderFrameSource({ pollIntervalMs? })` | `sender:` / `sender` | External senders (Syphon on macOS, Spout on Windows) from `listSenders()`; label is `name (appName)` when `appName` exists. Connections to the same sender with the same `flipY` (default `false`) share one `createSharedTextureReceiver`; its fps / errors reach every attached connection, and it is disposed with its last connection. `pollIntervalMs` defaults to 8. |
 
+`createSenderFrameSourceWith(deps, options?)` (advanced) is `createSenderFrameSource` with injectable dependencies — the same DI shape as [`createTextureBridgeWith`](#createtexturebridgewithdeps-advanced). `createSenderFrameSource` is just `createSenderFrameSourceWith` bound to the real `listSenders` and `createSharedTextureReceiver`; tests and embedders can swap sender discovery and receiver construction with test doubles.
+
+```typescript
+interface SenderFrameSourceDeps {
+  listSenders: () => readonly SenderInfo[];
+  createReceiver: (options: SharedTextureReceiverOptions) => SharedTextureReceiverBridge;
+}
+
+function createSenderFrameSourceWith(
+  deps: SenderFrameSourceDeps,
+  options?: SenderFrameSourceOptions,
+): FrameSourcePlugin;
+```
+
 Writing a plugin:
 
 ```typescript

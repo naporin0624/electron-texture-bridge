@@ -72,6 +72,11 @@ const createHarness = (senders: SenderFrameSourceDeps["listSenders"] = () => [])
 };
 
 describe("createSenderFrameSourceWith", () => {
+  it("is exported from the package entry point", async () => {
+    const entry = await import("../index");
+    expect(entry.createSenderFrameSourceWith).toBe(createSenderFrameSourceWith);
+  });
+
   it("declares the sender: prefix and group", () => {
     const plugin = createSenderFrameSourceWith(createHarness().deps);
     expect(plugin.prefix).toBe("sender:");

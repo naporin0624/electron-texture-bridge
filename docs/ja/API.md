@@ -376,6 +376,20 @@ router.dispose(); // 全 plugin を登録と逆の順で dispose する
 | `createLocalFrameSource(bridges)` | `local:` / `local` | `bridges: ReadonlyMap<id, { label, bridge }>` は参照のまま持つので、後から足した bridge も見えます。`extraArgs` / `onStatus` だけを使います。bridge は dispose しません。 |
 | `createSenderFrameSource({ pollIntervalMs? })` | `sender:` / `sender` | `listSenders()` の外部 sender（macOS は Syphon、Windows は Spout）。label は `appName` があれば `name (appName)` です。同じ sender・同じ `flipY`（既定 `false`）の接続は `createSharedTextureReceiver` を 1 つ共有します。fps とエラーはつながっている全接続に届き、最後の接続の dispose で receiver も dispose されます。`pollIntervalMs` の既定は 8 です。 |
 
+`createSenderFrameSourceWith(deps, options?)`（上級者向け）は、依存を注入できる `createSenderFrameSource` です。DI の形は [`createTextureBridgeWith`](#createtexturebridgewithdeps上級者向け) と同じです。`createSenderFrameSource` は、実際の `listSenders` / `createSharedTextureReceiver` に束縛した `createSenderFrameSourceWith` にすぎません。テストや組み込み側は、sender の一覧取得と receiver の生成をテストダブルに差し替えられます。
+
+```typescript
+interface SenderFrameSourceDeps {
+  listSenders: () => readonly SenderInfo[];
+  createReceiver: (options: SharedTextureReceiverOptions) => SharedTextureReceiverBridge;
+}
+
+function createSenderFrameSourceWith(
+  deps: SenderFrameSourceDeps,
+  options?: SenderFrameSourceOptions,
+): FrameSourcePlugin;
+```
+
 plugin の書き方:
 
 ```typescript

@@ -170,7 +170,8 @@ class SenderFrameSource implements FrameSourcePlugin {
 
 /**
  * {@link createSenderFrameSource} with injectable dependencies — the same DI
- * shape as `createTextureBridgeWith`. Exported for tests.
+ * shape as `createTextureBridgeWith`. Lets tests and embedders swap sender
+ * discovery and receiver construction with test doubles.
  */
 export const createSenderFrameSourceWith = (
   deps: SenderFrameSourceDeps,
