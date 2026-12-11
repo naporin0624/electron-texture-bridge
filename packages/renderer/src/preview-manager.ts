@@ -4,7 +4,12 @@ import type { TextureInfo } from "@napolab/texture-bridge-core";
 import { importTexture, sendImportedTexture } from "@napolab/texture-bridge-core/electron";
 import { Result, ResultAsync, okAsync } from "neverthrow";
 import { TextureDeliveryError, TextureImportError } from "./errors";
-import { reducePreview, reportedFailure, trackedWindow } from "./preview-manager-phase";
+import {
+  FIRST_PAGE_TOKEN,
+  reducePreview,
+  reportedFailure,
+  trackedWindow,
+} from "./preview-manager-phase";
 import type {
   PreviewEffect,
   PreviewEvent,
@@ -37,16 +42,29 @@ const deliveryFailure = (cause: unknown): TextureDeliveryError =>
  */
 const safeImportSharedTexture = Result.fromThrowable(importTexture, importFailure);
 
-type PreviewReadyListener = (event: Electron.IpcMainEvent) => void;
+type PreviewReadyListener = (event: Electron.IpcMainEvent, token?: unknown) => void;
 type Frame = { readonly textureInfo: TextureInfo };
 type Phase = PreviewPhase<BrowserWindow, PreviewReadyListener>;
 type Event = PreviewEvent<BrowserWindow, PreviewReadyListener, Frame>;
 type Effect = PreviewEffect<BrowserWindow, PreviewReadyListener, Frame>;
 
-const loadPreviewPage = (win: BrowserWindow, size: PreviewSize): void => {
+/** `t` carries the page token the page echoes in its "preview-ready" ack (#291). */
+const loadPreviewPage = (win: BrowserWindow, size: PreviewSize, token: number): void => {
   win.loadFile(assetPath("preview.html"), {
-    query: { w: `${size.width}`, h: `${size.height}` },
+    query: { w: `${size.width}`, h: `${size.height}`, t: `${token}` },
   });
+};
+
+/** A token is a positive integer; anything else (a missing or malformed one) is `null`. */
+const asToken = (value: unknown): number | null =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+
+/** The `?t=` token of a URL the preview window navigates to, or `null`. */
+const tokenOfURL = (url: string): number | null => {
+  if (!URL.canParse(url)) return null;
+  const raw = new URL(url).searchParams.get("t");
+  if (raw === null || !/^[0-9]+$/.test(raw)) return null;
+  return asToken(parseInt(raw, 10));
 };
 
 type Failure = { readonly stage: PreviewFailureStage; readonly error: Error };
@@ -160,7 +178,7 @@ export class PreviewManager {
         this.#createWindow(effect.size);
         return;
       case "load-page":
-        loadPreviewPage(effect.win, effect.size);
+        loadPreviewPage(effect.win, effect.size, effect.token);
         return;
       case "send-frame":
         sendPreviewFrame(effect.win, effect.frame, (event) => {
@@ -188,6 +206,8 @@ export class PreviewManager {
    * page, and hands the window and listener back as a follow-up event. The
    * "closed" handler is bound to this window and listener: it arrives on a
    * later tick, possibly after open() already replaced the window (#114).
+   * Main-frame, cross-document navigations and renderer crashes of the
+   * window go to the reducer too: readiness belongs to one page (#291).
    */
   #createWindow(size: PreviewSize): void {
     const win = new BrowserWindow({
@@ -201,12 +221,24 @@ export class PreviewManager {
         preload: assetPath("preview-preload.js"),
       },
     });
-    const listener: PreviewReadyListener = (event) => {
-      this.#dispatch({ kind: "preview-ready", senderId: event.sender.id, alive: this.isOpen });
+    const listener: PreviewReadyListener = (event, token) => {
+      this.#dispatch({
+        kind: "preview-ready",
+        senderId: event.sender.id,
+        token: asToken(token),
+        alive: this.isOpen,
+      });
     };
     this.#dispatch({ kind: "window-created", win, listener });
     ipcMain.on("preview-ready", listener);
-    loadPreviewPage(win, size);
+    win.webContents.on("did-start-navigation", (details) => {
+      if (!details.isMainFrame || details.isSameDocument) return;
+      this.#dispatch({ kind: "navigation-started", win, token: tokenOfURL(details.url) });
+    });
+    win.webContents.on("render-process-gone", () => {
+      this.#dispatch({ kind: "render-process-gone", win });
+    });
+    loadPreviewPage(win, size, FIRST_PAGE_TOKEN);
     win.on("closed", () => {
       this.#dispatch({ kind: "window-closed", win, listener });
     });

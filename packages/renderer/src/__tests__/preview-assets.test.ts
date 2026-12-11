@@ -64,7 +64,7 @@ describe("preview-preload.js", () => {
 
   it("disposes the binding on beforeunload and still acks preview-ready", () => {
     expect(preload).toMatch(/"beforeunload",\s*\(\)\s*=>\s*receiver\.dispose\(\)/);
-    expect(preload).toContain('ipcRenderer.send("preview-ready")');
+    expect(preload).toContain('ipcRenderer.send("preview-ready", readPageToken(search))');
   });
 
   it("does not expose anything to the main world", () => {

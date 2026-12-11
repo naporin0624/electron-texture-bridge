@@ -11,7 +11,28 @@
 //   later tick.
 // - The user can close the preview window themselves (title-bar button).
 // - loadFile() (open, updateSize) reloads the page; it is not ready until
-//   the page acks "preview-ready".
+//   the page acks "preview-ready". A load request starts navigating later
+//   ("did-start-navigation"); a later loadFile() cancels an earlier one that
+//   has not started.
+// - The page sends "preview-ready" after its async WebGPU init, so an ack
+//   can still be in flight when the page is replaced (an old page's ack,
+//   #291).
+// - The page can reload itself (Ctrl+R, a reload after a crash). Its URL,
+//   and so the token in it, stays the same. Electron fires
+//   "did-start-navigation" before the new page runs, so the manager hears
+//   the navigation before the new page's ack.
+// - The renderer can crash ("render-process-gone"). The dead page never
+//   acks; an ack it sent before dying may still be in flight.
+//
+// Per-page readiness (#291): every loadFile() carries a fresh token in the
+// page URL (`?t=`), and the page echoes it in "preview-ready". The manager
+// keeps the token it expects (`token`) and the last of its own loads that
+// has started (`started`). An ack counts only when it carries `token`. A
+// navigation whose token is newer than `started` is one of the manager's own
+// loads starting; any other navigation of the tracked window (a reload, or
+// a page that navigated away) is followed by a reload with a new token, so
+// an ack the replaced page still has in flight no longer matches. A crash
+// invalidates the token and goes back to Loading.
 //
 // The tracked window's "closed" handler removes that window's own listener
 // and returns the manager to Closed only while the phase still belongs to
@@ -37,6 +58,10 @@
 //   pnpm exec quint run specs/preview_manager.qnt --main=bugReportEveryFailure    --invariant=noRepeatedReport      # violated
 //   pnpm exec quint run specs/preview_manager.qnt --main=bugResultIgnoresWindow   --invariant=failureMatchesTracked # violated
 //   pnpm exec quint run specs/preview_manager.qnt --main=bugReopenKeepsFailure    --invariant=failureMatchesTracked # violated
+//   pnpm exec quint run specs/preview_manager.qnt --main=bugAckIgnoresToken       --invariant=readyMeansAcked       # violated (#291 stale ack)
+//   pnpm exec quint run specs/preview_manager.qnt --main=bugNavigationKeepsReady  --invariant=readyMeansAcked       # violated (#291 reload / crash)
+//   pnpm exec quint run specs/preview_manager.qnt --main=bugReloadKeepsToken      --invariant=readyMeansAcked       # violated (#291 old page's ack after a reload)
+//   pnpm exec quint run specs/preview_manager.qnt --main=preFix291                --invariant=readyMeansAcked       # violated (the code before #291)
 module preview_manager {
   // updateSize() moves Ready back to Loading (#280). False: it stays Ready.
   const RESET_READY_ON_RELOAD: bool
@@ -55,6 +80,16 @@ module preview_manager {
   const RESULTS_CHECK_WINDOW: bool
   // open() starts the new window with no failure. False: it keeps the last.
   const OPEN_RESETS_FAILURE: bool
+  // An ack counts only when it carries the expected token (#291). False: any
+  // ack from the tracked window counts (the code before #291).
+  const ACK_CHECKS_TOKEN: bool
+  // A navigation the manager did not start, or a crash, of the tracked
+  // window puts it back into Loading (#291). False: Ready survives them.
+  const NAVIGATION_RESETS_READY: bool
+  // After such a navigation the manager reloads with a new token, and a
+  // crash invalidates the token (#291). False: the token stays, so an ack the
+  // replaced page still has in flight matches it.
+  const RELOAD_REISSUES_TOKEN: bool
 
   type WinState = WinOpen | WinClosing | WinClosed
   type Phase = Closed | Loading(int) | Ready(int) | Closing(int)
@@ -67,10 +102,20 @@ module preview_manager {
   // "none" while closing / closed, where TS has no failure).
   var failure: str
 
+  // The token the tracked window's page must echo, and the last of the
+  // manager's own loads that started navigating (TS: `token` / `started` of
+  // loading / ready).
+  var token: int
+  var started: int
+
   // ---- environment state ----
   var windows: int -> WinState // every BrowserWindow ever created
   var ipcListeners: Set[int] // "preview-ready" listeners on ipcMain, by window
-  var loading: Set[int] // windows whose page is (re)loading and has not acked
+  var pageTok: int -> int // the token in each window's current page URL (0 = no page yet)
+  var pageAlive: int -> bool // the current page's renderer is alive
+  var pageAcked: int -> bool // the current page has sent its ack
+  var loads: Set[(int, int)] // loadFile(window, token) requests not started yet
+  var inflight: Set[(int, int)] // acks (window, token) sent but not yet heard
   var nextId: int
 
   // ---- ghost ----
@@ -80,6 +125,7 @@ module preview_manager {
   var reported: int -> str // each window's last reported failure since its last ok
 
   pure val MAX_WINDOWS = 4
+  pure val MAX_TOKEN = 5
 
   // The window the phase tracks (0 = none).
   pure def trackedWin(p: Phase): int = match p {
@@ -103,7 +149,13 @@ module preview_manager {
     phase' = Closed,
     windows' = Map(),
     ipcListeners' = Set(),
-    loading' = Set(),
+    pageTok' = Map(),
+    pageAlive' = Map(),
+    pageAcked' = Map(),
+    loads' = Set(),
+    inflight' = Set(),
+    token' = 0,
+    started' = 0,
     nextId' = 1,
     sentWhileLoading' = false,
     failure' = "none",
@@ -112,14 +164,35 @@ module preview_manager {
     reported' = Map(),
   }
 
-  // open: when not open, create a window, register its listener, load it.
+  // Environment state no manager action touches directly.
+  action keepPages = all {
+    pageTok' = pageTok,
+    pageAlive' = pageAlive,
+    pageAcked' = pageAcked,
+    loads' = loads,
+    inflight' = inflight,
+  }
+
+  action keepTokens = all {
+    token' = token,
+    started' = started,
+  }
+
+  // open: when not open, create a window, register its listener, load it
+  // with the first token.
   action open = all {
     not(isOpen),
     nextId <= MAX_WINDOWS,
     phase' = Loading(nextId),
     windows' = windows.put(nextId, WinOpen),
     ipcListeners' = if (OPEN_REGISTERS_LISTENER) ipcListeners.union(Set(nextId)) else ipcListeners,
-    loading' = loading.union(Set(nextId)),
+    pageTok' = pageTok.put(nextId, 0),
+    pageAlive' = pageAlive.put(nextId, false),
+    pageAcked' = pageAcked.put(nextId, false),
+    loads' = loads.union(Set((nextId, 1))),
+    inflight' = inflight,
+    token' = 1,
+    started' = 0,
     nextId' = nextId + 1,
     sentWhileLoading' = sentWhileLoading,
     failure' = if (OPEN_RESETS_FAILURE) "none" else failure,
@@ -134,7 +207,8 @@ module preview_manager {
     phase' = Closing(listenerOf(phase)),
     windows' = windows.set(trackedWin(phase), WinClosing),
     ipcListeners' = ipcListeners,
-    loading' = loading,
+    keepPages,
+    keepTokens,
     nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
     failure' = "none",
@@ -148,7 +222,8 @@ module preview_manager {
     phase' = Closed,
     ipcListeners' = ipcListeners.exclude(Set(listenerOf(phase))),
     windows' = if (isOpen) windows.set(trackedWin(phase), WinClosing) else windows,
-    loading' = loading,
+    keepPages,
+    keepTokens,
     nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
     failure' = "none",
@@ -163,7 +238,8 @@ module preview_manager {
     windows' = windows.set(w, WinClosing),
     phase' = phase,
     ipcListeners' = ipcListeners,
-    loading' = loading,
+    keepPages,
+    keepTokens,
     nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
     failure' = failure,
@@ -180,13 +256,19 @@ module preview_manager {
   }
 
   // Electron fires "closed" for w: remove w's listener; close the phase
-  // only if it still belongs to w.
+  // only if it still belongs to w. The window's page and its pending loads
+  // and acks go with it.
   action closedEvent(w: int): bool = all {
     windows.get(w) == WinClosing,
     windows' = windows.set(w, WinClosed),
     phase' = closedPhase(phase, w),
     ipcListeners' = if (CLOSED_REMOVES_LISTENER) ipcListeners.exclude(Set(w)) else ipcListeners,
-    loading' = loading.exclude(Set(w)),
+    pageTok' = pageTok,
+    pageAlive' = pageAlive.set(w, false),
+    pageAcked' = pageAcked,
+    loads' = loads.filter(l => l._1 != w),
+    inflight' = inflight.filter(a => a._1 != w),
+    keepTokens,
     nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
     failure' = if (trackedWin(closedPhase(phase, w)) == 0) "none" else failure,
@@ -195,20 +277,136 @@ module preview_manager {
     reported' = reported,
   }
 
-  pure def readyPhase(p: Phase, w: int, alive: bool): Phase = match p {
+  pure def loadingOf(p: Phase): Phase = match p {
     | Closed => p
-    | Loading(x) => if (x == w and alive) Ready(x) else p
+    | Loading(x) => Loading(x)
+    | Ready(x) => Loading(x)
+    | Closing(_) => p
+  }
+
+  // ---- the page (environment) ----
+
+  // A loadFile(w, t) request starts navigating: a new page with token t
+  // replaces w's page, and pending requests older than t are cancelled. The
+  // manager hears "did-start-navigation" for it.
+  action navigate(w: int, t: int): bool = all {
+    loads.contains((w, t)),
+    windows.get(w) == WinOpen,
+    pageTok' = pageTok.set(w, t),
+    pageAlive' = pageAlive.set(w, true),
+    pageAcked' = pageAcked.set(w, false),
+    inflight' = inflight,
+    hearNavigation(w, t, loads.filter(l => l._1 != w or l._2 > t)),
+  }
+
+  // The page reloads itself (Ctrl+R, or a reload after a crash): a new page
+  // with the same URL token. The manager hears "did-start-navigation".
+  action rendererReload(w: int): bool = all {
+    windows.get(w) == WinOpen,
+    pageTok.get(w) != 0,
+    token < MAX_TOKEN,
+    pageTok' = pageTok,
+    pageAlive' = pageAlive.set(w, true),
+    pageAcked' = pageAcked.set(w, false),
+    inflight' = inflight,
+    hearNavigation(w, pageTok.get(w), loads),
+  }
+
+  // The manager's reaction to "did-start-navigation" (w, t). Only the
+  // tracked window's navigations count. A token newer than `started` is one
+  // of its own loads starting. Anything else is a navigation it did not
+  // start: back to Loading, and reload with a new token (a load request,
+  // added to `pending`).
+  action hearNavigation(w: int, t: int, pending: Set[(int, int)]): bool = {
+    val tracked = trackedWin(phase) == w and NAVIGATION_RESETS_READY
+    val own = t > started and t <= token
+    val reissue = tracked and not(own) and RELOAD_REISSUES_TOKEN
+    all {
+      phase' = if (tracked and not(own)) loadingOf(phase) else phase,
+      started' = if (tracked and own) t else started,
+      token' = if (reissue) token + 1 else token,
+      loads' = if (reissue) pending.union(Set((w, token + 1))) else pending,
+      windows' = windows,
+      ipcListeners' = ipcListeners,
+      nextId' = nextId,
+      sentWhileLoading' = sentWhileLoading,
+      failure' = failure,
+      repeatedReport' = repeatedReport,
+      outcomes' = outcomes,
+      reported' = reported,
+    }
+  }
+
+  // The renderer of w's page crashes. The manager hears
+  // "render-process-gone": the tracked window goes back to Loading and its
+  // token is invalidated.
+  action crash(w: int): bool = all {
+    windows.get(w) == WinOpen,
+    pageAlive.get(w),
+    token < MAX_TOKEN,
+    pageTok' = pageTok,
+    pageAlive' = pageAlive.set(w, false),
+    pageAcked' = pageAcked.set(w, false),
+    loads' = loads,
+    inflight' = inflight,
+    val tracked = trackedWin(phase) == w and NAVIGATION_RESETS_READY
+    all {
+      phase' = if (tracked) loadingOf(phase) else phase,
+      token' = if (tracked and RELOAD_REISSUES_TOKEN) token + 1 else token,
+      started' = started,
+    },
+    windows' = windows,
+    ipcListeners' = ipcListeners,
+    nextId' = nextId,
+    sentWhileLoading' = sentWhileLoading,
+    failure' = failure,
+    repeatedReport' = repeatedReport,
+    outcomes' = outcomes,
+    reported' = reported,
+  }
+
+  // The live page of w finishes its WebGPU init and sends its ack with its
+  // URL token. The ack is in flight until a listener hears it.
+  action pageAck(w: int): bool = all {
+    windows.get(w) == WinOpen,
+    pageAlive.get(w),
+    not(pageAcked.get(w)),
+    pageTok' = pageTok,
+    pageAlive' = pageAlive,
+    pageAcked' = pageAcked.set(w, true),
+    loads' = loads,
+    inflight' = inflight.union(Set((w, pageTok.get(w)))),
+    keepTokens,
+    phase' = phase,
+    windows' = windows,
+    ipcListeners' = ipcListeners,
+    nextId' = nextId,
+    sentWhileLoading' = sentWhileLoading,
+    failure' = failure,
+    repeatedReport' = repeatedReport,
+    outcomes' = outcomes,
+    reported' = reported,
+  }
+
+  pure def readyPhase(p: Phase, w: int, matches: bool): Phase = match p {
+    | Closed => p
+    | Loading(x) => if (x == w and matches) Ready(x) else p
     | Ready(_) => p
     | Closing(_) => p
   }
 
-  // The page of window w acks "preview-ready"; a registered listener hears it.
-  action previewReady(w: int): bool = all {
-    loading.contains(w),
-    windows.get(w) == WinOpen,
+  // A registered listener hears the ack (w, t). It counts when the tracked
+  // window is alive and, with ACK_CHECKS_TOKEN, when t is the expected token.
+  action hearAck(w: int, t: int): bool = all {
+    inflight.contains((w, t)),
     ipcListeners.size() > 0,
-    loading' = loading.exclude(Set(w)),
-    phase' = readyPhase(phase, w, isOpen),
+    pageTok' = pageTok,
+    pageAlive' = pageAlive,
+    pageAcked' = pageAcked,
+    loads' = loads,
+    inflight' = inflight.exclude(Set((w, t))),
+    keepTokens,
+    phase' = readyPhase(phase, w, isOpen and (t == token or not(ACK_CHECKS_TOKEN))),
     windows' = windows,
     ipcListeners' = ipcListeners,
     nextId' = nextId,
@@ -226,10 +424,17 @@ module preview_manager {
     | Closing(_) => p
   }
 
-  // updateSize: an open window reloads its page.
+  // updateSize: an open window reloads its page with a new token.
   action updateSize = all {
     isOpen,
-    loading' = loading.union(Set(trackedWin(phase))),
+    token < MAX_TOKEN,
+    pageTok' = pageTok,
+    pageAlive' = pageAlive,
+    pageAcked' = pageAcked,
+    loads' = loads.union(Set((trackedWin(phase), token + 1))),
+    inflight' = inflight,
+    token' = token + 1,
+    started' = started,
     phase' = reloadPhase(phase),
     windows' = windows,
     ipcListeners' = ipcListeners,
@@ -248,11 +453,15 @@ module preview_manager {
     | Closing(_) => false
   }
 
+  // The tracked window's current page is live and has acked.
+  val trackedPageAcked: bool =
+    pageAlive.get(trackedWin(phase)) and pageAcked.get(trackedWin(phase))
+
   // sendFrame: only an open, Ready window receives a frame.
   action sendFrame = all {
     isOpen,
     isReady(phase),
-    sentWhileLoading' = (sentWhileLoading or loading.contains(trackedWin(phase))),
+    sentWhileLoading' = (sentWhileLoading or not(trackedPageAcked)),
     failure' = failure,
     repeatedReport' = repeatedReport,
     outcomes' = outcomes,
@@ -260,7 +469,8 @@ module preview_manager {
     phase' = phase,
     windows' = windows,
     ipcListeners' = ipcListeners,
-    loading' = loading,
+    keepPages,
+    keepTokens,
     nextId' = nextId,
   }
 
@@ -281,7 +491,8 @@ module preview_manager {
       phase' = phase,
       windows' = windows,
       ipcListeners' = ipcListeners,
-      loading' = loading,
+      keepPages,
+      keepTokens,
       nextId' = nextId,
       sentWhileLoading' = sentWhileLoading,
     },
@@ -299,7 +510,11 @@ module preview_manager {
       sendFrame,
       all { windows.keys().contains(w), userClose(w) },
       all { windows.keys().contains(w), closedEvent(w) },
-      all { windows.keys().contains(w), previewReady(w) },
+      all { loads != Set(), { nondet l = loads.oneOf() navigate(l._1, l._2) } },
+      all { windows.keys().contains(w), rendererReload(w) },
+      all { windows.keys().contains(w), crash(w) },
+      all { windows.keys().contains(w), pageAck(w) },
+      all { inflight != Set(), { nondet a = inflight.oneOf() hearAck(a._1, a._2) } },
     }
   }
 
@@ -321,8 +536,13 @@ module preview_manager {
   val trackedListener: bool =
     isOpen implies (listenerOf(phase) == trackedWin(phase) and ipcListeners.contains(trackedWin(phase)))
 
-  // sendFrame() never delivers to a page that is (re)loading (#280).
+  // sendFrame() never delivers to a page that is (re)loading (#280) or has
+  // not acked yet (#291).
   val noSendWhileReloading: bool = not(sentWhileLoading)
+
+  // Ready means the tracked window's current page is alive and acked: not an
+  // old page's ack, not a page that reloaded or crashed since (#291).
+  val readyMeansAcked: bool = (isReady(phase) and isOpen) implies trackedPageAcked
 
   // The same delivery failure of a window is not reported twice in a row:
   // `reported` is the observer's log of what each window reported, kept
@@ -338,33 +558,49 @@ module preview_manager {
 }
 
 module correct {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true).*
 }
 
 module bugReloadKeepsReady {
-  import preview_manager(RESET_READY_ON_RELOAD = false, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = false, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true).*
 }
 
 module bugClosedIgnoresIdentity {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = false, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = false, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true).*
 }
 
 module bugClosedKeepsListener {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = false, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = false, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true).*
 }
 
 module bugOpenSkipsListener {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = false, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = false, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true).*
 }
 
 module bugReportEveryFailure {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = false, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = false, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true).*
 }
 
 module bugResultIgnoresWindow {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = false, OPEN_RESETS_FAILURE = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = false, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true).*
 }
 
 module bugReopenKeepsFailure {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = false).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = false, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true).*
+}
+
+module bugAckIgnoresToken {
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = false, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true).*
+}
+
+module bugNavigationKeepsReady {
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = false, RELOAD_REISSUES_TOKEN = true).*
+}
+
+module bugReloadKeepsToken {
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = false).*
+}
+
+module preFix291 {
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = false, NAVIGATION_RESETS_READY = false, RELOAD_REISSUES_TOKEN = false).*
 }

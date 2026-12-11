@@ -69,6 +69,16 @@ const readCanvasSize = (search) => {
   };
 };
 
+/**
+ * The `?t=` page token PreviewManager passes to loadFile; the page echoes it
+ * in "preview-ready" so main can tell this page's ack from an older page's
+ * (#291). `null` when missing or malformed (main then ignores the ack).
+ */
+const readPageToken = (search) => {
+  const token = parseInt(new URLSearchParams(search).get("t"), 10);
+  return Number.isNaN(token) ? null : token;
+};
+
 /** Resolves once the page's DOM is parsed (preloads run before `<body>`). */
 const whenDOMReady = (doc) =>
   new Promise((resolve) => {
@@ -194,7 +204,7 @@ const startPreview = async (receiver, doc, gpu, search) => {
     },
   });
 
-  ipcRenderer.send("preview-ready");
+  ipcRenderer.send("preview-ready", readPageToken(search));
 };
 
 const main = async () => {

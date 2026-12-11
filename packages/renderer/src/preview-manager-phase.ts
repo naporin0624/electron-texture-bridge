@@ -13,6 +13,18 @@
  * `size` lives in every phase because updateSize() records it whatever the
  * phase, and open() reads it.
  *
+ * `page` ties readiness to one page, not to the window (#291). Every load
+ * the manager starts carries a new `token` in the page URL (`?t=`), and the
+ * page echoes it in its "preview-ready" ack; an ack with another token (an
+ * old page that finished its init late) is ignored. `started` is the last of
+ * the manager's own loads that has started navigating. A main-frame
+ * navigation with a newer token is one of those loads starting; any other
+ * (the page reloading itself, or navigating away) puts the window back into
+ * `loading` and reloads it with a new token, so an ack the replaced page
+ * still has in flight no longer matches. A renderer crash goes back to
+ * `loading` and invalidates the token the same way; the page stays down
+ * until something reloads it.
+ *
  * `failure` is the last delivery failure reported for the tracked window
  * (#253): a failure is reported through the bridge only when its stage
  * differs from it, and a successful send clears it. It keeps the error that
@@ -35,6 +47,19 @@ export type PreviewFailure =
 
 const NO_FAILURE: PreviewFailure = { stage: "none" };
 
+/** The page the tracked window shows or is loading (#291). */
+export type PreviewPage = {
+  /** The token the current page must echo in its ack. */
+  readonly token: number;
+  /** The token of the last of the manager's own loads that started navigating (0: none yet). */
+  readonly started: number;
+};
+
+/** The token of a new window's first page load. */
+export const FIRST_PAGE_TOKEN = 1;
+
+const FIRST_PAGE: PreviewPage = { token: FIRST_PAGE_TOKEN, started: 0 };
+
 export type PreviewPhase<W extends PreviewWindow, L> =
   | { readonly kind: "closed"; readonly size: PreviewSize }
   | {
@@ -42,6 +67,7 @@ export type PreviewPhase<W extends PreviewWindow, L> =
       readonly win: W;
       readonly listener: L;
       readonly size: PreviewSize;
+      readonly page: PreviewPage;
       readonly failure: PreviewFailure;
     }
   | {
@@ -49,6 +75,7 @@ export type PreviewPhase<W extends PreviewWindow, L> =
       readonly win: W;
       readonly listener: L;
       readonly size: PreviewSize;
+      readonly page: PreviewPage;
       readonly failure: PreviewFailure;
     }
   | { readonly kind: "closing"; readonly listener: L; readonly size: PreviewSize };
@@ -59,12 +86,23 @@ export type PreviewPhase<W extends PreviewWindow, L> =
  * event fires). `window-created` / `window-closed` carry the window and
  * listener the driver created back into the reducer. `preview-sent` /
  * `preview-failed` carry a delivery's outcome back for the window it was sent
- * to; it may no longer be the tracked one.
+ * to; it may no longer be the tracked one. `preview-ready` carries the token
+ * the page echoed (`null`: none, or not a number), `navigation-started` the
+ * token in the URL a main-frame, cross-document navigation of `win` is
+ * loading (`null`: none), and `render-process-gone` the window whose
+ * renderer died.
  */
 export type PreviewEvent<W extends PreviewWindow, L, F> =
   | { readonly kind: "open"; readonly alive: boolean }
   | { readonly kind: "window-created"; readonly win: W; readonly listener: L }
-  | { readonly kind: "preview-ready"; readonly senderId: number; readonly alive: boolean }
+  | {
+      readonly kind: "preview-ready";
+      readonly senderId: number;
+      readonly token: number | null;
+      readonly alive: boolean;
+    }
+  | { readonly kind: "navigation-started"; readonly win: W; readonly token: number | null }
+  | { readonly kind: "render-process-gone"; readonly win: W }
   | { readonly kind: "send"; readonly frame: F; readonly alive: boolean }
   | { readonly kind: "update-size"; readonly size: PreviewSize; readonly alive: boolean }
   | { readonly kind: "close"; readonly alive: boolean }
@@ -80,7 +118,12 @@ export type PreviewEvent<W extends PreviewWindow, L, F> =
 
 export type PreviewEffect<W extends PreviewWindow, L, F> =
   | { readonly kind: "create-window"; readonly size: PreviewSize }
-  | { readonly kind: "load-page"; readonly win: W; readonly size: PreviewSize }
+  | {
+      readonly kind: "load-page";
+      readonly win: W;
+      readonly size: PreviewSize;
+      readonly token: number;
+    }
   | { readonly kind: "send-frame"; readonly win: W; readonly frame: F }
   | { readonly kind: "close-window"; readonly win: W }
   | { readonly kind: "remove-listener"; readonly listener: L }
@@ -107,7 +150,14 @@ const loadingFrom = <W extends PreviewWindow, L, F>(
   event: Extract<PreviewEvent<W, L, F>, { kind: "window-created" }>,
   size: PreviewSize,
 ): PreviewStep<W, L, F> => ({
-  next: { kind: "loading", win: event.win, listener: event.listener, size, failure: NO_FAILURE },
+  next: {
+    kind: "loading",
+    win: event.win,
+    listener: event.listener,
+    size,
+    page: FIRST_PAGE,
+    failure: NO_FAILURE,
+  },
   effects: [],
 });
 
@@ -125,6 +175,8 @@ const reduceClosed = <W extends PreviewWindow, L, F>(
     case "window-closed":
       return { next: phase, effects: [{ kind: "remove-listener", listener: event.listener }] };
     case "preview-ready":
+    case "navigation-started":
+    case "render-process-gone":
     case "send":
     case "close":
     case "dispose":
@@ -138,13 +190,63 @@ const reduceClosed = <W extends PreviewWindow, L, F>(
   }
 };
 
-const readyOnAck = <W extends PreviewWindow, L>(
+/** Only the current page's ack — its window, its token — makes the phase ready (#291). */
+const readyOnAck = <W extends PreviewWindow, L, F>(
   phase: OpenPhase<W, L>,
-  senderId: number,
-  alive: boolean,
+  event: Extract<PreviewEvent<W, L, F>, { kind: "preview-ready" }>,
 ): PreviewPhase<W, L> => {
-  if (!alive || senderId !== phase.win.webContents.id) return phase;
+  if (!event.alive || event.senderId !== phase.win.webContents.id) return phase;
+  if (event.token !== phase.page.token) return phase;
   return { ...phase, kind: "ready" };
+};
+
+/** Reload the tracked window's page with the next token; it is not ready until that page acks. */
+const reloadPage = <W extends PreviewWindow, L, F>(
+  phase: OpenPhase<W, L>,
+  size: PreviewSize,
+): PreviewStep<W, L, F> => {
+  const token = phase.page.token + 1;
+  return {
+    next: { ...phase, kind: "loading", size, page: { ...phase.page, token } },
+    effects: [{ kind: "load-page", win: phase.win, size, token }],
+  };
+};
+
+/** One of the manager's own loads, newer than the last one that started. */
+const isOwnLoad = (page: PreviewPage, token: number | null): token is number =>
+  token !== null && token > page.started && token <= page.token;
+
+/**
+ * A main-frame navigation of the tracked window. Its own load starting only
+ * records that it started; any other navigation replaces the page the
+ * manager waited for, so it reloads with a new token (#291).
+ */
+const onNavigation = <W extends PreviewWindow, L, F>(
+  phase: OpenPhase<W, L>,
+  event: Extract<PreviewEvent<W, L, F>, { kind: "navigation-started" }>,
+): PreviewStep<W, L, F> => {
+  if (event.win !== phase.win) return unchanged(phase);
+  if (isOwnLoad(phase.page, event.token)) {
+    return unchanged({ ...phase, page: { ...phase.page, started: event.token } });
+  }
+  return reloadPage(phase, phase.size);
+};
+
+/**
+ * The tracked window's renderer died: back to loading, and an ack it sent
+ * before dying no longer matches (#291). The page stays down until it is
+ * reloaded; that navigation then gets a new token.
+ */
+const onRendererGone = <W extends PreviewWindow, L, F>(
+  phase: OpenPhase<W, L>,
+  win: W,
+): PreviewStep<W, L, F> => {
+  if (win !== phase.win) return unchanged(phase);
+  return unchanged({
+    ...phase,
+    kind: "loading",
+    page: { ...phase.page, token: phase.page.token + 1 },
+  });
 };
 
 /**
@@ -184,17 +286,19 @@ const reduceOpen = <W extends PreviewWindow, L, F>(
     case "window-created":
       return loadingFrom(event, phase.size);
     case "preview-ready":
-      return unchanged(readyOnAck(phase, event.senderId, event.alive));
+      return unchanged(readyOnAck(phase, event));
+    case "navigation-started":
+      return onNavigation(phase, event);
+    case "render-process-gone":
+      return onRendererGone(phase, event.win);
     case "send":
       if (phase.kind !== "ready" || !event.alive) return unchanged(phase);
       return { next: phase, effects: [{ kind: "send-frame", win: phase.win, frame: event.frame }] };
     case "update-size":
       if (!event.alive) return unchanged({ ...phase, size: event.size });
-      // The reloaded page is not ready until it acks again (#280).
-      return {
-        next: { ...phase, kind: "loading", size: event.size },
-        effects: [{ kind: "load-page", win: phase.win, size: event.size }],
-      };
+      // The reloaded page is not ready until it acks again (#280), with the
+      // new token (#291).
+      return reloadPage(phase, event.size);
     case "close":
       if (!event.alive) return unchanged(phase);
       return {
@@ -257,6 +361,8 @@ const reduceClosing = <W extends PreviewWindow, L, F>(
         effects: [{ kind: "remove-listener", listener: phase.listener }],
       };
     case "preview-ready":
+    case "navigation-started":
+    case "render-process-gone":
     case "send":
     case "close":
     case "preview-sent":
