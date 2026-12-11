@@ -52,15 +52,17 @@ Squash and merge commits make `git branch -d` refuse, so `-D` is needed — whic
 ```bash
 oid=<headRefOid from step 0>
 b=<headRefName>
+repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 [ "$(git rev-parse --verify -q "refs/heads/$b")" = "$oid" ] && git branch -D "$b"
-git fetch origin "$b" 2>/dev/null \
-  && [ "$(git rev-parse --verify -q "refs/remotes/origin/$b")" = "$oid" ] \
-  && git push origin --delete "$b"
+[ "$(gh api "repos/$repo/git/ref/heads/$b" --jq .object.sha 2>/dev/null)" = "$oid" ] \
+  && gh api -X DELETE "repos/$repo/git/refs/heads/$b"
 git fetch --prune origin
 git worktree prune
 ```
 
-A missing ref is fine (already deleted, e.g. by GitHub). A ref that exists but points elsewhere has commits that were never merged: **leave it and report it**.
+Delete the remote branch through the GitHub API, not `git push origin --delete`: the husky pre-push hook runs the bench on every push (deletions included) and fails when `tsx` is not installed in that checkout. The API call also reads the tip straight from GitHub, so no `git fetch` of the branch is needed first.
+
+A missing ref is fine (already deleted, e.g. by GitHub or another session). A ref that exists but points elsewhere has commits that were never merged: **leave it and report it**.
 
 ## 4. Sweep other merged leftovers
 
