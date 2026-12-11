@@ -32,11 +32,8 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-
-        with:
-
-          toolchain: stable
+      # Installs the toolchain pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
 
       # cargo test, cargo bench --no-run and the release addon build each
       # compile from scratch (~60s + ~55s + ~15s per job); reuse target/ and
@@ -130,11 +127,8 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-
-        with:
-
-          toolchain: stable
+      # Installs the toolchain pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
 
       # cargo test, cargo bench --no-run and the release addon build each
       # compile from scratch (~60s + ~55s + ~15s per job); reuse target/ and

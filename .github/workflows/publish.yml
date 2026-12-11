@@ -70,10 +70,15 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
+      # Installs the toolchain pinned in rust-toolchain.toml, plus this job's
+      # target (bash so $TARGET is the env var on the Windows runner too).
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
 
       # macOS: Build Syphon.framework from source
       - name: Build Syphon.framework
