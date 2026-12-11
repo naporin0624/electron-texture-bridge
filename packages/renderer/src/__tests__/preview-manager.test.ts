@@ -60,6 +60,7 @@ vi.mock("electron", () => {
 });
 
 import { PreviewManager } from "../preview-manager";
+import { TextureDeliveryError, TextureImportError } from "../errors";
 
 const flushPromises = async () => {
   for (const _ of Array.from({ length: 10 })) {
@@ -90,8 +91,8 @@ const openWindowOf = (manager: PreviewManager): Electron.BrowserWindow => {
 };
 
 /** Open the manager and simulate the renderer's `preview-ready` IPC ack. */
-const openReadyManager = (): PreviewManager => {
-  const manager = new PreviewManager(1920, 1080);
+const openReadyManager = (onError: (error: Error) => void = () => {}): PreviewManager => {
+  const manager = new PreviewManager(1920, 1080, undefined, onError);
   manager.open();
   lastPreviewReadyListener()({ sender: { id: openWindowOf(manager).webContents.id } });
   return manager;
@@ -179,7 +180,7 @@ describe("PreviewManager window setup", () => {
   });
 
   it("opens the preview with an isolated, non-sandboxed preload (preload requires the client bundle)", () => {
-    const manager = new PreviewManager(1920, 1080);
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
     manager.open();
 
     expect(mockBrowserWindowCtor).toHaveBeenCalledTimes(1);
@@ -197,7 +198,7 @@ describe("PreviewManager window setup", () => {
   });
 
   it("loads preview.html with the canvas size query", () => {
-    const manager = new PreviewManager(1280, 720);
+    const manager = new PreviewManager(1280, 720, undefined, () => {});
     manager.open();
 
     const win = manager.window;
@@ -211,7 +212,7 @@ describe("PreviewManager window setup", () => {
   });
 
   it("updateSize reloads preview.html with the new size (the preload rebinds on reload)", () => {
-    const manager = new PreviewManager(1920, 1080);
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
     manager.open();
 
     const win = manager.window;
@@ -243,7 +244,7 @@ describe("PreviewManager close() then open() (#114)", () => {
   });
 
   const reopen = () => {
-    const manager = new PreviewManager(1920, 1080);
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
     manager.open();
     const first = manager.window;
     const firstListener = mockIpcMainOn.mock.calls.at(-1)?.[1];
@@ -296,7 +297,7 @@ describe("PreviewManager open() and the preview-ready ack (#127)", () => {
   });
 
   it("listens for the preview's ack on the preview-ready channel", () => {
-    const manager = new PreviewManager(1920, 1080);
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
     manager.open();
 
     // The preload side of this channel is pinned in preview-assets.test.ts.
@@ -306,7 +307,7 @@ describe("PreviewManager open() and the preview-ready ack (#127)", () => {
   });
 
   it("opens a half-size window titled with the default title", () => {
-    const manager = new PreviewManager(1920, 1080);
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
     manager.open();
 
     expect(mockBrowserWindowCtor).toHaveBeenCalledWith(
@@ -317,7 +318,7 @@ describe("PreviewManager open() and the preview-ready ack (#127)", () => {
   });
 
   it("opens one window however many times open() is called", () => {
-    const manager = new PreviewManager(1920, 1080);
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
     manager.open();
     manager.open();
 
@@ -328,7 +329,7 @@ describe("PreviewManager open() and the preview-ready ack (#127)", () => {
   });
 
   it("ignores a preview-ready ack from another WebContents", async () => {
-    const manager = new PreviewManager(1920, 1080);
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
     manager.open();
     const win = openWindowOf(manager);
 
@@ -341,7 +342,7 @@ describe("PreviewManager open() and the preview-ready ack (#127)", () => {
   });
 
   it("waits for the new window's ack after the previous window was destroyed", async () => {
-    const manager = new PreviewManager(1920, 1080);
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
     manager.open();
     const first = openWindowOf(manager);
     lastPreviewReadyListener()({ sender: { id: first.webContents.id } });
@@ -363,7 +364,7 @@ describe("PreviewManager teardown (#127)", () => {
   });
 
   it("dispose() removes the preview-ready listener and closes the window", () => {
-    const manager = new PreviewManager(1920, 1080);
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
     manager.open();
     const win = openWindowOf(manager);
     const listener = lastPreviewReadyListener();
@@ -377,7 +378,7 @@ describe("PreviewManager teardown (#127)", () => {
   });
 
   it("forgets the window and its listener when the user closes it", () => {
-    const manager = new PreviewManager(1920, 1080);
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
     manager.open();
     const win = openWindowOf(manager);
     const listener = lastPreviewReadyListener();
@@ -416,5 +417,208 @@ describe("PreviewManager.updateSize reload", () => {
     expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
 
     manager.dispose();
+  });
+});
+
+describe("PreviewManager preview failure reporting (#253)", () => {
+  const mockImported = { release: vi.fn() };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockImportSharedTexture.mockReturnValue(mockImported);
+    mockSendSharedTexture.mockResolvedValue(undefined);
+  });
+
+  it("reports an import failure once as a TextureImportError with the cause", async () => {
+    const cause = new Error("import boom");
+    mockImportSharedTexture.mockImplementation(() => {
+      throw cause;
+    });
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    const [reported] = onError.mock.calls[0] as [Error];
+    expect(reported).toBeInstanceOf(TextureImportError);
+    expect(reported.message).toBe("import boom");
+    expect(reported.cause).toBe(cause);
+
+    manager.dispose();
+  });
+
+  it("reports a send failure once as a TextureDeliveryError with the cause", async () => {
+    const cause = new Error("send boom");
+    mockSendSharedTexture.mockRejectedValue(cause);
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    const [reported] = onError.mock.calls[0] as [Error];
+    expect(reported).toBeInstanceOf(TextureDeliveryError);
+    expect(reported.message).toBe("send boom");
+    expect(reported.cause).toBe(cause);
+    expect(mockImported.release).toHaveBeenCalledTimes(2);
+
+    manager.dispose();
+  });
+
+  it("reports the same failure again after a successful send in between", async () => {
+    mockSendSharedTexture.mockRejectedValueOnce(new Error("first"));
+    mockSendSharedTexture.mockResolvedValueOnce(undefined);
+    mockSendSharedTexture.mockRejectedValueOnce(new Error("second"));
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+
+    for (const _ of [1, 2, 3]) {
+      manager.sendFrame({ textureInfo: makeTextureInfo() });
+      await flushPromises();
+    }
+
+    expect(onError.mock.calls.map((call) => (call[0] as Error).message)).toEqual([
+      "first",
+      "second",
+    ]);
+
+    manager.dispose();
+  });
+
+  it("exposes the reported failure through `failure` until a send succeeds", async () => {
+    mockSendSharedTexture.mockRejectedValueOnce(new Error("first"));
+    mockSendSharedTexture.mockRejectedValueOnce(new Error("second"));
+    mockSendSharedTexture.mockResolvedValueOnce(undefined);
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+    expect(manager.failure).toBeNull();
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    const [reported] = onError.mock.calls[0] as [Error];
+    expect(manager.failure).toBe(reported);
+
+    // The same stage again keeps the first error of the streak and is not reported.
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(manager.failure).toBe(reported);
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    expect(manager.failure).toBeNull();
+
+    manager.dispose();
+  });
+
+  it("keeps the failure across updateSize()", async () => {
+    mockImportSharedTexture.mockImplementation(() => {
+      throw new Error("import boom");
+    });
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    manager.updateSize(1280, 720);
+
+    expect(manager.failure).toBe(onError.mock.calls[0]?.[0]);
+    manager.dispose();
+  });
+
+  it("clears the failure on close() and ignores a result that settles afterwards", async () => {
+    const pending = { reject: (_error: Error): void => {} };
+    mockSendSharedTexture.mockRejectedValueOnce(new Error("first"));
+    mockSendSharedTexture.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          pending.reject = reject;
+        }),
+    );
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    expect(manager.failure).not.toBeNull();
+
+    manager.close();
+    expect(manager.failure).toBeNull();
+    pending.reject(new Error("late"));
+    await flushPromises();
+
+    expect(manager.failure).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts a re-opened window without a failure and ignores the old window's results", async () => {
+    const pending = { reject: (_error: Error): void => {} };
+    mockSendSharedTexture.mockRejectedValueOnce(new Error("first"));
+    mockSendSharedTexture.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          pending.reject = reject;
+        }),
+    );
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    expect(manager.failure).not.toBeNull();
+
+    // The user closes the window from the title bar; open() replaces it.
+    openWindowOf(manager).close();
+    manager.open();
+    expect(manager.failure).toBeNull();
+
+    pending.reject(new Error("late from the old window"));
+    await flushPromises();
+
+    expect(manager.failure).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("clears the failure on dispose()", async () => {
+    mockSendSharedTexture.mockRejectedValue(new Error("send boom"));
+    const manager = openReadyManager();
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    expect(manager.failure).not.toBeNull();
+
+    manager.dispose();
+    expect(manager.failure).toBeNull();
+  });
+
+  it("does not report a failure that settles after dispose", async () => {
+    const pending = { reject: (_error: Error): void => {} };
+    mockSendSharedTexture.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          pending.reject = reject;
+        }),
+    );
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    manager.dispose();
+    pending.reject(new Error("late"));
+    await flushPromises();
+
+    expect(onError).not.toHaveBeenCalled();
   });
 });

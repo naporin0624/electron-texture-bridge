@@ -16,6 +16,7 @@ import { sharedTexture } from "electron";
 import type { WebContents } from "electron";
 import { TextureReceiver, closeNativeHandle } from "@napolab/texture-bridge-core";
 import type { SharedTextureFrame } from "@napolab/texture-bridge-core";
+import { importTexture } from "@napolab/texture-bridge-core/electron";
 import type { ForwardDefect } from "@napolab/texture-bridge-core/electron";
 import { Result, ResultAsync, ok, err, okAsync, errAsync } from "neverthrow";
 import {
@@ -106,8 +107,7 @@ const unsubscribeSharedTexture = (receiver: InstanceType<typeof TextureReceiver>
 };
 
 const safeImportSharedTexture = Result.fromThrowable(
-  (textureInfo: Electron.SharedTextureImportTextureInfo) =>
-    sharedTexture.importSharedTexture({ textureInfo }),
+  importTexture,
   (cause) => new TextureImportError(toError(cause).message, { cause }),
 );
 

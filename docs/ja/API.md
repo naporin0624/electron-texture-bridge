@@ -64,6 +64,7 @@ interface TextureBridge {
   on(event: "ready", listener: () => void): this;
   on(event: "error", listener: (error: Error) => void): this;
   on(event: "frameDropped", listener: (defect: PaintDefect) => void): this;
+  on(event: "previewError", listener: (error: Error) => void): this;
   on(event: "resize", listener: (width: number, height: number) => void): this;
   on(event: "disposed", listener: () => void): this;
 
@@ -77,6 +78,7 @@ interface TextureBridge {
   readonly previewWindow: BrowserWindow | null;
   readonly isDisposed: boolean;
   readonly droppedReason: PaintDefect["reason"] | null;
+  readonly previewFailure: Error | null;
 }
 ```
 
@@ -88,6 +90,22 @@ interface TextureBridge {
 ドロップが確定していた場合（例: レンダラーページがまだロード中の場合）は、
 `bridge.droppedReason` を読んでください — 最新のドロップ理由、または成功した送信の後は
 `null` を保持します。
+
+`previewError` は、プレビューウィンドウ（`preview` オプションまたは
+`openPreview()`）にフレームを届けられなかったことを知らせます。エラーは
+`TextureImportError`（共有テクスチャを import できなかった）か
+`TextureDeliveryError`（プレビューのページに送れなかった）で、元のエラーを
+`cause` に持ちます。プレビューへの配信はベストエフォートなので、Syphon/Spout
+への出力は止まらず、失敗が `"error"` イベントになることもありません。
+フレームごとではなく、失敗が続いている間に一度だけ発火します。最初の失敗、import と
+送信の失敗が入れ替わったとき、フレームが一度届いた後にまた失敗したとき、です。
+プレビューは `createTextureBridge()` が resolve する前に開くので、リスナーを
+アタッチする前に失敗が通知されることがあり、その失敗が続く間は再度 emit されません。
+今の状態は `bridge.previewFailure` を読んでください — 最後に `previewError` で
+通知したエラー（失敗が続いている間は最初のもの）を保持し、フレームがプレビューに
+再び届いた後と、プレビューのウィンドウが開いていない間は `null` です（プレビューを
+閉じる・開き直す、`dispose()` でリセットされます）。リスナーが無くても emit は安全で、
+リスナーが throw しても log に出すだけで、その後の通知は止まりません。
 
 `dispose()` は、オフスクリーンの `renderWindow` を `close()` ではなく
 `destroy()` で同期的に破棄します。これにより、Electron の `before-quit` との

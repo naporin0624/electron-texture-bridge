@@ -85,6 +85,20 @@ jobs:
       - name: Native bench run (one iteration each)
         run: cargo bench --manifest-path packages/native/Cargo.toml -- --test
 
+      # Checks tests and benches with the crate's declared rust-version; ci.yml
+      # only cross-checks the library from ubuntu (#294). The target dir is
+      # outside target/ so rust-cache does not also store this toolchain's build.
+      - name: Native check with rust-version
+        shell: bash
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' packages/native/Cargo.toml)
+          if [ -z "$msrv" ]; then
+            echo "::error file=packages/native/Cargo.toml::no rust-version found"
+            exit 1
+          fi
+          rustup toolchain install "$msrv" --profile minimal
+          CARGO_TARGET_DIR="$RUNNER_TEMP/msrv-target" cargo "+$msrv" check --locked --all-targets --manifest-path packages/native/Cargo.toml
+
       - name: Build native addon
         run: pnpm build:native
 
@@ -185,6 +199,20 @@ jobs:
       # init. A few seconds on the runners (about 1s locally).
       - name: Native bench run (one iteration each)
         run: cargo bench --manifest-path packages/native/Cargo.toml -- --test
+
+      # Checks tests and benches with the crate's declared rust-version; ci.yml
+      # only cross-checks the library from ubuntu (#294). The target dir is
+      # outside target/ so rust-cache does not also store this toolchain's build.
+      - name: Native check with rust-version
+        shell: bash
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' packages/native/Cargo.toml)
+          if [ -z "$msrv" ]; then
+            echo "::error file=packages/native/Cargo.toml::no rust-version found"
+            exit 1
+          fi
+          rustup toolchain install "$msrv" --profile minimal
+          CARGO_TARGET_DIR="$RUNNER_TEMP/msrv-target" cargo "+$msrv" check --locked --all-targets --manifest-path packages/native/Cargo.toml
 
       - name: Build native addon
         run: pnpm build:native

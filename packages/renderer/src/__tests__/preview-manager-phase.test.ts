@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { reducePreview, trackedWindow } from "../preview-manager-phase";
-import type { PreviewEvent, PreviewPhase, PreviewStep } from "../preview-manager-phase";
+import { reducePreview, reportedFailure, trackedWindow } from "../preview-manager-phase";
+import type {
+  PreviewEvent,
+  PreviewFailure,
+  PreviewPhase,
+  PreviewStep,
+} from "../preview-manager-phase";
 
 type Win = { readonly webContents: { readonly id: number } };
 type Listener = { readonly name: string };
@@ -17,10 +22,16 @@ const otherWin = { webContents: { id: 2 } };
 const listener = { name: "l1" };
 const otherListener = { name: "l2" };
 const frame = { frame: 7 };
+const importError = new Error("import failed");
+const sendError = new Error("send failed");
+const laterImportError = new Error("import failed again");
+const noFailure: PreviewFailure = { stage: "none" };
+const importFailure: PreviewFailure = { stage: "import", error: importError };
+const sendFailure: PreviewFailure = { stage: "send", error: sendError };
 
 const closed: Phase = { kind: "closed", size };
-const loading: Phase = { kind: "loading", win, listener, size };
-const ready: Phase = { kind: "ready", win, listener, size };
+const loading: Phase = { kind: "loading", win, listener, size, failure: noFailure };
+const ready: Phase = { kind: "ready", win, listener, size, failure: noFailure };
 const closing: Phase = { kind: "closing", listener, size };
 
 const ev = {
@@ -32,13 +43,33 @@ const ev = {
   close: (alive: boolean): Event => ({ kind: "close", alive }),
   windowClosed: (w: Win, l: Listener): Event => ({ kind: "window-closed", win: w, listener: l }),
   dispose: (alive: boolean): Event => ({ kind: "dispose", alive }),
+  sent: (w: Win): Event => ({ kind: "preview-sent", win: w }),
+  failed: (w: Win, stage: "import" | "send", error: Error): Event => ({
+    kind: "preview-failed",
+    win: w,
+    stage,
+    error,
+  }),
+};
+const readyAfterImportFailure: Phase = {
+  kind: "ready",
+  win,
+  listener,
+  size,
+  failure: importFailure,
 };
 
 const stay = (phase: Phase): Step => ({ next: phase, effects: [] });
 
 type Row = readonly [name: string, phase: Phase, event: Event, expected: Step];
 
-const createdLoading: Phase = { kind: "loading", win: otherWin, listener: otherListener, size };
+const createdLoading: Phase = {
+  kind: "loading",
+  win: otherWin,
+  listener: otherListener,
+  size,
+  failure: noFailure,
+};
 
 const rows: readonly Row[] = [
   // closed
@@ -99,7 +130,7 @@ const rows: readonly Row[] = [
     loading,
     ev.resize(true),
     {
-      next: { kind: "loading", win, listener, size: nextSize },
+      next: { kind: "loading", win, listener, size: nextSize, failure: noFailure },
       effects: [{ kind: "load-page", win, size: nextSize }],
     },
   ],
@@ -107,7 +138,7 @@ const rows: readonly Row[] = [
     "loading + update-size on a destroyed window only keeps the size",
     loading,
     ev.resize(false),
-    stay({ kind: "loading", win, listener, size: nextSize }),
+    stay({ kind: "loading", win, listener, size: nextSize, failure: noFailure }),
   ],
   [
     "loading + close closes the window",
@@ -169,7 +200,7 @@ const rows: readonly Row[] = [
     ready,
     ev.resize(true),
     {
-      next: { kind: "loading", win, listener, size: nextSize },
+      next: { kind: "loading", win, listener, size: nextSize, failure: noFailure },
       effects: [{ kind: "load-page", win, size: nextSize }],
     },
   ],
@@ -177,7 +208,7 @@ const rows: readonly Row[] = [
     "ready + update-size on a destroyed window only keeps the size",
     ready,
     ev.resize(false),
-    stay({ kind: "ready", win, listener, size: nextSize }),
+    stay({ kind: "ready", win, listener, size: nextSize, failure: noFailure }),
   ],
   [
     "ready + close closes the window",
@@ -252,6 +283,89 @@ const rows: readonly Row[] = [
     ev.dispose(false),
     { next: closed, effects: [{ kind: "remove-listener", listener }] },
   ],
+
+  // delivery results (#253)
+  ["closed + a late preview-sent is ignored", closed, ev.sent(win), stay(closed)],
+  [
+    "closed + a late preview-failed is ignored",
+    closed,
+    ev.failed(win, "import", importError),
+    stay(closed),
+  ],
+  ["loading + preview-sent with no failure is a no-op", loading, ev.sent(win), stay(loading)],
+  [
+    "loading + a first failure is reported",
+    loading,
+    ev.failed(win, "send", sendError),
+    {
+      next: { kind: "loading", win, listener, size, failure: sendFailure },
+      effects: [{ kind: "report-error", error: sendError }],
+    },
+  ],
+  [
+    "ready + a first import failure is reported and recorded",
+    ready,
+    ev.failed(win, "import", importError),
+    {
+      next: readyAfterImportFailure,
+      effects: [{ kind: "report-error", error: importError }],
+    },
+  ],
+  [
+    "ready + the same failure again is not reported",
+    readyAfterImportFailure,
+    ev.failed(win, "import", importError),
+    stay(readyAfterImportFailure),
+  ],
+  [
+    "ready + the same stage with another error keeps the first error",
+    readyAfterImportFailure,
+    ev.failed(win, "import", laterImportError),
+    stay(readyAfterImportFailure),
+  ],
+  [
+    "ready + a different failure is reported",
+    readyAfterImportFailure,
+    ev.failed(win, "send", sendError),
+    {
+      next: { kind: "ready", win, listener, size, failure: sendFailure },
+      effects: [{ kind: "report-error", error: sendError }],
+    },
+  ],
+  [
+    "ready + preview-sent clears the recorded failure",
+    readyAfterImportFailure,
+    ev.sent(win),
+    stay(ready),
+  ],
+  [
+    "ready + a result from another window is ignored",
+    ready,
+    ev.failed(otherWin, "import", importError),
+    stay(ready),
+  ],
+  [
+    "ready + a sent result from another window is ignored",
+    readyAfterImportFailure,
+    ev.sent(otherWin),
+    stay(readyAfterImportFailure),
+  ],
+  [
+    "ready + update-size keeps the recorded failure",
+    readyAfterImportFailure,
+    ev.resize(true),
+    {
+      next: { kind: "loading", win, listener, size: nextSize, failure: importFailure },
+      effects: [{ kind: "load-page", win, size: nextSize }],
+    },
+  ],
+  ["closing + a late preview-sent is ignored", closing, ev.sent(win), stay(closing)],
+  [
+    "closing + a late preview-failed is ignored",
+    closing,
+    ev.failed(win, "send", sendError),
+    stay(closing),
+  ],
 ];
 
 describe("reducePreview", () => {
@@ -261,7 +375,12 @@ describe("reducePreview", () => {
 
   it("covers every (phase, event) pair", () => {
     const pairs = new Set(rows.map(([, phase, event]) => `${phase.kind}:${event.kind}`));
-    expect(pairs.size).toBe(4 * 8);
+    expect(pairs.size).toBe(4 * 10);
+  });
+
+  it("keeps the same phase object when a send succeeds with no failure recorded", () => {
+    expect(reducePreview(ready, ev.sent(win)).next).toBe(ready);
+    expect(reducePreview(loading, ev.sent(win)).next).toBe(loading);
   });
 
   it("does not mutate its input", () => {
@@ -277,5 +396,18 @@ describe("trackedWindow", () => {
     expect(trackedWindow(loading)).toBe(win);
     expect(trackedWindow(ready)).toBe(win);
     expect(trackedWindow(closing)).toBeNull();
+  });
+});
+
+describe("reportedFailure", () => {
+  it("returns the reported error only while loading or ready", () => {
+    expect(reportedFailure(closed)).toBeNull();
+    expect(reportedFailure(closing)).toBeNull();
+    expect(reportedFailure(ready)).toBeNull();
+    expect(reportedFailure(loading)).toBeNull();
+    expect(reportedFailure(readyAfterImportFailure)).toBe(importError);
+    expect(reportedFailure({ kind: "loading", win, listener, size, failure: sendFailure })).toBe(
+      sendError,
+    );
   });
 });
