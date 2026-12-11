@@ -26,6 +26,21 @@
 - 同時に命令が複数来た時は Task で優先順位をつけて subagent に実装を任せること
 - session 中に見つけた議題や本題から逸れた話題は、その場で手を付けず、fork session を起動して進めるかを AskUserQuestion で私に聞くこと
 
+## spec-driven development (Quint + mutator)
+
+Quint と mutator を使った spec 駆動で開発を進めること。
+
+- 仕様を固める時は Quint を使うこと
+    - 状態やライフサイクルを持つ機能（open / close / dispose、forward の登録、フレームの fan-out、保留フレーム、resize のロールバック、後から届く Electron イベントなど）は、実装の前に `specs/*.qnt` に仕様と不変条件を書く
+    - `pnpm exec quint run specs/<name>.qnt --invariant=<inv>` で反例を探す。反例は vitest で再現できたときだけバグとして扱う
+    - 修正した時は、対応する spec も同じ PR で直して不変条件が通ることを確かめる
+    - 手順は `checking-lifecycles-with-quint` skill に従う
+- TDD の網羅性を見る時は mutator を使うこと
+    - vitest で TDD したあと、変更したパッケージで mutator を実行し、生き残った mutant をテストで潰す
+    - monorepo なので root ではなくパッケージで実行する（例: `pnpm --filter ./packages/renderer exec mutator --since origin/main`）。config は `packages/renderer/mutator.config.ts` のようにパッケージごとにある
+    - 等価な mutant は `mutator accept <key> --reason "..."` で記録する
+    - 手順は `mutator` / `mutation-test-loop` skill に従う。これらの skill は `mutator init-skill` のコピーなので直接編集しない。mutator を更新したら root の `.claude/skills` に取り直す（`pnpm --filter ./packages/core exec mutator init-skill --force --dir ../../.claude/skills`）
+
 ## ref repository
 
 ここに書かれているリポジトリには gh コマンドで参照し、既存実装を参照する前に ref repository の内容を先に探すこと
