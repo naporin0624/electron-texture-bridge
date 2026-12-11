@@ -292,7 +292,7 @@ const reducePushing = <V extends ReceiverValues>(
     case "timer-started":
       return { next: phase, effects: [{ kind: "clear-timer", timer: event.timer }] };
     case "subscribed":
-      return { next: phase, effects: [{ kind: "unsubscribe" }] };
+    // The receiver has one subscription: unsubscribing here would drop the live one.
     case "tick":
       return stay(phase);
     case "frame-pushed":

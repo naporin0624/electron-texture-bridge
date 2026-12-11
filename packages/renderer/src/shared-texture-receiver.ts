@@ -530,7 +530,7 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
         void this._routeFrame(effect.frame);
         return;
       case "count-fps":
-        this._countFps(effect.shared);
+        this._countFPS(effect.shared);
         return;
       case "emit-error":
         this.emit("error", effect.error);
@@ -860,7 +860,7 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
   }
 
   /** The `count-fps` effect: tick FPS once per frame (the first target to receive it). */
-  private _countFps(shared: SharedImport): void {
+  private _countFPS(shared: SharedImport): void {
     if (!shared.markDelivered()) return;
     const fps = this.fpsCounter.tick();
     if (fps !== null) this.emit("fps", fps);

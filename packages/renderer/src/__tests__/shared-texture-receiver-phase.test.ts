@@ -211,10 +211,10 @@ const TABLE: readonly (readonly [string, Phase, Event, Step])[] = [
     run(pushing(3), strayTimer),
   ],
   [
-    "pushing + subscribed drops a stray subscription",
+    "pushing + subscribed keeps the one live subscription",
     pushing(3),
     ev.subscribed,
-    run(pushing(3), { kind: "unsubscribe" }),
+    stay(pushing(3)),
   ],
   ["pushing + subscribe-failed is stray", pushing(3), ev.subscribeFailed, stay(pushing(3))],
   ["pushing + tick is a stray tick", pushing(3), ev.tick, stay(pushing(3))],
