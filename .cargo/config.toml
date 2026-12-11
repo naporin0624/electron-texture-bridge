@@ -1,0 +1,7 @@
+# Lets `cargo test` / `cargo bench` load vendor/Syphon.framework on macOS without
+# baking test-only rpaths into the binaries (their location depends on Cargo's
+# build-dir layout, and link args would also reach the shipped .node). Cargo
+# finds this file from the current directory upward, so run cargo from inside
+# the repository. Ignored on other platforms.
+[env]
+DYLD_FALLBACK_FRAMEWORK_PATH = { value = "vendor", relative = true }
