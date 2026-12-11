@@ -101,6 +101,27 @@ describe("TextureReceiverBridge", () => {
     bridge.dispose();
   });
 
+  it("turns a throwing 'frame' listener into an 'error' event", () => {
+    const errors: Error[] = [];
+    const bridge = createTextureReceiver({ senderName: "TestSender" });
+    bridge.on("error", (error) => errors.push(error));
+    bridge.on("frame", () => {
+      throw new Error("listener boom");
+    });
+    mockReceiver.receiveFrame.mockReturnValueOnce({
+      data: Buffer.from([0]),
+      width: 1,
+      height: 1,
+    });
+    bridge.start();
+
+    vi.advanceTimersByTime(20);
+
+    expect(errors.map((error) => error.message)).toEqual(["listener boom"]);
+
+    bridge.dispose();
+  });
+
   it("dispose() stops polling and calls receiver.stop()", () => {
     const bridge = createTextureReceiver({ senderName: "TestSender" });
     bridge.start();
