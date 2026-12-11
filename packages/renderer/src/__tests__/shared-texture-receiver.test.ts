@@ -1103,7 +1103,9 @@ describe("createSharedTextureReceiver push mode", () => {
     push(late);
 
     expect(mockImportSharedTexture).not.toHaveBeenCalled();
-    expect(mockCloseNativeHandle).toHaveBeenCalledWith(late.handle);
+    expect(mockCloseNativeHandle.mock.calls.filter(([handle]) => handle === late.handle)).toEqual([
+      [late.handle],
+    ]);
   });
 
   it("push mode unsubscribes when the circuit breaker trips", async () => {

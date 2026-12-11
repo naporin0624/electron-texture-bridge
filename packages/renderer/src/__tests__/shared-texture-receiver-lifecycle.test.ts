@@ -91,18 +91,53 @@ type TargetStub = {
 
 const makeTarget = (): TargetStub => {
   const mainFrame = {};
-  const state = { destroyed: false };
+  let destroyed = false;
   const emitter = Object.assign(new EventEmitter(), {
     mainFrame,
-    isDestroyed: () => state.destroyed,
+    isDestroyed: () => destroyed,
   });
   const stub: unknown = emitter;
   return {
     webContents: stub as Electron.WebContents,
     mainFrame,
     destroy: () => {
-      state.destroyed = true;
+      destroyed = true;
       emitter.emit("destroyed");
+    },
+  };
+};
+
+/** Captured before any test installs fake timers, so it always runs a real macrotask. */
+const realSetImmediate = globalThis.setImmediate;
+
+/** Wait one real macrotask — long enough for Node to report unhandled rejections. */
+const nextMacrotask = (): Promise<void> =>
+  new Promise((resolve) => {
+    realSetImmediate(resolve);
+  });
+
+type RejectionCapture = {
+  readonly reasons: unknown[];
+  restore(): void;
+};
+
+/**
+ * Take over `unhandledRejection` for one test so an expected rejection is
+ * recorded instead of failing the run, then hand the event back to Vitest.
+ */
+const captureUnhandledRejections = (): RejectionCapture => {
+  const previous = process.listeners("unhandledRejection");
+  const reasons: unknown[] = [];
+  const record = (reason: unknown): void => {
+    reasons.push(reason);
+  };
+  process.removeAllListeners("unhandledRejection");
+  process.on("unhandledRejection", record);
+  return {
+    reasons,
+    restore: () => {
+      process.off("unhandledRejection", record);
+      for (const listener of previous) process.on("unhandledRejection", listener);
     },
   };
 };
@@ -294,23 +329,6 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     bridge.dispose();
   });
 
-  it("releases a pushed frame that arrives after dispose() without importing it", () => {
-    const bridge = createSharedTextureReceiver({
-      senderName: "test",
-      mode: "push",
-      target: makeTarget().webContents,
-    });
-    bridge.start();
-    const push = capturedCallback();
-    bridge.dispose();
-
-    const late = makeFrame(0x7);
-    push(late);
-
-    expect(timesClosed(late.handle)).toBe(1);
-    expect(mockImportSharedTexture).not.toHaveBeenCalled();
-  });
-
   // -- held frames and per-target queues ---------------------------------------
 
   it("releases a target's queued frame when a held frame replaces it and that import fails", async () => {
@@ -375,6 +393,46 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
 
     expect(sendsTo(primary)).toHaveLength(1);
     expect(errors).not.toHaveBeenCalled();
+    expect(importedAt(1).release).toHaveBeenCalledTimes(1);
+    bridge.dispose();
+  });
+
+  it("drops an idle target's stale queued frame when a newer frame fans out", async () => {
+    // A send outcome whose consumer throws (here: a failed primary send with
+    // no "error" listener) skips the hand-off of the target's queued frame
+    // (#165), leaving the target idle with frame 2 queued. The next frame
+    // must replace it, not be followed by it.
+    const primary = makeTarget();
+    const extra = makeTarget();
+    autoResolveFrames.add(extra.mainFrame);
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: primary.webContents,
+    });
+    bridge.forwardFrames(extra.webContents);
+    bridge.start();
+    const push = capturedCallback();
+    const rejections = captureUnhandledRejections();
+    try {
+      push(makeFrame(0x1));
+      await flushPromises();
+      push(makeFrame(0x2)); // primary busy: queues 2
+      await flushPromises();
+      sendAt(sendsTo(primary), 0).reject(new Error("send failed"));
+      await flushPromises();
+      await nextMacrotask();
+    } finally {
+      rejections.restore();
+    }
+    expect(rejections.reasons).toHaveLength(1);
+
+    push(makeFrame(0x3));
+    await flushPromises();
+    sendAt(sendsTo(primary), 1).resolve();
+    await flushPromises();
+
+    expect(sendsTo(primary).map((call) => call.imported.id)).toEqual([0, 2]);
     expect(importedAt(1).release).toHaveBeenCalledTimes(1);
     bridge.dispose();
   });

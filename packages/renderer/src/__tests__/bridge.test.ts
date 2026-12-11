@@ -642,6 +642,7 @@ describe("TextureBridgeImpl.resize — OSR scale policy", () => {
 
     expect(thrown).toBeInstanceOf(AggregateError);
     if (!(thrown instanceof AggregateError)) return;
+    expect(thrown.message).toMatch(/disposed/);
     expect(thrown.errors).toHaveLength(2);
     const [first, rollback] = thrown.errors;
     expect(first).toBeInstanceOf(Error);
@@ -1418,6 +1419,15 @@ describe("createTextureBridgeWith — startup", () => {
     const { windows, deps } = makeDeps();
     await createTextureBridgeWith(deps)(baseOpts);
     expect(windows[0]?.webContents.on).toHaveBeenCalledWith("paint", expect.any(Function));
+
+    // The subscribed handler hands each paint event to the bridge.
+    const calls: ReadonlyArray<readonly unknown[]> = vi.mocked(
+      windows[0]?.webContents.on ?? vi.fn(),
+    ).mock.calls;
+    const paintHandler = calls.find(([event]) => event === "paint")?.[1];
+    if (typeof paintHandler !== "function") throw new Error("no paint handler registered");
+    paintHandler({ texture: { textureInfo: { id: 1 }, release: vi.fn() } });
+    expect(sendMock).toHaveBeenCalledWith(expect.anything(), { id: 1 });
   });
 
   it("destroys the window and stops the sender when the renderer fails to load, then rejects", async () => {

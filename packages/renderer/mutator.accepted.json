@@ -1,35 +1,63 @@
 {
+  "11nr1ddx4d7": {
+    "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
+    "where": "src/bridge.ts:256:59 \"forwardFrames onStatus\" -> \"\""
+  },
   "14vrthovh0f": {
     "reason": "stop() drops the held frame and every slot queue, and nothing can be queued while stopped, so _deliverNext has nothing to send without this guard",
     "where": "src/shared-texture-receiver.ts:645:9 this._disposed || !this._started -> (this._disposed && !this._started)"
   },
   "19bwyf6577f": {
-    "reason": "log label for console.error only",
+    "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
     "where": "src/shared-texture-receiver.ts:729:58 \"forwardFrames onStatus\" -> \"\""
+  },
+  "1c23q39d1at": {
+    "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
+    "where": "src/bridge.ts:258:68 \"forwardStatus listener\" -> \"\""
   },
   "1eiz3v12oqx": {
     "reason": "stop() drops the held frame and every slot queue, and nothing can be queued while stopped, so _deliverNext has nothing to send without this guard",
     "where": "src/shared-texture-receiver.ts:645:9 this._disposed || !this._started -> false"
   },
   "1m7ackfmut5": {
-    "reason": "the poll interval discards the _tick promise, so awaiting the dispatch is unobservable",
+    "reason": "the poll interval discards the _tick promise, so awaiting the dispatch is unobservable; when the dispatch rejects, both variants produce exactly one unhandled rejection",
     "where": "src/shared-texture-receiver.ts:782:5 await this._dispatchFrame(frame) -> this._dispatchFrame(frame)"
+  },
+  "1mg6hjgartj": {
+    "reason": "timer.unref?.() -> timer.unref(): Node timers always have unref; the unref call itself is asserted by bridge-lifecycle.test.ts",
+    "where": "src/bridge.ts:491:16 ?. -> "
+  },
+  "1nnof6w6trb": {
+    "reason": "\"ok\" is only the internal dedupe key stored in entry.lastStatus; any constant distinct from every failure reason (\"\" included) dedupes the same way and nothing outside settleForward reads it",
+    "where": "src/bridge.ts:251:36 \"ok\" -> \"\""
+  },
+  "1u2aj92ytmd": {
+    "reason": "applyPreviewTap after dispose IS reachable (unhookDestroyedListener returns early for an already-destroyed target, so its onDestroyed can still fire later; or dispose() runs during a \"destroyed\" emit), but the guard is equivalent: dispose() clears previewEntries and sets appliedPreview to null, so wanted === applied === null and the bounds check right below returns before touching the sender",
+    "where": "src/bridge.ts:446:9 this._disposed -> false"
   },
   "1vlv50doms0": {
     "reason": "dedupe key only: lastStatus starts as null, so an empty string behaves the same as ok",
     "where": "src/shared-texture-receiver.ts:725:36 \"ok\" -> \"\""
   },
   "1zncy1fkjuo": {
-    "reason": "refs only decrements: without the guard a second release takes refs from 0 to -1, which never equals 0 again, so imported.release() still runs exactly once",
+    "reason": "equivalent because retain() is called only from _fanOut and replaceSlotPending while the creator reference is still held, so refs never rises again after reaching 0; a further release without the guard takes refs below 0, which never equals 0, so imported.release() still runs exactly once",
     "where": "src/shared-texture-receiver.ts:154:9 this.refs === 0 -> false"
+  },
+  "234169klb4i": {
+    "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
+    "where": "src/bridge.ts:75:41 \"\" -> \"Stryker was here!\""
+  },
+  "4ylr18ohzl": {
+    "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
+    "where": "src/bridge.ts:76:36 \"\" -> \"Stryker was here!\""
+  },
+  "9o0aimfcxs": {
+    "reason": "handlePreviewFrame after dispose: dispose() clears previewEntries, so the fan-out loop has no target even without the guard",
+    "where": "src/bridge.ts:522:9 this._disposed -> false"
   },
   "dd90cqyxdm": {
     "reason": "_tick runs only from the poll interval, which dispose() clears through stop(), so no tick starts after dispose",
     "where": "src/shared-texture-receiver.ts:769:9 this._disposed -> false"
-  },
-  "ejnccavuyd": {
-    "reason": "an idle slot never holds a queued frame: _deliverNext consumes or drops it, and stop() drops every slot queue; this drop is defensive",
-    "where": "src/shared-texture-receiver.ts:597:7 dropSlotPending(slot); -> ;"
   },
   "hbaldtozxp": {
     "reason": "the default pollIntervalMs (16) passes the same validation, so always validating gives the same result",
