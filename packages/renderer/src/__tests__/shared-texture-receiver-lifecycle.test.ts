@@ -426,6 +426,9 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
       rejections.restore();
     }
     expect(rejections.reasons).toHaveLength(1);
+    // With no "error" listener, EventEmitter rethrows the failed send's error itself.
+    expect(rejections.reasons[0]).toBeInstanceOf(TextureDeliveryError);
+    expect(rejections.reasons[0]).toMatchObject({ message: "send failed" });
 
     push(makeFrame(0x3));
     await flushPromises();

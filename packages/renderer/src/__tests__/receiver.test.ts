@@ -1,3 +1,4 @@
+import { EventEmitter } from "events";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
 const mockReceiver = {
@@ -131,10 +132,11 @@ describe("TextureReceiverBridge", () => {
     expect(mockReceiver.stop).toHaveBeenCalled();
     expect(bridge.isDisposed).toBe(true);
 
-    // No more polling after dispose
+    // No more polling after dispose, and the interval itself is gone
     const callCount = mockReceiver.receiveFrame.mock.calls.length;
     vi.advanceTimersByTime(100);
     expect(mockReceiver.receiveFrame.mock.calls.length).toBe(callCount);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("dispose() is idempotent", () => {
@@ -304,17 +306,40 @@ describe("TextureReceiverBridge", () => {
     bridge.dispose();
   });
 
-  it("start() is idempotent", () => {
-    const bridge = createTextureReceiver({ senderName: "TestSender" });
+  it("start() is idempotent: a second start() adds no second interval", () => {
+    const bridge = createTextureReceiver({ senderName: "TestSender", pollIntervalMs: 10 });
     bridge.start();
-    const firstCallCount = mockReceiver.receiveFrame.mock.calls.length;
-    bridge.start(); // second call should be no-op
+    bridge.start();
 
-    vi.advanceTimersByTime(20);
-    // Only one interval should be running
-    const callsAfter = mockReceiver.receiveFrame.mock.calls.length;
-    expect(callsAfter).toBeGreaterThan(firstCallCount);
+    vi.advanceTimersByTime(30);
+
+    expect(mockReceiver.receiveFrame).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(1);
+    bridge.dispose();
+  });
+
+  it("stop() stops polling", () => {
+    const bridge = createTextureReceiver({ senderName: "TestSender", pollIntervalMs: 10 });
+    bridge.start();
+    vi.advanceTimersByTime(10);
+    bridge.stop();
+
+    vi.advanceTimersByTime(100);
+
+    expect(mockReceiver.receiveFrame).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    bridge.dispose();
+  });
+
+  it("dispose() drops every listener", () => {
+    const bridge = createTextureReceiver({ senderName: "TestSender" });
+    bridge.on("frame", vi.fn());
+    bridge.on("error", vi.fn());
 
     bridge.dispose();
+
+    const emitter: unknown = bridge;
+    if (!(emitter instanceof EventEmitter)) throw new Error("bridge is not an EventEmitter");
+    expect(emitter.eventNames()).toEqual([]);
   });
 });
