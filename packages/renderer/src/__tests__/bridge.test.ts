@@ -581,7 +581,12 @@ describe("TextureBridgeImpl.resize — OSR scale policy", () => {
     expect(thrown).toBeInstanceOf(AggregateError);
     if (!(thrown instanceof AggregateError)) return;
     expect(thrown.errors).toHaveLength(2);
-    expect(thrown.cause).toBe(thrown.errors[0]);
+    const [first, rollback] = thrown.errors;
+    expect(first).toBeInstanceOf(Error);
+    expect(rollback).toBeInstanceOf(Error);
+    // errors[1] is the rollback construction's own failure, not the original.
+    expect(rollback).not.toBe(first);
+    expect(thrown.cause).toBe(first);
 
     // No live bridge is left holding the sender resize() stopped.
     expect(bridge.isDisposed).toBe(true);

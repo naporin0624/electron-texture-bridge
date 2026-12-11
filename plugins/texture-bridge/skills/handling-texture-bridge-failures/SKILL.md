@@ -14,7 +14,7 @@ Failures in this library take five shapes, and **which shape a given call uses i
 | Call | Fails by |
 |---|---|
 | `await createTextureBridge(options)` | **rejects** — called before `app.whenReady()`, native sender construction, renderer load failure |
-| `bridge.resize(w, h)` | **throws** — rebuilding the native sender can fail. Size is rolled back first, so the bridge stays usable |
+| `bridge.resize(w, h)` | **throws** — rebuilding the native sender can fail. Normally the size and the previous sender are restored and the original error is rethrown, so the bridge stays usable. If restoring the previous sender also fails, the bridge is **disposed** (`"disposed"` fires) and an `AggregateError` is thrown with `errors: [original, rollback]` and `cause: original`. Check `bridge.isDisposed` after catching |
 | `bridge.openPreview()` | **throws** — `new BrowserWindow` inside can fail |
 | `bridge.forwardFrames(target, opts?)` | **cannot fail** — returns an inert `FrameForward` when the bridge is disposed or the target is dead. Read `.active` to tell the two apart |
 | `forward.dispose()`, `bridge.dispose()`, `bridge.closePreview()`, `sender.stop()`, receiver `start()` / `stop()` / `dispose()` / `setFlipY()` | **cannot fail** — idempotent |
@@ -24,7 +24,7 @@ Failures in this library take five shapes, and **which shape a given call uses i
 | `new TextureSender(...)`, `sender.send/sendSurface/sendRgbaBuffer`, `closeNativeHandle(buf)`, `listSenders()` | **throw** (native) |
 | `createTextureReceiver(opts)`, `createSharedTextureReceiver(opts)` | **throw** — construction only (no such sender). `createSharedTextureReceiver` also throws `TypeError` for a non-positive `pollIntervalMs`; `createTextureReceiver` does not validate it |
 | `bridge` paint pipeline, receiver poll loops, `SenderDiscovery` | **emit** — `"error"`, plus `"frameDropped"` (`PaintDefect`) on a bridge. Forward failures reach neither: they surface on `"forwardStatus"` (and `options.onStatus`) as state changes |
-| `getPlatform()`, `sender.platform()`, `receiver.isConnected/getWidth/getHeight`, `bridge.isDisposed` | **cannot fail** — safe defaults |
+| `getPlatform()`, `sender.platform()`, `receiver.isConnected/getWidth/getHeight`, `bridge.isDisposed` | **cannot fail** — safe defaults. `bridge.isDisposed` also turns `true` when a failed `resize()` could not restore the previous sender |
 
 ## What to wrap
 
@@ -87,7 +87,7 @@ win.webContents.on("paint", (e) => {          // stays sync
 | `Result.fromThrowable` around `forwardSharedTexture` / `sendImportedTexture` / `createTextureBridge` | Async: no sync throw to catch. Use the resolved defect, or `ResultAsync.fromPromise` for the two that reject. |
 | `.catch()` on `forwardSharedTexture(...)` | It resolves its defect, never rejects. The handler is dead code. |
 | Reporting a `PaintDefect` / `ForwardDefect` through the error channel | A dropped frame is not an incident. Count it. |
-| `bridge.resize(w, h)` unguarded in a settings-dialog handler | An uncaught throw in the main process takes the app down. This is one of the two throwing bridge methods. |
+| `bridge.resize(w, h)` unguarded in a settings-dialog handler | An uncaught throw in the main process takes the app down. This is one of the two throwing bridge methods. After catching, check `bridge.isDisposed`: when the previous sender could not be restored either, the bridge is gone and must be recreated. |
 | Assuming the bridge's `"frameDropped"` / `"error"` covers forwarding | Forwarding has its own channel: `"forwardStatus"` / `options.onStatus`. Neither of the other two ever fires for it. |
 | Subscribing to nothing and calling forwarding "best-effort" | Best-effort means *the stream survives failures*, not *failures are invisible*. An unwatched forward that dies looks identical to a healthy one at every other layer — paint, sender, preview and `droppedReason` all stay green while the monitor sits black. |
 | Treating `forwardFrames()` as proof the wiring is live | A refused registration returns a handle too. `if (!forward.active)` right after the call is the one-line check that catches it. |
