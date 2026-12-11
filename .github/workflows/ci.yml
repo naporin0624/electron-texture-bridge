@@ -100,8 +100,13 @@ jobs:
           restore-keys: |
             mutator-${{ github.head_ref }}-
 
+      # Renderer tests resolve core from source (vitest alias), but mutator's
+      # typecheck resolves @napolab/texture-bridge-core through core's dist
+      # types. Without them, ill-typed mutants are not reported as CompileError
+      # and show up as false survivors (#162).
+      - run: pnpm --filter ./packages/core build
+
       # Each package has its own mutator.config.ts, so run them one by one.
-      # Renderer tests resolve core from source (vitest alias): no build needed.
       # `pnpm --filter … exec` makes the package dir mutator's root, so its
       # `::warning file=src/…` / `::error file=src/…` annotations are rewritten
       # to repo-root paths to land on the PR diff. pipefail (shell: bash) keeps
