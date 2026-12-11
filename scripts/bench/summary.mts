@@ -12,6 +12,8 @@ export type PushSummary = {
   /** The bench measures the working tree, so uncommitted changes are in the numbers. */
   readonly dirty: boolean;
   readonly vitest: "ok" | "failed";
+  /** The Rust benches of packages/native; "skipped" when the change does not touch them. */
+  readonly cargo: "ok" | "failed" | "skipped";
 };
 
 const firstLine = (text: string): string => text.split("\n")[0] ?? "";
@@ -59,6 +61,7 @@ const notes = (summary: PushSummary): readonly string[] => [
   ...(summary.vitest === "failed" && !hasBlockingCase(summary.cases)
     ? ["  vitest failed without a bench regression; see the log"]
     : []),
+  ...(summary.cargo === "failed" ? ["  cargo bench failed in the head; see the log"] : []),
 ];
 
 const acceptHint = (regressions: readonly ReportLine[]): readonly string[] =>
@@ -73,7 +76,7 @@ const baseErrorHint = (errors: readonly ReportLine[]): readonly string[] =>
   errors.length === 0
     ? []
     : [
-        "→ push を止めました。base の module が読めず比べられなかった case がある（SKIP_BENCH=1 で飛ばせる）",
+        "→ push を止めました。base の module が読めないか、base の native bench が build できず、比べられなかった case がある（SKIP_BENCH=1 で飛ばせる）",
       ];
 
 export const formatSummary = (summary: PushSummary): string =>
@@ -87,7 +90,9 @@ export const formatSummary = (summary: PushSummary): string =>
   ].join("\n");
 
 export const exitCodeOf = (summary: PushSummary): 0 | 1 =>
-  summary.vitest === "failed" || hasBlockingCase(summary.cases) ? 1 : 0;
+  summary.vitest === "failed" || summary.cargo === "failed" || hasBlockingCase(summary.cases)
+    ? 1
+    : 0;
 
 export const formatSkippedRef = (ref: PushRef): string =>
   `pre-push bench: skipped ${ref.localRef} (${ref.localSha.slice(0, 9)} is not the checked-out HEAD, and the bench measures the working tree)`;

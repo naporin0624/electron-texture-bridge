@@ -11,6 +11,7 @@ const base: PushSummary = {
   logPath: "node_modules/.cache/bench-report/1.log",
   dirty: false,
   vitest: "ok",
+  cargo: "skipped",
 };
 
 const regressed = {
@@ -87,13 +88,24 @@ describe("formatSummary", () => {
     );
   });
 
+  it("points to the log when cargo bench failed in the head", () => {
+    expect(formatSummary({ ...base, cargo: "failed" })).toContain(
+      "cargo bench failed in the head; see the log",
+    );
+  });
+
+  it("says nothing about cargo when it ran fine or did not run", () => {
+    expect(formatSummary({ ...base, cargo: "ok" })).not.toContain("cargo");
+    expect(formatSummary(base)).not.toContain("cargo");
+  });
+
   it("shows the first line of why a base failed to load, and says the push was stopped", () => {
     const lines = formatSummary({ ...base, cases: [broken], vitest: "failed" }).split("\n");
     expect(lines[1]).toBe(
       "  ERR  project-host/dispatch fader  base failed to load: Failed to load url @project/a",
     );
     expect(lines.at(-1)).toBe(
-      "→ push を止めました。base の module が読めず比べられなかった case がある（SKIP_BENCH=1 で飛ばせる）",
+      "→ push を止めました。base の module が読めないか、base の native bench が build できず、比べられなかった case がある（SKIP_BENCH=1 で飛ばせる）",
     );
     expect(lines).not.toContain("  vitest failed without a bench regression; see the log");
     expect(lines.join("\n")).not.toContain("Bench-Accept");
@@ -117,6 +129,10 @@ describe("exitCodeOf", () => {
 
   it("is 1 when a base failed to load, whatever vitest says", () => {
     expect(exitCodeOf({ ...base, cases: [passed, broken] })).toBe(1);
+  });
+
+  it("is 1 when cargo bench failed in the head", () => {
+    expect(exitCodeOf({ ...base, cases: [passed], cargo: "failed" })).toBe(1);
   });
 
   it("is 1 when vitest failed", () => {

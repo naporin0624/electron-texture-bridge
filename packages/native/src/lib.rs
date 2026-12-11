@@ -2,6 +2,9 @@
 mod preview_gate;
 mod rgba_layout;
 mod types;
+// Only the Windows receiver maps DXGI formats; benches/ measure it everywhere.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod pixel_format;
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -10,6 +13,8 @@ mod win;
 
 use napi::*;
 use napi_derive::napi;
+#[cfg(target_os = "windows")]
+use pixel_format::dxgi_format_to_pixel_format;
 
 // ============================================================
 // JS API: TextureSender
@@ -1069,28 +1074,6 @@ impl TextureReceiver {
     }
 }
 
-/// Map a raw `DXGI_FORMAT` value to an Electron-compatible pixel format string.
-///
-/// Currently supports the formats Chromium/Electron accepts in
-/// `SharedTextureImportTextureInfo.pixelFormat`. Returns `Err` for unknown
-/// formats so the caller can surface a useful error rather than silently
-/// lying about the texture layout.
-#[cfg(target_os = "windows")]
-fn dxgi_format_to_pixel_format(format: u32) -> std::result::Result<&'static str, String> {
-    // DXGI_FORMAT values:
-    //   87 = DXGI_FORMAT_B8G8R8A8_UNORM
-    //   28 = DXGI_FORMAT_R8G8B8A8_UNORM
-    //   10 = DXGI_FORMAT_R16G16B16A16_FLOAT
-    match format {
-        87 => Ok("bgra"),
-        28 => Ok("rgba"),
-        10 => Ok("rgbaf16"),
-        other => Err(format!(
-            "Unsupported DXGI_FORMAT for shared texture: {other}"
-        )),
-    }
-}
-
 /// Release the caller's reference on a native shared texture handle (NT HANDLE
 /// on Windows, IOSurfaceRef on macOS) minted by receiveSharedTexture(). Call
 /// exactly once per handle — after importSharedTexture returns (Electron keeps
@@ -1239,31 +1222,6 @@ mod tests {
         let result = parse_senders_json(json).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].name, r#"My "VJ" App"#);
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn dxgi_format_bgra_maps_to_bgra_string() {
-        assert_eq!(dxgi_format_to_pixel_format(87).unwrap(), "bgra");
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn dxgi_format_rgba_maps_to_rgba_string() {
-        assert_eq!(dxgi_format_to_pixel_format(28).unwrap(), "rgba");
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn dxgi_format_rgba16f_maps_to_rgbaf16_string() {
-        assert_eq!(dxgi_format_to_pixel_format(10).unwrap(), "rgbaf16");
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn dxgi_format_unknown_returns_error() {
-        assert!(dxgi_format_to_pixel_format(0).is_err());
-        assert!(dxgi_format_to_pixel_format(999).is_err());
     }
 
     #[test]

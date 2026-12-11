@@ -4,13 +4,17 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync
 import { loadavg } from "node:os";
 import { join, relative } from "node:path";
 
-import { parseReportLine } from "@napolab/texture-bridge-bench/ab-outcome";
+import { parseAcceptList, parseReportLine } from "@napolab/texture-bridge-bench/ab-outcome";
 import { syncBaseWorktree } from "./base-worktree.mts";
+import { touchedBy } from "./changed-paths.mts";
 import { childEnv, git } from "./git.mts";
+import { runNativeBench } from "./native-bench.mts";
 import { partitionByHead, parsePushRefs, selectBenchRefs } from "./push-refs.mts";
 import { exitCodeOf, formatSkippedRef, formatSummary, hasBlockingCase } from "./summary.mts";
 
 import type { ReportLine } from "@napolab/texture-bridge-bench/ab-outcome";
+import type { Touched } from "./changed-paths.mts";
+import type { NativeBenchResult } from "./native-bench.mts";
 import type { PushSummary } from "./summary.mts";
 
 type BenchEnv = {
@@ -50,8 +54,7 @@ const lockIsInstalled = (baseRoot: string): boolean =>
   existsSync(join(baseRoot, LOCK_STAMP)) &&
   readFileSync(join(baseRoot, LOCK_STAMP), "utf8") === hashFile(join(baseRoot, "pnpm-lock.yaml"));
 
-const prepareBase = (root: string, baseRoot: string, mergeBase: string, logFd: number): void => {
-  syncBaseWorktree(root, baseRoot, mergeBase);
+const installBase = (baseRoot: string, logFd: number): void => {
   if (lockIsInstalled(baseRoot)) return;
   if (
     run(
@@ -82,62 +85,101 @@ const readReport = (path: string): readonly ReportLine[] =>
         .flatMap((line) => parseReportLine(line) ?? [])
     : [];
 
-type Bench = { readonly root: string; readonly sha: string; readonly mergeBase: string };
+type Bench = {
+  readonly root: string;
+  readonly sha: string;
+  readonly mergeBase: string;
+  readonly touched: Touched;
+};
 
-const runBench = ({ root, sha, mergeBase }: Bench): PushSummary => {
+type ReportFiles = {
+  readonly reportPath: string;
+  readonly logPath: string;
+  readonly workDir: string;
+};
+
+const reportFiles = (root: string): ReportFiles => {
   const reportDir = join(root, "node_modules/.cache/bench-report");
   mkdirSync(reportDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const reportPath = join(reportDir, `${stamp}.jsonl`);
-  const logPath = join(reportDir, `${stamp}.log`);
+  return {
+    reportPath: join(reportDir, `${stamp}.jsonl`),
+    logPath: join(reportDir, `${stamp}.log`),
+    workDir: join(reportDir, `${stamp}-criterion`),
+  };
+};
+
+type JsResult = { readonly cases: readonly ReportLine[]; readonly vitest: "ok" | "failed" };
+
+const runJsBench = (root: string, mergeBase: string, env: BenchEnv, logFd: number): JsResult => {
+  const status = run(
+    "pnpm",
+    [
+      "vitest",
+      "bench",
+      "--project",
+      "unit (bench)",
+      "--changed",
+      mergeBase,
+      "--passWithNoTests",
+      "--reporter",
+      "default",
+      "--reporter",
+      REPORTER,
+    ],
+    root,
+    logFd,
+    env,
+  );
+  const cases = readReport(env.BENCH_REPORT);
+  return { cases, vitest: status === 0 || hasBlockingCase(cases) ? "ok" : "failed" };
+};
+
+type NativeSkipped = { readonly cases: readonly ReportLine[]; readonly cargo: "skipped" };
+
+const NATIVE_SKIPPED: NativeSkipped = { cases: [], cargo: "skipped" };
+
+const runBench = ({ root, sha, mergeBase, touched }: Bench): PushSummary => {
+  const files = reportFiles(root);
   // Not under node_modules: vitest externalizes files there instead of transforming them, so the base's .ts modules would not load.
   const baseRoot = join(root, ".bench-base");
-  const logFd = openSync(logPath, "a");
+  const logFd = openSync(files.logPath, "a");
   try {
-    prepareBase(root, baseRoot, mergeBase, logFd);
+    syncBaseWorktree(root, baseRoot, mergeBase);
     const env: BenchEnv = {
       BENCH_BASE_ROOT: baseRoot,
       BENCH_ACCEPT: acceptedNames(root, mergeBase, sha),
-      BENCH_REPORT: reportPath,
+      BENCH_REPORT: files.reportPath,
     };
-    const status = run(
-      "pnpm",
-      [
-        "vitest",
-        "bench",
-        "--project",
-        "unit (bench)",
-        "--changed",
-        mergeBase,
-        "--passWithNoTests",
-        "--reporter",
-        "default",
-        "--reporter",
-        REPORTER,
-      ],
-      root,
-      logFd,
-      env,
-    );
-    const cases = readReport(reportPath);
+    if (touched.js) installBase(baseRoot, logFd);
+    const js: JsResult = touched.js
+      ? runJsBench(root, mergeBase, env, logFd)
+      : { cases: [], vitest: "ok" };
+    const native: NativeBenchResult | NativeSkipped = touched.native
+      ? runNativeBench({
+          root,
+          baseRoot,
+          accepted: parseAcceptList(env.BENCH_ACCEPT),
+          workDir: files.workDir,
+          logFd,
+        })
+      : NATIVE_SKIPPED;
     return {
       baseSha: mergeBase.slice(0, 9),
-      cases,
+      cases: [...js.cases, ...native.cases],
       load: loadavg(),
-      logPath: relative(root, logPath),
+      logPath: relative(root, files.logPath),
       dirty: git(root, ["status", "--porcelain"]) !== "",
-      vitest: status === 0 || hasBlockingCase(cases) ? "ok" : "failed",
+      vitest: js.vitest,
+      cargo: native.cargo,
     };
   } finally {
     closeSync(logFd);
   }
 };
 
-// Everything a bench can measure lives in the workspace packages; scripts/ holds the hook itself.
-const SOURCE_DIRS = ["packages", "scripts"];
-
-const touchesSource = (root: string, mergeBase: string, sha: string): boolean =>
-  git(root, ["diff", "--name-only", mergeBase, sha, "--", ...SOURCE_DIRS]) !== "";
+// BENCH_BASE_REF compares against another branch than main, e.g. to try the hook on a stack of local commits.
+const baseRefOf = (): string => process.env.BENCH_BASE_REF ?? "origin/main";
 
 const main = (stdin: string): number => {
   if (process.env.SKIP_BENCH === "1") {
@@ -151,14 +193,19 @@ const main = (stdin: string): number => {
   const { measured: ref, skipped } = partitionByHead(refs, git(root, ["rev-parse", "HEAD"]));
   for (const other of skipped) say(formatSkippedRef(other));
   if (ref === undefined) return 0;
-  const mergeBase = git(root, ["merge-base", ref.localSha, "origin/main"]);
-  if (!touchesSource(root, mergeBase, ref.localSha)) {
+  const mergeBase = git(root, ["merge-base", ref.localSha, baseRefOf()]);
+  const touched = touchedBy(
+    git(root, ["diff", "--name-only", mergeBase, ref.localSha])
+      .split("\n")
+      .filter((file) => file !== ""),
+  );
+  if (!touched.js && !touched.native) {
     say(
-      `pre-push bench: no changes under packages/ or scripts/ since ${mergeBase.slice(0, 9)}, skipped`,
+      `pre-push bench: no changes under packages/, scripts/ or the native build since ${mergeBase.slice(0, 9)}, skipped`,
     );
     return 0;
   }
-  const summary = runBench({ root, sha: ref.localSha, mergeBase });
+  const summary = runBench({ root, sha: ref.localSha, mergeBase, touched });
   say(formatSummary(summary));
   return exitCodeOf(summary);
 };

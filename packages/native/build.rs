@@ -48,18 +48,22 @@ fn build_windows(vendor_dir: &std::path::Path) {
         .flag("/std:c++17")
         .compile("spout_bridge");
 
-    println!("cargo:rustc-link-lib=d3d11");
-    println!("cargo:rustc-link-lib=dxgi");
-    println!("cargo:rustc-link-lib=user32");
-    println!("cargo:rustc-link-lib=gdi32");
-    println!("cargo:rustc-link-lib=shell32");
-    println!("cargo:rustc-link-lib=ole32");
-    println!("cargo:rustc-link-lib=comdlg32");
-    println!("cargo:rustc-link-lib=comctl32");
-    println!("cargo:rustc-link-lib=shlwapi");
-    // timeBeginPeriod/timeEndPeriod for the push worker's 1 ms idle wait.
-    // SpoutFrameCount.h also requests it via #pragma comment; be explicit.
-    println!("cargo:rustc-link-lib=winmm");
+    let system_libs = [
+        "d3d11", "dxgi", "user32", "gdi32", "shell32", "ole32", "comdlg32", "comctl32", "shlwapi",
+        // timeBeginPeriod/timeEndPeriod for the push worker's 1 ms idle wait.
+        // SpoutFrameCount.h also requests it via #pragma comment; be explicit.
+        "winmm",
+    ];
+    for lib in system_libs {
+        println!("cargo:rustc-link-lib={lib}");
+    }
+
+    let bench_libs = std::iter::once("spout_bridge").chain(system_libs);
+    link_benches(
+        &bench_libs
+            .map(|lib| format!("{lib}.lib"))
+            .collect::<Vec<_>>(),
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -86,11 +90,10 @@ fn build_macos(vendor_dir: &std::path::Path) {
     println!("cargo:rustc-link-lib=c++");
 
     // フレームワークリンク
-    println!("cargo:rustc-link-lib=framework=Syphon");
-    println!("cargo:rustc-link-lib=framework=Metal");
-    println!("cargo:rustc-link-lib=framework=IOSurface");
-    println!("cargo:rustc-link-lib=framework=Cocoa");
-    println!("cargo:rustc-link-lib=framework=QuartzCore");
+    let frameworks = ["Syphon", "Metal", "IOSurface", "Cocoa", "QuartzCore"];
+    for framework in frameworks {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
 
     // Syphon.framework の検索パス
     println!("cargo:rustc-link-search=framework={vendor_str}");
@@ -117,4 +120,21 @@ fn build_macos(vendor_dir: &std::path::Path) {
     // `rustc-link-arg` は cdylib にも入るため、絶対パスではなく相対パスで足す。
     println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../../../../../vendor");
     println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../../../../../../vendor");
+
+    let mut bench_args = vec!["-lsyphon_bridge".to_string(), "-lc++".to_string()];
+    for framework in frameworks {
+        bench_args.extend(["-framework".to_string(), framework.to_string()]);
+    }
+    link_benches(&bench_args);
+}
+
+/// `rustc-link-lib` reaches only the library target, and the library is a
+/// cdylib that benches/ cannot link (adding `rlib` turns off LTO for the
+/// published addon). The benches include the sources they measure with
+/// `#[path]` instead, so they get the same native libraries as link args.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn link_benches(args: &[String]) {
+    for arg in args {
+        println!("cargo:rustc-link-arg-benches={arg}");
+    }
 }
