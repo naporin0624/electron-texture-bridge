@@ -166,6 +166,17 @@ module shared_texture_receiver {
     s' = if (st.disposed) st else deliverNext(st, slot),
   }
 
+  // Same settle, but consuming the outcome throws: an "error" / "fps"
+  // listener throws, or "error" is emitted with no listener. _deliverNext
+  // runs in a `finally`, so the hand-off still happens (#165); the throw
+  // only rejects the _deliverTo promise, which this model does not track.
+  action completeThrowing(slot: str): bool = all {
+    s.inFlight.get(slot) != NONE,
+    val f = s.inFlight.get(slot)
+    val st = release({ ...s, inFlight: s.inFlight.set(slot, NONE) }, f)
+    s' = if (st.disposed) st else deliverNext(st, slot),
+  }
+
   action step = {
     nondet slot = SLOTS.oneOf()
     any {
@@ -176,6 +187,7 @@ module shared_texture_receiver {
       removeForward,
       pushFrame,
       complete(slot),
+      completeThrowing(slot),
     }
   }
 
@@ -203,4 +215,10 @@ module shared_texture_receiver {
   // A removed slot never keeps a pending import alive.
   val removedSlotHasNoPending: bool =
     SLOTS.forall(sl => not(s.present.contains(sl)) implies s.pending.get(sl) == NONE)
+
+  // While the receiver runs, a target that is not sending never sits on a
+  // queued frame: whoever leaves it idle hands that frame on (#165).
+  val noStrandedQueue: bool =
+    (s.started and not(s.disposed)) implies
+      SLOTS.forall(sl => s.inFlight.get(sl) == NONE implies s.pending.get(sl) == NONE)
 }

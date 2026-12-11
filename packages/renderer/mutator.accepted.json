@@ -71,6 +71,10 @@
     "reason": "_tick runs only from the poll interval, which dispose() clears through stop(), so no tick starts after dispose",
     "where": "src/shared-texture-receiver.ts:769:9 this._disposed -> false"
   },
+  "ejnccavuyd": {
+    "reason": "defensive: once a send's settlement always hands the target its queued frame (_deliverNext in a finally, #165), no path leaves a started receiver's idle target holding a queued frame — stop() and _removeSlot drop queues, and _deliverNext drops it before a held frame fans out (Quint invariant noStrandedQueue in specs/shared_texture_receiver.qnt). Kept so a future path that strands a queued frame still cannot send it after a newer one (#115)",
+    "where": "src/shared-texture-receiver.ts:599:7 dropSlotPending(slot); -> ;"
+  },
   "hbaldtozxp": {
     "reason": "the default pollIntervalMs (16) passes the same validation, so always validating gives the same result",
     "where": "src/shared-texture-receiver.ts:909:7 options.pollIntervalMs !== undefined -> true"
