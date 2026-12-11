@@ -104,6 +104,11 @@ jobs:
       - if: steps.paths.outputs.changed == 'true'
         run: pnpm install --frozen-lockfile --prefer-offline
 
+      # The typings below are generated on Linux, so an export behind a platform cfg would be missing from them (#231).
+      - name: Check that no #[napi] export is cfg-gated
+        if: steps.paths.outputs.changed == 'true'
+        run: pnpm exec tsx scripts/native-typings/check-napi-cfg.mts
+
       - if: steps.paths.outputs.changed == 'true'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
