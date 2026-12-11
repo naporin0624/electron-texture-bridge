@@ -5,6 +5,7 @@ import type { WebContents } from "electron";
 // keep the module graph Electron- and addon-free like the other tests.
 vi.mock("electron", () => ({ sharedTexture: {} }));
 
+import { ReceiverStoppedError } from "../errors";
 import { UnmatchedTransitionError } from "../frame-source/transition";
 import { SenderConnection, reduceConnection } from "../frame-source/sender-connection";
 import type { ConnectionEvent, ConnectionPhase } from "../frame-source/sender-connection";
@@ -101,6 +102,15 @@ describe("reduceReceiver", () => {
   const receivingA: ReceiverPhase = { phase: "receiving", receiver, connections: new Set([a]) };
   const receivingAB: ReceiverPhase = { phase: "receiving", receiver, connections: new Set([a, b]) };
   const released: ReceiverPhase = { phase: "released" };
+  const stoppedA: ReceiverPhase = { phase: "stopped", receiver, connections: new Set([a]) };
+  const stoppedAB: ReceiverPhase = { phase: "stopped", receiver, connections: new Set([a, b]) };
+  const stoppedError = new ReceiverStoppedError(10);
+  const stop: ReceiverEvent = { kind: "stopped", error: stoppedError };
+  const forwardFailed: ReceiverEvent = { kind: "forward-failed" };
+  const stopDeliveries = [
+    { kind: "deliver-error", connection: a, error: stoppedError },
+    { kind: "deliver-error", connection: b, error: stoppedError },
+  ] as const;
   const attachB: ReceiverEvent = { kind: "attach", connection: b, target, options: forwardOptions };
   const forwardB = {
     kind: "forward",
@@ -205,6 +215,81 @@ describe("reduceReceiver", () => {
       { kind: "error", error: failure },
       { next: released, effects: [] },
     ],
+    ["stopWhileReceiving", receivingAB, stop, { next: stoppedAB, effects: [...stopDeliveries] }],
+    ["ignoreStopWhenIdle", idle, stop, { next: idle, effects: [] }],
+    ["ignoreStopWhenReleased", released, stop, { next: released, effects: [] }],
+    ["repeatStopWhenStopped", stoppedAB, stop, { next: stoppedAB, effects: [...stopDeliveries] }],
+    ["forwardWhileStopped", stoppedA, attachB, { next: stoppedA, effects: [forwardB] }],
+    [
+      "restartOnAttach",
+      stoppedA,
+      admitB,
+      { next: receivingAB, effects: [handForwardB, { kind: "start", receiver }] },
+    ],
+    [
+      "leaveWhileStopped (others remain)",
+      stoppedAB,
+      { kind: "detach", connection: b },
+      { next: stoppedA, effects: [] },
+    ],
+    [
+      "leaveWhileStopped (last one out)",
+      stoppedA,
+      { kind: "detach", connection: a },
+      { next: released, effects: [...teardown] },
+    ],
+    [
+      "leaveWhileStopped (not a member)",
+      stoppedA,
+      { kind: "detach", connection: b },
+      { next: stoppedA, effects: [] },
+    ],
+    [
+      "releaseStopped",
+      stoppedAB,
+      { kind: "release" },
+      {
+        next: released,
+        effects: [
+          { kind: "sever-connection", connection: a },
+          { kind: "sever-connection", connection: b },
+          ...teardown,
+        ],
+      },
+    ],
+    [
+      "broadcastFpsWhileStopped",
+      stoppedAB,
+      { kind: "fps", fps: 30 },
+      {
+        next: stoppedAB,
+        effects: [
+          { kind: "deliver-fps", connection: a, fps: 30 },
+          { kind: "deliver-fps", connection: b, fps: 30 },
+        ],
+      },
+    ],
+    [
+      "broadcastErrorWhileStopped",
+      stoppedAB,
+      { kind: "error", error: failure },
+      {
+        next: stoppedAB,
+        effects: [
+          { kind: "deliver-error", connection: a, error: failure },
+          { kind: "deliver-error", connection: b, error: failure },
+        ],
+      },
+    ],
+    ["releaseIdleOnFailedForward", idle, forwardFailed, { next: released, effects: [...teardown] }],
+    [
+      "ignoreFailedForwardWhileReceiving",
+      receivingA,
+      forwardFailed,
+      { next: receivingA, effects: [] },
+    ],
+    ["ignoreFailedForwardWhileStopped", stoppedA, forwardFailed, { next: stoppedA, effects: [] }],
+    ["ignoreFailedForwardWhenReleased", released, forwardFailed, { next: released, effects: [] }],
   ])("%s", (_name, state, event, step) => {
     expect(reduceReceiver(state, event)).toStrictEqual(step);
   });

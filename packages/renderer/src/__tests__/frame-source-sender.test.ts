@@ -13,6 +13,7 @@ vi.mock("@napolab/texture-bridge-core", () => ({
   listSenders: vi.fn(() => []),
 }));
 
+import { ReceiverStoppedError } from "../errors";
 import { createSenderFrameSourceWith } from "../frame-source/sender";
 import type { SenderFrameSourceDeps } from "../frame-source/sender";
 import type { SharedTextureReceiverOptions } from "../shared-texture-receiver";
@@ -326,21 +327,72 @@ describe("createSenderFrameSourceWith", () => {
     expect(harness.receivers[1]?.dispose).not.toHaveBeenCalled();
   });
 
-  it("leaves the shared receiver untouched when forwardFrames throws", () => {
+  it("disposes and forgets the receiver when its first forwardFrames throws", () => {
     const harness = createHarness();
     const plugin = createSenderFrameSourceWith(harness.deps);
     const failure = new Error("forwardFrames failed");
     harness.failNextForward(failure);
 
     expect(() => plugin.connect("Resolume", target, {})).toThrow(failure);
+    expect(harness.receivers[0]?.dispose).toHaveBeenCalledOnce();
+    expect(harness.receivers[0]?.start).not.toHaveBeenCalled();
+
     const onFps = vi.fn();
     const survivor = plugin.connect("Resolume", target, { onFps });
-    harness.receivers[0]?.emitter.emit("fps", 60);
+    harness.receivers[1]?.emitter.emit("fps", 60);
 
+    expect(harness.receivers).toHaveLength(2);
     expect(harness.calls).toEqual(["forward", "start"]);
     expect(onFps).toHaveBeenCalledWith(60);
     survivor.dispose();
+    expect(harness.receivers[1]?.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("restarts a receiver that stopped itself when a connection reconnects", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const first = { onFps: vi.fn(), onError: vi.fn() };
+    const second = { onFps: vi.fn(), onError: vi.fn() };
+    plugin.connect("Resolume", target, first);
+    const leaving = plugin.connect("Resolume", target, second);
+    const receiver = harness.receivers[0];
+    const stopped = new ReceiverStoppedError(10);
+
+    receiver?.emitter.emit("error", stopped);
+    leaving.dispose();
+    const reconnected = { onFps: vi.fn() };
+    plugin.connect("Resolume", target, reconnected);
+    receiver?.emitter.emit("fps", 60);
+
+    expect(first.onError).toHaveBeenCalledWith(stopped);
+    expect(second.onError).toHaveBeenCalledWith(stopped);
+    expect(harness.receivers).toHaveLength(1);
+    expect(receiver?.start).toHaveBeenCalledTimes(2);
+    expect(harness.calls).toEqual(["forward", "start", "forward", "forward", "start"]);
+    expect(reconnected.onFps).toHaveBeenCalledWith(60);
+    expect(first.onFps).toHaveBeenCalledWith(60);
+  });
+
+  it("does not start a running receiver again on an error that is not a stop", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    plugin.connect("Resolume", target, {});
+    harness.receivers[0]?.emitter.emit("error", new Error("receive failed"));
+    plugin.connect("Resolume", target, {});
+    expect(harness.receivers[0]?.start).toHaveBeenCalledOnce();
+  });
+
+  it("disposes a stopped receiver with its last connection", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const only = plugin.connect("Resolume", target, {});
+    harness.receivers[0]?.emitter.emit("error", new ReceiverStoppedError(10));
+
+    only.dispose();
+
     expect(harness.receivers[0]?.dispose).toHaveBeenCalledOnce();
+    plugin.connect("Resolume", target, {});
+    expect(harness.receivers).toHaveLength(2);
   });
 
   it("keeps the receiver's connections when a joining forwardFrames throws", () => {
