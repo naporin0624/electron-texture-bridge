@@ -1,173 +1,202 @@
-// Model of packages/renderer/src/preview-manager.ts
+// Model of packages/renderer/src/preview-manager.ts and its phase reducer
+// (packages/renderer/src/preview-manager-phase.ts). The phase names mirror
+// the TypeScript union one-to-one:
+//   Closed | Loading(win) | Ready(win) | Closing(listenerWin)
+// A window's "preview-ready" listener is identified by the id of the window
+// it was registered for.
 //
 // Electron facts the model relies on:
 // - BrowserWindow.close() is asynchronous: the window reports
 //   isDestroyed() === true right away, but its "closed" event fires on a
 //   later tick.
 // - The user can close the preview window themselves (title-bar button).
+// - loadFile() (open, updateSize) reloads the page; it is not ready until
+//   the page acks "preview-ready".
 //
-// The manager keeps one `win` reference and one `previewReadyListener`
-// reference. Each window gets its own "preview-ready" listener and a
-// "closed" handler that removes that listener and clears `win` only while
-// it still points at that window (#114).
+// The tracked window's "closed" handler removes that window's own listener
+// and returns the manager to Closed only while the phase still belongs to
+// that window (#114). updateSize() puts a Ready window back into Loading
+// (#280).
 //
-// `ready` is set by the tracked window's "preview-ready" ack and gates
-// sendFrame(). updateSize() reloads the page with loadFile(), so the page is
-// "loading" again until it acks; frames sent in that window go to a page that
-// is not ready to receive them (#280).
-//
-// Run with a main module:
-//   pnpm exec quint run specs/preview_manager.qnt --main=correct --invariant=<inv>
-//   pnpm exec quint run specs/preview_manager.qnt --main=bugReloadKeepsReady --invariant=noSendWhileReloading  # violated
+// Run with a main module (--max-steps=12 --max-samples=30000 --seed=1):
+//   pnpm exec quint run specs/preview_manager.qnt --main=correct --invariant=<inv>   # every invariant holds
+//   pnpm exec quint run specs/preview_manager.qnt --main=bugReloadKeepsReady      --invariant=noSendWhileReloading  # violated
+//   pnpm exec quint run specs/preview_manager.qnt --main=bugClosedIgnoresIdentity --invariant=noOrphanWindow        # violated
+//   pnpm exec quint run specs/preview_manager.qnt --main=bugClosedKeepsListener   --invariant=noLeakedListener      # violated
+//   pnpm exec quint run specs/preview_manager.qnt --main=bugOpenSkipsListener     --invariant=trackedListener       # violated
 module preview_manager {
-  // updateSize() resets `ready` until the reloaded page acks again.
-  // False reproduces main before the fix.
+  // updateSize() moves Ready back to Loading (#280). False: it stays Ready.
   const RESET_READY_ON_RELOAD: bool
+  // The "closed" handler only closes the phase of its own window (#114).
+  // False: any window's "closed" event closes the tracked phase.
+  const CLOSED_CHECKS_IDENTITY: bool
+  // The "closed" handler removes its window's listener. False: it leaks.
+  const CLOSED_REMOVES_LISTENER: bool
+  // open() registers the new window's listener. False: it does not.
+  const OPEN_REGISTERS_LISTENER: bool
 
-  type WinState = Open | Closing | Closed
+  type WinState = WinOpen | WinClosing | WinClosed
+  type Phase = Closed | Loading(int) | Ready(int) | Closing(int)
 
   // ---- implementation state ----
-  var win: int // PreviewManager.win (0 = null)
-  var listenerRef: int // window that previewReadyListener belongs to (0 = null)
-  var ready: bool // PreviewManager.ready
+  var phase: Phase
 
   // ---- environment state ----
   var windows: int -> WinState // every BrowserWindow ever created
   var ipcListeners: Set[int] // "preview-ready" listeners on ipcMain, by window
+  var loading: Set[int] // windows whose page is (re)loading and has not acked
   var nextId: int
-  var loading: Set[int] // windows whose page is (re)loading and has not acked yet
 
   // ---- ghost ----
   var sentWhileLoading: bool // sendFrame() reached a page that had not acked
 
   pure val MAX_WINDOWS = 4
 
-  val isOpen: bool = win != 0 and windows.get(win) == Open
+  // The window the phase tracks (0 = none).
+  pure def trackedWin(p: Phase): int = match p {
+    | Closed => 0
+    | Loading(w) => w
+    | Ready(w) => w
+    | Closing(_) => 0
+  }
+
+  // The window whose listener the phase holds (0 = none).
+  pure def listenerOf(p: Phase): int = match p {
+    | Closed => 0
+    | Loading(w) => w
+    | Ready(w) => w
+    | Closing(w) => w
+  }
+
+  val isOpen: bool = trackedWin(phase) != 0 and windows.get(trackedWin(phase)) == WinOpen
 
   action init = all {
-    win' = 0,
-    listenerRef' = 0,
+    phase' = Closed,
     windows' = Map(),
     ipcListeners' = Set(),
-    nextId' = 1,
-    ready' = false,
     loading' = Set(),
+    nextId' = 1,
     sentWhileLoading' = false,
   }
 
-  // open(): `if (this.isOpen) return;`, create a window and register its
-  // own listener. A listener of a window still closing is removed later by
-  // that window's "closed" handler.
+  // open: when not open, create a window, register its listener, load it.
   action open = all {
     not(isOpen),
     nextId <= MAX_WINDOWS,
-    win' = nextId,
-    listenerRef' = nextId,
-    windows' = windows.put(nextId, Open),
-    ipcListeners' = ipcListeners.union(Set(nextId)),
-    nextId' = nextId + 1,
-    ready' = false,
+    phase' = Loading(nextId),
+    windows' = windows.put(nextId, WinOpen),
+    ipcListeners' = if (OPEN_REGISTERS_LISTENER) ipcListeners.union(Set(nextId)) else ipcListeners,
     loading' = loading.union(Set(nextId)),
+    nextId' = nextId + 1,
     sentWhileLoading' = sentWhileLoading,
   }
 
-  // close(): win.close(); this.win = null — the listener is left for the
-  // "closed" handler to remove.
+  // close: an open window closes; its listener stays until "closed".
   action close = all {
     isOpen,
-    win' = 0,
-    windows' = windows.set(win, Closing),
-    listenerRef' = listenerRef,
+    phase' = Closing(listenerOf(phase)),
+    windows' = windows.set(trackedWin(phase), WinClosing),
     ipcListeners' = ipcListeners,
-    nextId' = nextId,
-    ready' = false,
     loading' = loading,
+    nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
   }
 
-  // dispose(): removePreviewReadyListener(); close();
-  // close() returns early when the window is already destroyed, so `win`
-  // is only cleared when it was open.
+  // dispose: remove the held listener, close an open window, end in Closed.
   action dispose = all {
-    win' = if (isOpen) 0 else win,
-    listenerRef' = 0,
-    ipcListeners' = ipcListeners.exclude(Set(listenerRef)),
-    windows' = if (isOpen) windows.set(win, Closing) else windows,
-    nextId' = nextId,
-    ready' = if (isOpen) false else ready,
+    phase' = Closed,
+    ipcListeners' = ipcListeners.exclude(Set(listenerOf(phase))),
+    windows' = if (isOpen) windows.set(trackedWin(phase), WinClosing) else windows,
     loading' = loading,
+    nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
   }
 
   // The user closes window w directly.
   action userClose(w: int): bool = all {
-    windows.get(w) == Open,
-    windows' = windows.set(w, Closing),
-    win' = win,
-    listenerRef' = listenerRef,
+    windows.get(w) == WinOpen,
+    windows' = windows.set(w, WinClosing),
+    phase' = phase,
     ipcListeners' = ipcListeners,
-    nextId' = nextId,
-    ready' = ready,
     loading' = loading,
-    sentWhileLoading' = sentWhileLoading,
-  }
-
-  // Electron fires "closed" for w. handleWindowClosed(w, listener_w) removes
-  // w's own listener and clears win / previewReadyListener only when they
-  // still belong to w.
-  action closedEvent(w: int): bool = all {
-    windows.get(w) == Closing,
-    windows' = windows.set(w, Closed),
-    win' = if (win == w) 0 else win,
-    listenerRef' = if (listenerRef == w) 0 else listenerRef,
-    ipcListeners' = ipcListeners.exclude(Set(w)),
     nextId' = nextId,
-    ready' = if (win == w) false else ready,
-    loading' = loading.exclude(Set(w)),
     sentWhileLoading' = sentWhileLoading,
   }
 
-  // The page of window w acks "preview-ready". handlePreviewReady sets
-  // `ready` only for the tracked, not-destroyed window.
+  pure def closedPhase(p: Phase, w: int): Phase = match p {
+    | Closed => Closed
+    | Loading(x) => if (x == w or not(CLOSED_CHECKS_IDENTITY)) Closed else p
+    | Ready(x) => if (x == w or not(CLOSED_CHECKS_IDENTITY)) Closed else p
+    | Closing(x) => if (x == w) Closed else p
+  }
+
+  // Electron fires "closed" for w: remove w's listener; close the phase
+  // only if it still belongs to w.
+  action closedEvent(w: int): bool = all {
+    windows.get(w) == WinClosing,
+    windows' = windows.set(w, WinClosed),
+    phase' = closedPhase(phase, w),
+    ipcListeners' = if (CLOSED_REMOVES_LISTENER) ipcListeners.exclude(Set(w)) else ipcListeners,
+    loading' = loading.exclude(Set(w)),
+    nextId' = nextId,
+    sentWhileLoading' = sentWhileLoading,
+  }
+
+  pure def readyPhase(p: Phase, w: int, alive: bool): Phase = match p {
+    | Closed => p
+    | Loading(x) => if (x == w and alive) Ready(x) else p
+    | Ready(_) => p
+    | Closing(_) => p
+  }
+
+  // The page of window w acks "preview-ready"; a registered listener hears it.
   action previewReady(w: int): bool = all {
     loading.contains(w),
-    windows.get(w) == Open,
-    ipcListeners.contains(w),
+    windows.get(w) == WinOpen,
+    ipcListeners.size() > 0,
     loading' = loading.exclude(Set(w)),
-    ready' = if (win == w) true else ready,
-    win' = win,
-    listenerRef' = listenerRef,
+    phase' = readyPhase(phase, w, isOpen),
     windows' = windows,
     ipcListeners' = ipcListeners,
     nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
   }
 
-  // updateSize(): loadFile() again on the tracked window.
+  pure def reloadPhase(p: Phase): Phase = match p {
+    | Closed => p
+    | Loading(x) => Loading(x)
+    | Ready(x) => if (RESET_READY_ON_RELOAD) Loading(x) else Ready(x)
+    | Closing(_) => p
+  }
+
+  // updateSize: an open window reloads its page.
   action updateSize = all {
     isOpen,
-    loading' = loading.union(Set(win)),
-    ready' = if (RESET_READY_ON_RELOAD) false else ready,
-    win' = win,
-    listenerRef' = listenerRef,
+    loading' = loading.union(Set(trackedWin(phase))),
+    phase' = reloadPhase(phase),
     windows' = windows,
     ipcListeners' = ipcListeners,
     nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
   }
 
-  // sendFrame(): `if (!win || win.isDestroyed() || !this.ready) return;`
+  pure def isReady(p: Phase): bool = match p {
+    | Closed => false
+    | Loading(_) => false
+    | Ready(_) => true
+    | Closing(_) => false
+  }
+
+  // sendFrame: only an open, Ready window receives a frame.
   action sendFrame = all {
     isOpen,
-    ready,
-    sentWhileLoading' = (sentWhileLoading or loading.contains(win)),
-    win' = win,
-    listenerRef' = listenerRef,
+    isReady(phase),
+    sentWhileLoading' = (sentWhileLoading or loading.contains(trackedWin(phase))),
+    phase' = phase,
     windows' = windows,
     ipcListeners' = ipcListeners,
-    nextId' = nextId,
-    ready' = ready,
     loading' = loading,
+    nextId' = nextId,
   }
 
   action step = {
@@ -176,41 +205,52 @@ module preview_manager {
       open,
       close,
       dispose,
+      updateSize,
+      sendFrame,
       all { windows.keys().contains(w), userClose(w) },
       all { windows.keys().contains(w), closedEvent(w) },
       all { windows.keys().contains(w), previewReady(w) },
-      updateSize,
-      sendFrame,
     }
   }
 
   // ---- invariants ----
 
-  // Every open preview window is the one the manager tracks; otherwise
-  // dispose() cannot close it and sendFrame() stops feeding it.
+  // Every open preview window is the one the phase tracks; otherwise
+  // dispose() cannot close it and sendFrame() stops feeding it (#114).
   val noOrphanWindow: bool =
-    windows.keys().forall(w => windows.get(w) == Open implies win == w)
+    windows.keys().forall(w => windows.get(w) == WinOpen implies trackedWin(phase) == w)
 
   // A "preview-ready" listener never outlives its window.
   val noLeakedListener: bool =
-    ipcListeners.forall(w => windows.get(w) != Closed)
+    ipcListeners.forall(w => windows.get(w) != WinClosed)
 
-  // The tracked open window has its own "preview-ready" listener registered,
-  // and previewReadyListener points at it. (Between close() and the old
-  // window's "closed" event the old listener is still registered too; it is
-  // called redundantly for the new window's ready event, which is
+  // The tracked open window holds its own registered listener. (Between
+  // close() and the old window's "closed" event the old listener is still
+  // registered too; it hears the new window's ack redundantly, which is
   // idempotent, until "closed" removes it.)
   val trackedListener: bool =
-    isOpen implies (listenerRef == win and ipcListeners.contains(win))
+    isOpen implies (listenerOf(phase) == trackedWin(phase) and ipcListeners.contains(trackedWin(phase)))
 
-  // sendFrame() never delivers to a page that is (re)loading.
+  // sendFrame() never delivers to a page that is (re)loading (#280).
   val noSendWhileReloading: bool = not(sentWhileLoading)
 }
 
 module correct {
-  import preview_manager(RESET_READY_ON_RELOAD = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true).*
 }
 
 module bugReloadKeepsReady {
-  import preview_manager(RESET_READY_ON_RELOAD = false).*
+  import preview_manager(RESET_READY_ON_RELOAD = false, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true).*
+}
+
+module bugClosedIgnoresIdentity {
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = false, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true).*
+}
+
+module bugClosedKeepsListener {
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = false, OPEN_REGISTERS_LISTENER = true).*
+}
+
+module bugOpenSkipsListener {
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = false).*
 }
