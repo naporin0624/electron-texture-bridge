@@ -23,6 +23,15 @@ export default defineConfig({
     projects: [
       "packages/core",
       "packages/renderer",
+      // Loads the real addon (packages/native/index.js); skipped where it is not built.
+      {
+        test: {
+          name: "native",
+          root,
+          environment: "node",
+          include: ["packages/native/__test__/**/*.test.ts"],
+        },
+      },
       {
         plugins: [workspaceSources()],
         resolve: {

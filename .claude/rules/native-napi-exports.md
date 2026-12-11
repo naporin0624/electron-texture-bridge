@@ -16,7 +16,7 @@ So none of these may sit behind **any non-test cfg** — not only `target_os`, b
 
 ## Why
 
-CI generates `packages/native/index.d.ts` from a **single Linux build** (the Native Typings job, #223). An export whose cfg can be false in that build is missing from it, or differs from what ships: `target_os = "macos"` / `"windows"` is false on Linux, `debug_assertions` depends on the profile, `feature = "…"` on the features that build enables. Its entry in the committed d.ts would then go stale unnoticed. And if the d.ts was regenerated on macOS, CI would fail with a "stale typings" diff that cannot be fixed on Linux. Telling "can differ" from "cannot" per predicate is not worth the risk, so the checker rejects every non-test cfg.
+CI generates `packages/native/native.d.ts` from a **single Linux build** (the Native Typings job, #223). An export whose cfg can be false in that build is missing from it, or differs from what ships: `target_os = "macos"` / `"windows"` is false on Linux, `debug_assertions` depends on the profile, `feature = "…"` on the features that build enables. Its entry in the committed d.ts would then go stale unnoticed. And if the d.ts was regenerated on macOS, CI would fail with a "stale typings" diff that cannot be fixed on Linux. Telling "can differ" from "cannot" per predicate is not worth the risk, so the checker rejects every non-test cfg.
 
 ## What to write instead
 
