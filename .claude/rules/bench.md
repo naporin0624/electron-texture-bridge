@@ -52,6 +52,8 @@ pnpm bench        # head だけを測る
 pnpm bench:push   # pre-push と同じ比較を手で回す（push する ref を stdin で渡す）
 ```
 
+比べる相手は手元の `origin/main` との merge-base なので、push の前に `git fetch origin main` しておく。
+
 ## pre-push hook
 
 `.husky/pre-push` → `scripts/bench/pre-push.mts`。`origin/main` との merge-base を `.bench-base/`（gitignore 済み）に checkout し、変更に関わる bench だけを `--changed` で選んで 4 round 交互に比べる。各 case の結果は `scripts/bench/report-reporter.mts` が JSONL に書き、要約を出す。

@@ -20,6 +20,10 @@
     "{packages/*/src,scripts/bench}/**/*.{ts,tsx,mts}": [
       "oxfmt --check",
       "oxlint"
+    ],
+    "vitest.config.ts": [
+      "oxfmt --check",
+      "oxlint"
     ]
   },
   "pnpm": {
