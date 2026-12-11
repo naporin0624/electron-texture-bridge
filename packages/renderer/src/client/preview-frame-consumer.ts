@@ -58,6 +58,35 @@ const reportError = (handlers: PreviewFrameHandlers, error: Error): void => {
   console.error("[texture-bridge] preview frame consumer:", error);
 };
 
+/** A registration holds its ipc listener only while it is subscribed. */
+type SubscriptionPhase =
+  | { readonly kind: "subscribed"; readonly listener: IpcListener }
+  | { readonly kind: "disposed" };
+
+type RemoveListener = { readonly kind: "remove-listener"; readonly listener: IpcListener };
+
+type SubscriptionStep = {
+  readonly next: SubscriptionPhase;
+  readonly effects: readonly RemoveListener[];
+};
+
+/** `dispose()` as a pure transition: remove the listener once, then nothing. */
+const disposeSubscription = (phase: SubscriptionPhase): SubscriptionStep => {
+  switch (phase.kind) {
+    case "subscribed":
+      return {
+        next: { kind: "disposed" },
+        effects: [{ kind: "remove-listener", listener: phase.listener }],
+      };
+    case "disposed":
+      return { next: phase, effects: [] };
+    default: {
+      const _exhaustive: never = phase;
+      throw new Error(`unhandled subscription phase: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
 /**
  * Subscribe to the preview frames `forwardPreviewFrames` sends to this
  * renderer. Several consumers may share one `ipcRenderer`; each `dispose()`
@@ -102,12 +131,13 @@ export const consumePreviewFrames = (
   };
   ipc.on(PREVIEW_FRAME_CHANNEL, listener);
 
-  let disposed = false;
+  // The registration's only lifecycle state; `dispose()` is its sole assignment.
+  let phase: SubscriptionPhase = { kind: "subscribed", listener };
   return {
     dispose: () => {
-      if (disposed) return;
-      disposed = true;
-      ipc.removeListener(PREVIEW_FRAME_CHANNEL, listener);
+      const { next, effects } = disposeSubscription(phase);
+      phase = next;
+      for (const effect of effects) ipc.removeListener(PREVIEW_FRAME_CHANNEL, effect.listener);
     },
   };
 };

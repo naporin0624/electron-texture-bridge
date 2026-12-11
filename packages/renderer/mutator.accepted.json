@@ -87,6 +87,10 @@
     "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
     "where": "src/bridge.ts:75:41 \"\" -> \"Stryker was here!\""
   },
+  "23mb5jcc24r": {
+    "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",
+    "where": "src/client/shared-texture-consumer.ts:226:23 `unhandled dispose effect: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "24t6c3lw2y9": {
     "reason": "exhaustive never default in the discovery reducer/driver: phases, events and effects are only built inside discovery.ts / discovery-phase.ts (public methods map to fixed event kinds; start(intervalMs) only supplies a number), so no public or runtime input can reach an unknown kind",
     "where": "src/discovery-phase.ts:135:23 `unhandled discovery event: ${JSON.stringify(_exhaustive)}` -> ``"
@@ -111,6 +115,10 @@
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/shared-texture-receiver.ts:721:20 { const _exhaustive: never = result; throw new Error(`unhan… -> {}"
   },
+  "2gkftoj13at": {
+    "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",
+    "where": "src/client/shared-texture-consumer.ts:211:23 `unhandled binding phase: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "4ylr18ohzl": {
     "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
     "where": "src/bridge.ts:76:36 \"\" -> \"Stryker was here!\""
@@ -131,6 +139,10 @@
     "reason": "_tick runs only from the poll interval, which dispose() clears through stop(), so no tick starts after dispose",
     "where": "src/shared-texture-receiver.ts:811:9 this._disposed -> false"
   },
+  "e0ek203dv1": {
+    "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",
+    "where": "src/client/shared-texture-consumer.ts:224:14 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+  },
   "eaqf8c0lap": {
     "reason": "exhaustive never default in the discovery reducer/driver: phases, events and effects are only built inside discovery.ts / discovery-phase.ts (public methods map to fixed event kinds; start(intervalMs) only supplies a number), so no public or runtime input can reach an unknown kind",
     "where": "src/discovery-phase.ts:101:23 `unhandled discovery event: ${JSON.stringify(_exhaustive)}` -> ``"
@@ -146,6 +158,10 @@
   "hha4fm3ub8": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/shared-texture-receiver.ts:735:20 { const _exhaustive: never = slot; throw new Error(`unhandl… -> {}"
+  },
+  "hi4k30izjy": {
+    "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",
+    "where": "src/client/shared-texture-consumer.ts:243:23 `unhandled binding phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "lkwepnops5": {
     "reason": "_deliverTo returns on _disposed as soon as the send settles, before the result is consumed, so mapping a post-dispose rejection to skipped is unobservable",
@@ -170,5 +186,9 @@
   "xikln7cleo": {
     "reason": "exhaustive never default in the discovery reducer/driver: phases, events and effects are only built inside discovery.ts / discovery-phase.ts (public methods map to fixed event kinds; start(intervalMs) only supplies a number), so no public or runtime input can reach an unknown kind",
     "where": "src/discovery-phase.ts:172:23 `unhandled discovery phase: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "yjz0mcl9kb": {
+    "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",
+    "where": "src/client/preview-frame-consumer.ts:85:23 `unhandled subscription phase: ${JSON.stringify(_exhaustive… -> ``"
   }
 }
