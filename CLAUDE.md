@@ -45,6 +45,11 @@ Quint と mutator を使った spec 駆動で開発を進めること。
     - renderer で mutator を実行する前に core をビルドする（`pnpm --filter ./packages/core build`）。ビルドしないと mutator の型検査が core の型を解決できず、型の合わない mutant が CompileError にならずに生き残りとして出る
     - 等価な mutant は `mutator accept <key> --reason "..."` で記録する
     - 手順は `mutator` / `mutation-test-loop` skill に従う。これらの skill は `mutator init-skill` のコピーなので直接編集しない。mutator を更新したら root の `.claude/skills` に取り直す（`pnpm --filter ./packages/core exec mutator init-skill --force --dir ../../.claude/skills`）
+- Rust（`packages/native`）の網羅性は cargo-mutants で見ること（mutator は TypeScript だけが対象）
+    - `cargo install --locked cargo-mutants` で入れ、repo の root で `cargo mutants -j 4` を実行する。config は `.cargo/mutants.toml`
+    - 既定の対象は OS に依存しないモジュール（`pixel_format` / `preview_gate` / `push_rejection` / `receiver_phase` / `rgba_layout`）。`src/mac/` と `src/win/` は、その OS で `-f` を付けて実行する（`-f` は既定の対象に足される。コマンドは config のコメント）。別の OS で実行すると、コンパイルされないコードの mutant が missed として出る
+    - 結果は `mutants.out/`（`missed.txt` が生き残り）。生き残りは cargo test で潰す。等価なものは `.cargo/mutants.toml` の `exclude_re` に理由のコメント付きで足す
+    - mac / win のランナーは高いので CI では回さない。Linux ではこの crate が型検査を通らないので、ローカルで回す
 
 ## ref repository
 
