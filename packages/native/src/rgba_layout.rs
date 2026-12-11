@@ -106,6 +106,9 @@ mod tests {
     #[test]
     fn surface_alloc_len_does_not_wrap_at_u32() {
         // In u32 math 0x8000_0000 * 2 wraps to 0.
-        assert_eq!(surface_alloc_len(0x8000_0000, 2), usize::try_from(0x1_0000_0000_u64).ok());
+        assert_eq!(
+            surface_alloc_len(0x8000_0000, 2),
+            usize::try_from(0x1_0000_0000_u64).ok()
+        );
     }
 }
