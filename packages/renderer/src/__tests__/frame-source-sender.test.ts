@@ -13,7 +13,7 @@ vi.mock("@napolab/texture-bridge-core", () => ({
   listSenders: vi.fn(() => []),
 }));
 
-import { ReceiverStoppedError } from "../errors";
+import { FrameSourceDisposedError, ReceiverStoppedError } from "../errors";
 import { createSenderFrameSourceWith } from "../frame-source/sender";
 import type { SenderFrameSourceDeps } from "../frame-source/sender";
 import type { SharedTextureReceiverOptions } from "../shared-texture-receiver";
@@ -296,35 +296,61 @@ describe("createSenderFrameSourceWith", () => {
     expect(harness.receivers.map((r) => r.dispose.mock.calls.length)).toEqual([1, 1]);
   });
 
-  it("does not let a stale connection tear down a receiver created after plugin dispose", () => {
+  it("refuses connect after plugin dispose and builds no receiver", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    plugin.connect("Resolume", target, {});
+    plugin.dispose?.();
+
+    expect(() => plugin.connect("Resolume", target, {})).toThrow(FrameSourceDisposedError);
+    expect(() => plugin.connect("Other", target, {})).toThrow(
+      'frame source plugin has been disposed; cannot connect "sender:Other"',
+    );
+    expect(harness.receivers).toHaveLength(1);
+    expect(harness.calls).toEqual(["forward", "start"]);
+  });
+
+  it("refuses connect after dispose even when nothing was ever connected", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    plugin.dispose?.();
+
+    expect(() => plugin.connect("Resolume", target, {})).toThrow(FrameSourceDisposedError);
+    expect(harness.receivers).toHaveLength(0);
+  });
+
+  it("keeps a stale connection's dispose harmless after plugin dispose", () => {
     const harness = createHarness();
     const plugin = createSenderFrameSourceWith(harness.deps);
     const stale = plugin.connect("Resolume", target, {});
     plugin.dispose?.();
-    plugin.connect("Resolume", target, {});
 
     stale.dispose();
 
     expect(harness.receivers[0]?.dispose).toHaveBeenCalledOnce();
-    expect(harness.receivers[1]?.dispose).not.toHaveBeenCalled();
+    expect(harness.receivers[0]?.forwards[0]?.dispose).toHaveBeenCalledOnce();
   });
 
-  it("gives a connect made while the plugin disposes a fresh receiver that later connects share", () => {
+  it("refuses a connect made while the plugin disposes, and still releases everything", () => {
     const harness = createHarness();
     const plugin = createSenderFrameSourceWith(harness.deps);
-    plugin.connect("Resolume", target, {});
-    const reconnected: FrameForward[] = [];
+    plugin.connect("A", target, {});
+    plugin.connect("B", target, {});
+    const refused: unknown[] = [];
     harness.receivers[0]?.forwards[0]?.dispose.mockImplementation(() => {
-      reconnected.push(plugin.connect("Resolume", target, {}));
+      try {
+        plugin.connect("A", target, {});
+      } catch (error) {
+        refused.push(error);
+      }
     });
 
     plugin.dispose?.();
-    plugin.connect("Resolume", target, {});
 
-    expect(reconnected.map((forward) => forward.active)).toEqual([true]);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toBeInstanceOf(FrameSourceDisposedError);
     expect(harness.receivers).toHaveLength(2);
-    expect(harness.receivers[1]?.forwards).toHaveLength(2);
-    expect(harness.receivers[1]?.dispose).not.toHaveBeenCalled();
+    expect(harness.receivers.map((r) => r.dispose.mock.calls.length)).toEqual([1, 1]);
   });
 
   it("disposes and forgets the receiver when its first forwardFrames throws", () => {
