@@ -5,13 +5,16 @@ vi.mock("@napolab/texture-bridge-core", () => ({
 }));
 
 import { listSenders } from "@napolab/texture-bridge-core";
+import type { SenderInfo } from "@napolab/texture-bridge-core";
 const mockListSenders = vi.mocked(listSenders);
 
 import { SenderDiscovery } from "../discovery";
 
 /** Record every added / removed / updated emission, in order. */
-const recordEvents = (target: SenderDiscovery): Array<[string, unknown]> => {
-  const events: Array<[string, unknown]> = [];
+type DiscoveryEvent = ["added" | "removed" | "updated", SenderInfo[]];
+
+const recordEvents = (target: SenderDiscovery): DiscoveryEvent[] => {
+  const events: DiscoveryEvent[] = [];
   for (const name of ["added", "removed", "updated"] as const) {
     target.on(name, (senders) => events.push([name, senders]));
   }
@@ -239,6 +242,24 @@ describe("SenderDiscovery", () => {
         ["added", [otherApp]],
         ["removed", [plain]],
         ["updated", [otherApp]],
+      ]);
+    });
+
+    it("without UUIDs, a new name in the same app is a different sender", () => {
+      const first = { name: "VJ", appName: "Resolume" };
+      mockListSenders.mockReturnValue([first]);
+      discovery.start(100);
+      vi.advanceTimersByTime(100);
+
+      const events = recordEvents(discovery);
+      const renamed = { name: "VJ2", appName: "Resolume" };
+      mockListSenders.mockReturnValue([renamed]);
+      vi.advanceTimersByTime(100);
+
+      expect(events).toEqual([
+        ["added", [renamed]],
+        ["removed", [first]],
+        ["updated", [renamed]],
       ]);
     });
 
