@@ -57,7 +57,7 @@ npm install @napolab/texture-bridge-core
 | Tool | Version | Check | Install |
 |------|---------|-------|---------|
 | **Node.js** | 20+ | `node -v` | [nodejs.org](https://nodejs.org/) |
-| **pnpm** | 10+ | `pnpm -v` | `corepack enable && corepack prepare pnpm@latest --activate` |
+| **pnpm** | 10.34.9 (pinned) | `pnpm -v` | `corepack enable` |
 | **Rust** | stable (1.75+) | `rustc --version` | [rustup.rs](https://rustup.rs/) |
 | **Electron** | 40.0.0+ | `npx electron -v` | Installed as a project dependency |
 
@@ -78,12 +78,11 @@ volta install node@22
 
 #### Installing pnpm
 
-pnpm 10+ is required for the monorepo workspace:
+The pnpm version is pinned by `packageManager` in the root `package.json` (CI uses the same version). With corepack enabled, running `pnpm` in this repository uses that version:
 
 ```bash
 # Via corepack (recommended, ships with Node.js 16.13+)
 corepack enable
-corepack prepare pnpm@latest --activate
 
 # Verify
 pnpm -v
