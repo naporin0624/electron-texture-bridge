@@ -3,6 +3,9 @@
 merged_pr_number() {
   local input="$1" command args pr output
   command="$(jq -r '.tool_input.command // ""' <<<"$input")"
+  # The hook's `if` filter also lets through commands that never run `gh pr merge`
+  # (e.g. a `gh pr view` in a compound command); never guess a number for those.
+  [[ "$command" == *"gh pr merge"* ]] || return 0
   # First bare number or /pull/<n> URL after "gh pr merge".
   args="${command#*gh pr merge}"
   pr="$(grep -oE '(^|[[:space:]])[0-9]+([[:space:]]|$)|/pull/[0-9]+' <<<"$args" | grep -oE '[0-9]+' | head -n1 || true)"
