@@ -264,6 +264,7 @@ describe("checkNapiCfg", () => {
       p.endsWith(".rs"),
     );
     expect([...reached].toSorted()).toEqual(onDisk.toSorted());
+    expect(reached.size).toBe(15);
   });
 });
 
@@ -362,6 +363,40 @@ describe("checkNapiCfg fails closed", () => {
       "src/lib.rs": '#[cfg(target_os = "macos")]\nmy_macro! {\n  #[napi]\n  pub fn f() {}\n}',
     });
     expect(lines(violations)).toEqual(["src/lib.rs:2"]);
+  });
+
+  it.each([
+    ["parentheses", "my_macro!(#[napi] pub fn f() {});"],
+    ["brackets", "my_macro![#[napi] pub fn f() {}];"],
+  ])("flags a macro invocation in %s that expands to #[napi] fn", (_form, invocation) => {
+    const violations = check({
+      "src/lib.rs": `#[cfg(target_os = "macos")]\n${invocation}`,
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:2"]);
+  });
+
+  it("still reads `fn` headers with `!` as fns, and flags macro_rules! that mention napi", () => {
+    const violations = check({
+      "src/lib.rs": [
+        "#[napi]",
+        "pub const unsafe fn a() {}",
+        "#[napi]",
+        "pub fn never() -> ! { loop {} }",
+        "macro_rules! gen {",
+        "  () => { #[napi] pub fn g() {} };",
+        "}",
+      ].join("\n"),
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:5"]);
+  });
+
+  it("treats the fallback file of a cfg_attr(pred, path) module as gated by pred", () => {
+    const violations = check({
+      "src/lib.rs": '#[cfg_attr(target_os = "macos", path = "mac_impl.rs")]\nmod imp;',
+      "src/mac_impl.rs": "pub fn plain() {}",
+      "src/imp.rs": "#[napi]\npub fn f() {}",
+    });
+    expect(lines(violations)).toEqual(["src/imp.rs:1"]);
   });
 
   it("rejects debug_assertions and feature cfgs too, and says why", () => {

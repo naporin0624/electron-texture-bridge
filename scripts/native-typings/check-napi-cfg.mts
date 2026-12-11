@@ -288,14 +288,18 @@ const parseAttributes = (
   return { value: [attribute, ...rest.value], next: rest.next };
 };
 
-/** The item keyword: `fn` when the header mentions it (`pub const unsafe fn`), else the first known keyword. */
+/**
+ * The item keyword. A macro invocation (`name!` before any keyword, whatever its delimiters) is `macro_rules`,
+ * since `my_macro!(… fn …)` must not read as a fn. Otherwise `fn` when the header mentions it
+ * (`pub const unsafe fn`), else the first known keyword.
+ */
 const itemKeyword = (header: readonly Token[]): string | undefined => {
   const words = header.map((t) => t.text);
-  if (words.includes("fn")) return "fn";
   const macro = words.findIndex((w, i) => isIdentStart(w[0] ?? "") && words[i + 1] === "!");
-  const keyword = words.find((w) => KEYWORDS.has(w));
-  if (macro >= 0 && (keyword === undefined || words.indexOf(keyword) > macro)) return "macro_rules";
-  return keyword;
+  const keywordIndex = words.findIndex((w) => KEYWORDS.has(w));
+  if (macro >= 0 && (keywordIndex < 0 || keywordIndex > macro)) return "macro_rules";
+  if (words.includes("fn")) return "fn";
+  return words[keywordIndex];
 };
 
 /** The tokens before an item's body (`{`), its terminator (`;`) or its initializer (`=`). */
@@ -547,7 +551,10 @@ const unresolved = (
   message: `check-napi-cfg could not resolve \`mod ${name};\` (tried ${tried.join(", ")}). ${FAIL_CLOSED} Fix the declaration or the path. See ${RULE}.`,
 });
 
-/** Every file a `mod name;` declaration can load: `cfg_attr` paths, then `#[path]` or `name.rs` / `name/mod.rs`. */
+/**
+ * Every file a `mod name;` declaration can load: `cfg_attr` paths, then `#[path]` or `name.rs` / `name/mod.rs`.
+ * With a `cfg_attr(pred, path)`, the fallback file is only used when `pred` fails, so it is gated too.
+ */
 const fileModuleViolations = (item: Item, scope: Scope): readonly Violation[] => {
   const name = itemName(item);
   const line = item.tokens[0]?.line ?? 0;
@@ -569,7 +576,11 @@ const fileModuleViolations = (item: Item, scope: Scope): readonly Violation[] =>
         ]
       : []),
   ];
-  const sources = [...conditional, ...(found === undefined ? [] : [found])];
+  const fallbackGate = conditional.find((source) => source.gate !== undefined)?.gate;
+  const sources = [
+    ...conditional,
+    ...(found === undefined ? [] : [{ ...found, gate: fallbackGate }]),
+  ];
   return [...missing, ...sources.flatMap((source) => sourceViolations(source, scope))];
 };
 
