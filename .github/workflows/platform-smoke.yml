@@ -11,6 +11,14 @@ jobs:
   macos-native-smoke:
     runs-on: macos-15
     name: macOS Native Smoke
+    # The bench build below only checks that the criterion benches compile and
+    # link. The release profile's fat LTO made that step take ~30-40s (each bench
+    # binary is LTO-linked); without it the warm step takes ~12s (macOS) / ~18s
+    # (Windows), mostly the crate and build.rs. Job-level so
+    # rust-cache hashes it into its key and caches the matching dependency
+    # builds. Local `cargo bench` and the pre-push A/B keep LTO.
+    env:
+      CARGO_PROFILE_BENCH_LTO: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -102,6 +110,14 @@ jobs:
   windows-native-smoke:
     runs-on: windows-latest
     name: Windows Native Smoke
+    # The bench build below only checks that the criterion benches compile and
+    # link. The release profile's fat LTO made that step take ~30-40s (each bench
+    # binary is LTO-linked); without it the warm step takes ~12s (macOS) / ~18s
+    # (Windows), mostly the crate and build.rs. Job-level so
+    # rust-cache hashes it into its key and caches the matching dependency
+    # builds. Local `cargo bench` and the pre-push A/B keep LTO.
+    env:
+      CARGO_PROFILE_BENCH_LTO: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
