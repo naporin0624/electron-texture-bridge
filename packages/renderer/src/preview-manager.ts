@@ -131,6 +131,8 @@ export class PreviewManager {
     this.height = height;
     const win = this.win;
     if (!win || win.isDestroyed()) return;
+    // The reloaded page is not ready until it acks "preview-ready" again (#280).
+    this.ready = false;
     win.loadFile(assetPath("preview.html"), {
       query: { w: `${width}`, h: `${height}` },
     });
