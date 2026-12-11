@@ -14,10 +14,12 @@ import { dirname, join, sep } from "node:path";
 import { parseBenchExecutables, parseCriterionSample } from "./criterion.mts";
 import { childEnv } from "./git.mts";
 import { confirmNative, decideNative, nativeReportLines, regressedTargets } from "./native-ab.mts";
+import { firstRoundStatus, headBuildStatus, targetRunStatus } from "./native-run.mts";
 
 import type { ReportLine } from "@napolab/texture-bridge-bench/ab-outcome";
 import type { BenchExecutable } from "./criterion.mts";
 import type { BaseTarget, NativeCase, NativeMeasurement } from "./native-ab.mts";
+import type { RunStatus } from "./native-run.mts";
 
 const ROUNDS = 4;
 
@@ -45,7 +47,7 @@ type Side = "head" | "base";
 
 type TargetRun = {
   readonly target: string;
-  readonly ok: boolean;
+  readonly status: RunStatus;
   readonly measurements: readonly NativeMeasurement[];
 };
 
@@ -62,7 +64,7 @@ type NativeBenchInput = {
 
 export type NativeBenchResult = {
   readonly cases: readonly ReportLine[];
-  readonly cargo: "ok" | "failed";
+  readonly cargo: RunStatus;
 };
 
 const lexists = (path: string): boolean => {
@@ -102,25 +104,67 @@ const buildBenches = (checkout: string, logFd: number): readonly BenchExecutable
   return parseBenchExecutables(result.stdout);
 };
 
-const readMedians = (dir: string, target: string): readonly NativeMeasurement[] =>
-  existsSync(dir)
-    ? readdirSync(dir, { recursive: true, encoding: "utf8" })
-        .filter((path) => path.endsWith(`new${sep}benchmark.json`))
-        .flatMap((path) => {
-          const parsed = parseCriterionSample(
-            readFileSync(join(dir, path), "utf8"),
-            readFileSync(join(dir, dirname(path), "sample.json"), "utf8"),
-          );
-          return parsed === undefined ? [] : [{ target, ...parsed }];
-        })
-    : [];
+/** What one run left in its CRITERION_HOME. */
+export type CriterionDir = {
+  readonly measurements: readonly NativeMeasurement[];
+  /** Benchmarks whose output was there but could not be read. */
+  readonly problems: readonly string[];
+};
 
-const runTarget = (exe: BenchExecutable, dir: string, logFd: number): TargetRun => {
-  const status = spawnSync(exe.executable, CRITERION_ARGS, {
+const readIfExists = (path: string): string | undefined =>
+  existsSync(path) ? readFileSync(path, "utf8") : undefined;
+
+const readBenchmark = (dir: string, newDir: string, target: string): CriterionDir => {
+  const sample = readIfExists(join(dir, newDir, "sample.json"));
+  if (sample === undefined)
+    return { measurements: [], problems: [`${newDir}: sample.json is missing`] };
+  const parsed = parseCriterionSample(
+    readFileSync(join(dir, newDir, "benchmark.json"), "utf8"),
+    sample,
+  );
+  if (parsed === undefined)
+    return {
+      measurements: [],
+      problems: [`${newDir}: benchmark.json or sample.json is not criterion's format`],
+    };
+  return { measurements: [{ target, ...parsed }], problems: [] };
+};
+
+/** Reads every `<benchmark>/new/` criterion wrote under `dir`. */
+export const readCriterionDir = (dir: string, target: string): CriterionDir => {
+  if (!existsSync(dir)) return { measurements: [], problems: [] };
+  const benchmarks = readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .filter((path) => path.endsWith(`${sep}new${sep}benchmark.json`))
+    .map((path) => readBenchmark(dir, dirname(path), target));
+  return {
+    measurements: benchmarks.flatMap((benchmark) => benchmark.measurements),
+    problems: benchmarks.flatMap((benchmark) => benchmark.problems),
+  };
+};
+
+/** Runs one bench executable with its own CRITERION_HOME; `args` defaults to the hook's timings. */
+export const runTarget = (
+  exe: BenchExecutable,
+  dir: string,
+  logFd: number,
+  args: readonly string[] = CRITERION_ARGS,
+): TargetRun => {
+  const exitCode = spawnSync(exe.executable, args, {
     env: { ...childEnv(), CRITERION_HOME: dir },
     stdio: ["ignore", logFd, logFd],
   }).status;
-  return { target: exe.target, ok: status === 0, measurements: readMedians(dir, exe.target) };
+  const { measurements, problems } = readCriterionDir(dir, exe.target);
+  return {
+    target: exe.target,
+    measurements,
+    status: targetRunStatus({
+      target: exe.target,
+      exitCode,
+      measurements,
+      problems,
+      platform: process.platform,
+    }),
+  };
 };
 
 const runOne = (
@@ -193,6 +237,21 @@ const buildBase = (baseRoot: string, logFd: number): BaseBuild => {
   return { kind: "built", exes };
 };
 
+const failureOf = (run: TargetRun): readonly string[] => {
+  switch (run.status.kind) {
+    case "ok":
+      return [];
+    case "failed":
+      return [run.status.reason];
+    default: {
+      const _exhaustive: never = run.status;
+      throw new Error(`unhandled run status: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
+const firstFailure = (runs: readonly TargetRun[]): string | undefined => runs.flatMap(failureOf)[0];
+
 const baseTargetsOf = (
   heads: readonly BenchExecutable[],
   build: BaseBuild,
@@ -204,14 +263,11 @@ const baseTargetsOf = (
     case "built":
       return new Map(
         build.exes.map((exe): [string, BaseTarget] => {
-          const failed = rounds.some((round) =>
-            round.base.some((run) => run.target === exe.target && !run.ok),
+          const failure = firstFailure(
+            rounds.flatMap((round) => round.base.filter((run) => run.target === exe.target)),
           );
-          if (!failed) return [exe.target, { kind: "measured" }];
-          return [
-            exe.target,
-            { kind: "failed", reason: `${exe.target} failed to run in the base; see the log` },
-          ];
+          if (failure === undefined) return [exe.target, { kind: "measured" }];
+          return [exe.target, { kind: "failed", reason: `${failure} in the base; see the log` }];
         }),
       );
     default: {
@@ -221,32 +277,47 @@ const baseTargetsOf = (
   }
 };
 
-const headFailed = (rounds: readonly RoundRun[]): boolean =>
-  rounds.some((round) => round.head.some((run) => !run.ok));
-
 const measurementsOf = (runs: readonly TargetRun[]): readonly NativeMeasurement[] =>
   runs.flatMap((run) => run.measurements);
 
-type Decision = { readonly cases: readonly NativeCase[] } | { readonly cases: undefined };
+type Decision =
+  | { readonly kind: "decided"; readonly cases: readonly NativeCase[] }
+  | { readonly kind: "failed"; readonly reason: string };
+
+const decide = (
+  head: readonly BenchExecutable[],
+  build: BaseBuild,
+  rounds: readonly RoundRun[],
+  accepted: ReadonlySet<string>,
+): Decision => {
+  const headFailure = firstFailure(rounds.flatMap((round) => round.head));
+  if (headFailure !== undefined) return { kind: "failed", reason: headFailure };
+  const headRounds = rounds.map((round) => measurementsOf(round.head));
+  const first = firstRoundStatus(headRounds);
+  if (first.kind === "failed") return first;
+  return {
+    kind: "decided",
+    cases: decideNative({
+      headRounds,
+      baseRounds: rounds.map((round) => measurementsOf(round.base)),
+      baseTargets: baseTargetsOf(head, build, rounds),
+      accepted,
+    }),
+  };
+};
 
 const measureAndDecide = (
   head: readonly BenchExecutable[],
   build: BaseBuild,
   input: NativeBenchInput,
   pass: string,
-): Decision => {
-  const base = build.kind === "built" ? build.exes : [];
-  const rounds = runRounds(head, base, input, pass);
-  if (headFailed(rounds)) return { cases: undefined };
-  return {
-    cases: decideNative({
-      headRounds: rounds.map((round) => measurementsOf(round.head)),
-      baseRounds: rounds.map((round) => measurementsOf(round.base)),
-      baseTargets: baseTargetsOf(head, build, rounds),
-      accepted: input.accepted,
-    }),
-  };
-};
+): Decision =>
+  decide(
+    head,
+    build,
+    runRounds(head, build.kind === "built" ? build.exes : [], input, pass),
+    input.accepted,
+  );
 
 const onlyTargets = (
   exes: readonly BenchExecutable[],
@@ -256,34 +327,55 @@ const onlyTargets = (
 const onlyBaseTargets = (build: BaseBuild, targets: readonly string[]): BaseBuild =>
   build.kind === "built" ? { kind: "built", exes: onlyTargets(build.exes, targets) } : build;
 
+const confirm = (first: readonly NativeCase[], second: Decision): Decision => {
+  switch (second.kind) {
+    case "decided":
+      return { kind: "decided", cases: confirmNative(first, second.cases) };
+    case "failed":
+      return second;
+    default: {
+      const _exhaustive: never = second;
+      throw new Error(`unhandled decision: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
 // One noisy run must not fail a push, so the targets with a regression are measured again.
 const compare = (
   head: readonly BenchExecutable[],
   build: BaseBuild,
   input: NativeBenchInput,
-): readonly NativeCase[] | undefined => {
-  const first = measureAndDecide(head, build, input, "first").cases;
-  if (first === undefined) return undefined;
-  const again = regressedTargets(first);
+): Decision => {
+  const first = measureAndDecide(head, build, input, "first");
+  if (first.kind === "failed") return first;
+  const again = regressedTargets(first.cases);
   if (again.length === 0) return first;
-  const second = measureAndDecide(
-    onlyTargets(head, again),
-    onlyBaseTargets(build, again),
-    input,
-    "second",
-  ).cases;
-  return second === undefined ? undefined : confirmNative(first, second);
+  return confirm(
+    first.cases,
+    measureAndDecide(onlyTargets(head, again), onlyBaseTargets(build, again), input, "second"),
+  );
+};
+
+const resultOf = (decision: Decision): NativeBenchResult => {
+  switch (decision.kind) {
+    case "decided":
+      return { cases: nativeReportLines(decision.cases), cargo: { kind: "ok" } };
+    case "failed":
+      return { cases: [], cargo: decision };
+    default: {
+      const _exhaustive: never = decision;
+      throw new Error(`unhandled decision: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
 };
 
 /** Builds the Rust benches of the head and the base checkout and compares them like abBench. */
 export const runNativeBench = (input: NativeBenchInput): NativeBenchResult => {
-  const head = buildBenches(input.root, input.logFd);
-  if (head === undefined) return { cases: [], cargo: "failed" };
+  const head = headBuildStatus(buildBenches(input.root, input.logFd));
+  if (head.kind === "failed") return { cases: [], cargo: head };
   linkBaseVendor(input.root, input.baseRoot);
   try {
-    const cases = compare(head, buildBase(input.baseRoot, input.logFd), input);
-    if (cases === undefined) return { cases: [], cargo: "failed" };
-    return { cases: nativeReportLines(cases), cargo: "ok" };
+    return resultOf(compare(head.exes, buildBase(input.baseRoot, input.logFd), input));
   } finally {
     rmSync(input.workDir, { recursive: true, force: true });
   }

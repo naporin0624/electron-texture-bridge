@@ -11,7 +11,7 @@ const base: PushSummary = {
   logPath: "node_modules/.cache/bench-report/1.log",
   dirty: false,
   vitest: "ok",
-  cargo: "skipped",
+  cargo: { kind: "skipped" },
 };
 
 const regressed = {
@@ -88,14 +88,20 @@ describe("formatSummary", () => {
     );
   });
 
-  it("points to the log when cargo bench failed in the head", () => {
-    expect(formatSummary({ ...base, cargo: "failed" })).toContain(
-      "cargo bench failed in the head; see the log",
+  it("says why cargo bench failed in the head and points to the log", () => {
+    expect(
+      formatSummary({ ...base, cargo: { kind: "failed", reason: "cpu exited with 101" } }),
+    ).toContain("  cargo bench failed in the head (cpu exited with 101); see the log");
+  });
+
+  it("does not claim no bench touched the change when cargo bench failed", () => {
+    expect(formatSummary({ ...base, cargo: { kind: "failed", reason: "x" } }).split("\n")[0]).toBe(
+      "pre-push bench: 0 cases (base 0c1283b4b)",
     );
   });
 
   it("says nothing about cargo when it ran fine or did not run", () => {
-    expect(formatSummary({ ...base, cargo: "ok" })).not.toContain("cargo");
+    expect(formatSummary({ ...base, cargo: { kind: "ok" } })).not.toContain("cargo");
     expect(formatSummary(base)).not.toContain("cargo");
   });
 
@@ -132,7 +138,9 @@ describe("exitCodeOf", () => {
   });
 
   it("is 1 when cargo bench failed in the head", () => {
-    expect(exitCodeOf({ ...base, cases: [passed], cargo: "failed" })).toBe(1);
+    expect(exitCodeOf({ ...base, cases: [passed], cargo: { kind: "failed", reason: "x" } })).toBe(
+      1,
+    );
   });
 
   it("is 1 when vitest failed", () => {

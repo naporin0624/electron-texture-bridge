@@ -44,7 +44,8 @@ type DecideNativeInput = {
   readonly accepted: ReadonlySet<string>;
 };
 
-const mediansOf = (
+/** Each round's fastest-sample time of `id` (undefined where a round lacks it). */
+const fastestTimesOf = (
   rounds: readonly (readonly NativeMeasurement[])[],
   id: string,
 ): readonly (number | undefined)[] =>
@@ -54,13 +55,15 @@ const pairRounds = (
   head: readonly (number | undefined)[],
   base: readonly (number | undefined)[],
 ): readonly AbRound[] =>
-  head.flatMap((headP50Ms, index) => {
-    const baseP50Ms = base[index];
-    if (headP50Ms === undefined || baseP50Ms === undefined) return [];
-    return [{ headP50Ms, baseP50Ms }];
+  // AbRound's field names come from the JS side; here they hold the fastest-sample times.
+  head.flatMap((headMs, index) => {
+    const baseMs = base[index];
+    if (headMs === undefined || baseMs === undefined) return [];
+    return [{ headP50Ms: headMs, baseP50Ms: baseMs }];
   });
 
-const headMedian = (head: readonly (number | undefined)[]): number =>
+/** The head's typical fastest-sample time across rounds, for a case with nothing to compare. */
+const typicalHeadMs = (head: readonly (number | undefined)[]): number =>
   medianOf(head.filter((ms) => ms !== undefined));
 
 const decideCase = (
@@ -68,23 +71,23 @@ const decideCase = (
   { headRounds, baseRounds, baseTargets, accepted }: DecideNativeInput,
 ): AbOutcome => {
   const name = first.id;
-  const head = mediansOf(headRounds, name);
+  const head = fastestTimesOf(headRounds, name);
   const base = baseTargets.get(first.target) ?? {
     kind: "absent",
     reason: `the base has no bench target ${first.target}`,
   };
   switch (base.kind) {
     case "absent":
-      return { kind: "no-baseline", name, headP50Ms: headMedian(head), reason: base.reason };
+      return { kind: "no-baseline", name, headP50Ms: typicalHeadMs(head), reason: base.reason };
     case "failed":
       return { kind: "base-error", name, reason: base.reason };
     case "measured": {
-      const rounds = pairRounds(head, mediansOf(baseRounds, name));
+      const rounds = pairRounds(head, fastestTimesOf(baseRounds, name));
       if (rounds.length === 0)
         return {
           kind: "no-baseline",
           name,
-          headP50Ms: headMedian(head),
+          headP50Ms: typicalHeadMs(head),
           reason: "not in the base",
         };
       return decideOutcome({ name, rounds, delta: deltaForTarget(first.target), accepted });

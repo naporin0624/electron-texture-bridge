@@ -135,9 +135,12 @@ const runJsBench = (root: string, mergeBase: string, env: BenchEnv, logFd: numbe
   return { cases, vitest: status === 0 || hasBlockingCase(cases) ? "ok" : "failed" };
 };
 
-type NativeSkipped = { readonly cases: readonly ReportLine[]; readonly cargo: "skipped" };
+type NativeSkipped = {
+  readonly cases: readonly ReportLine[];
+  readonly cargo: { readonly kind: "skipped" };
+};
 
-const NATIVE_SKIPPED: NativeSkipped = { cases: [], cargo: "skipped" };
+const NATIVE_SKIPPED: NativeSkipped = { cases: [], cargo: { kind: "skipped" } };
 
 const runBench = ({ root, sha, mergeBase, touched }: Bench): PushSummary => {
   const files = reportFiles(root);

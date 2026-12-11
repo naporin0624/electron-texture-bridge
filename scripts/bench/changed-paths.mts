@@ -1,4 +1,5 @@
-// What `cargo bench` in packages/native compiles: the crate, its C++ bridge, the vendored SDKs and the lock file.
+// What `cargo bench` in packages/native compiles: the crate, its C++ bridge, the vendored SDKs, the
+// lock file, and the toolchain and cargo config cargo reads from the crate up to the repo root.
 const NATIVE_PREFIXES = [
   "packages/native/src/",
   "packages/native/cpp/",
@@ -6,11 +7,20 @@ const NATIVE_PREFIXES = [
   "vendor/",
 ];
 
+const CARGO_SETTINGS = [
+  "rust-toolchain.toml",
+  "rust-toolchain",
+  ".cargo/config.toml",
+  ".cargo/config",
+];
+
 const NATIVE_FILES = [
   "packages/native/build.rs",
   "packages/native/Cargo.toml",
   "Cargo.toml",
   "Cargo.lock",
+  ...CARGO_SETTINGS,
+  ...CARGO_SETTINGS.map((file) => `packages/native/${file}`),
 ];
 
 const isNative = (file: string): boolean =>

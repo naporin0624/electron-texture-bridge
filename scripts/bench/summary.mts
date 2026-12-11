@@ -1,6 +1,7 @@
 import { formatMs, formatPercent } from "@napolab/texture-bridge-bench/ab-outcome";
 
 import type { ReportLine } from "@napolab/texture-bridge-bench/ab-outcome";
+import type { CargoStatus } from "./native-run.mts";
 import type { PushRef } from "./push-refs.mts";
 
 export type PushSummary = {
@@ -12,8 +13,8 @@ export type PushSummary = {
   /** The bench measures the working tree, so uncommitted changes are in the numbers. */
   readonly dirty: boolean;
   readonly vitest: "ok" | "failed";
-  /** The Rust benches of packages/native; "skipped" when the change does not touch them. */
-  readonly cargo: "ok" | "failed" | "skipped";
+  /** The Rust benches of packages/native. */
+  readonly cargo: CargoStatus;
 };
 
 const firstLine = (text: string): string => text.split("\n")[0] ?? "";
@@ -50,9 +51,23 @@ export const hasBlockingCase = (cases: readonly ReportLine[]): boolean =>
   cases.some((line) => line.outcome === "regressed" || line.outcome === "base-error");
 
 const headerLine = (summary: PushSummary): string =>
-  summary.cases.length === 0
+  summary.cases.length === 0 && summary.cargo.kind !== "failed"
     ? `pre-push bench: no bench touches the change (base ${summary.baseSha})`
     : `pre-push bench: ${summary.cases.length} cases (base ${summary.baseSha})`;
+
+const cargoNote = (cargo: CargoStatus): readonly string[] => {
+  switch (cargo.kind) {
+    case "failed":
+      return [`  cargo bench failed in the head (${cargo.reason}); see the log`];
+    case "ok":
+    case "skipped":
+      return [];
+    default: {
+      const _exhaustive: never = cargo;
+      throw new Error(`unhandled cargo status: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
 
 const notes = (summary: PushSummary): readonly string[] => [
   ...(summary.dirty
@@ -61,7 +76,7 @@ const notes = (summary: PushSummary): readonly string[] => [
   ...(summary.vitest === "failed" && !hasBlockingCase(summary.cases)
     ? ["  vitest failed without a bench regression; see the log"]
     : []),
-  ...(summary.cargo === "failed" ? ["  cargo bench failed in the head; see the log"] : []),
+  ...cargoNote(summary.cargo),
 ];
 
 const acceptHint = (regressions: readonly ReportLine[]): readonly string[] =>
@@ -90,7 +105,7 @@ export const formatSummary = (summary: PushSummary): string =>
   ].join("\n");
 
 export const exitCodeOf = (summary: PushSummary): 0 | 1 =>
-  summary.vitest === "failed" || summary.cargo === "failed" || hasBlockingCase(summary.cases)
+  summary.vitest === "failed" || summary.cargo.kind === "failed" || hasBlockingCase(summary.cases)
     ? 1
     : 0;
 

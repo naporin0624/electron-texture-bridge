@@ -13,6 +13,12 @@ describe("touchesNative", () => {
     "Cargo.toml",
     "Cargo.lock",
     "vendor/syphon-src",
+    "rust-toolchain.toml",
+    "rust-toolchain",
+    ".cargo/config.toml",
+    ".cargo/config",
+    "packages/native/rust-toolchain.toml",
+    "packages/native/.cargo/config.toml",
   ])("is true for %s, which the Rust benches build from", (file) => {
     expect(touchesNative([file])).toBe(true);
   });
@@ -25,6 +31,7 @@ describe("touchesNative", () => {
     "packages/renderer/src/bridge.ts",
     "scripts/bench/pre-push.mts",
     "vendored/file.rs",
+    "packages/core/.cargo/config.toml",
   ])("is false for %s, which no Rust bench compiles", (file) => {
     expect(touchesNative([file])).toBe(false);
   });
