@@ -10,17 +10,35 @@
 // reference. Each window gets its own "preview-ready" listener and a
 // "closed" handler that removes that listener and clears `win` only while
 // it still points at that window (#114).
+//
+// `ready` is set by the tracked window's "preview-ready" ack and gates
+// sendFrame(). updateSize() reloads the page with loadFile(), so the page is
+// "loading" again until it acks; frames sent in that window go to a page that
+// is not ready to receive them (#280).
+//
+// Run with a main module:
+//   pnpm exec quint run specs/preview_manager.qnt --main=correct --invariant=<inv>
+//   pnpm exec quint run specs/preview_manager.qnt --main=bugReloadKeepsReady --invariant=noSendWhileReloading  # violated
 module preview_manager {
+  // updateSize() resets `ready` until the reloaded page acks again.
+  // False reproduces main before the fix.
+  const RESET_READY_ON_RELOAD: bool
+
   type WinState = Open | Closing | Closed
 
   // ---- implementation state ----
   var win: int // PreviewManager.win (0 = null)
   var listenerRef: int // window that previewReadyListener belongs to (0 = null)
+  var ready: bool // PreviewManager.ready
 
   // ---- environment state ----
   var windows: int -> WinState // every BrowserWindow ever created
   var ipcListeners: Set[int] // "preview-ready" listeners on ipcMain, by window
   var nextId: int
+  var loading: Set[int] // windows whose page is (re)loading and has not acked yet
+
+  // ---- ghost ----
+  var sentWhileLoading: bool // sendFrame() reached a page that had not acked
 
   pure val MAX_WINDOWS = 4
 
@@ -32,6 +50,9 @@ module preview_manager {
     windows' = Map(),
     ipcListeners' = Set(),
     nextId' = 1,
+    ready' = false,
+    loading' = Set(),
+    sentWhileLoading' = false,
   }
 
   // open(): `if (this.isOpen) return;`, create a window and register its
@@ -45,6 +66,9 @@ module preview_manager {
     windows' = windows.put(nextId, Open),
     ipcListeners' = ipcListeners.union(Set(nextId)),
     nextId' = nextId + 1,
+    ready' = false,
+    loading' = loading.union(Set(nextId)),
+    sentWhileLoading' = sentWhileLoading,
   }
 
   // close(): win.close(); this.win = null — the listener is left for the
@@ -56,6 +80,9 @@ module preview_manager {
     listenerRef' = listenerRef,
     ipcListeners' = ipcListeners,
     nextId' = nextId,
+    ready' = false,
+    loading' = loading,
+    sentWhileLoading' = sentWhileLoading,
   }
 
   // dispose(): removePreviewReadyListener(); close();
@@ -67,6 +94,9 @@ module preview_manager {
     ipcListeners' = ipcListeners.exclude(Set(listenerRef)),
     windows' = if (isOpen) windows.set(win, Closing) else windows,
     nextId' = nextId,
+    ready' = if (isOpen) false else ready,
+    loading' = loading,
+    sentWhileLoading' = sentWhileLoading,
   }
 
   // The user closes window w directly.
@@ -77,6 +107,9 @@ module preview_manager {
     listenerRef' = listenerRef,
     ipcListeners' = ipcListeners,
     nextId' = nextId,
+    ready' = ready,
+    loading' = loading,
+    sentWhileLoading' = sentWhileLoading,
   }
 
   // Electron fires "closed" for w. handleWindowClosed(w, listener_w) removes
@@ -89,6 +122,52 @@ module preview_manager {
     listenerRef' = if (listenerRef == w) 0 else listenerRef,
     ipcListeners' = ipcListeners.exclude(Set(w)),
     nextId' = nextId,
+    ready' = if (win == w) false else ready,
+    loading' = loading.exclude(Set(w)),
+    sentWhileLoading' = sentWhileLoading,
+  }
+
+  // The page of window w acks "preview-ready". handlePreviewReady sets
+  // `ready` only for the tracked, not-destroyed window.
+  action previewReady(w: int): bool = all {
+    loading.contains(w),
+    windows.get(w) == Open,
+    ipcListeners.contains(w),
+    loading' = loading.exclude(Set(w)),
+    ready' = if (win == w) true else ready,
+    win' = win,
+    listenerRef' = listenerRef,
+    windows' = windows,
+    ipcListeners' = ipcListeners,
+    nextId' = nextId,
+    sentWhileLoading' = sentWhileLoading,
+  }
+
+  // updateSize(): loadFile() again on the tracked window.
+  action updateSize = all {
+    isOpen,
+    loading' = loading.union(Set(win)),
+    ready' = if (RESET_READY_ON_RELOAD) false else ready,
+    win' = win,
+    listenerRef' = listenerRef,
+    windows' = windows,
+    ipcListeners' = ipcListeners,
+    nextId' = nextId,
+    sentWhileLoading' = sentWhileLoading,
+  }
+
+  // sendFrame(): `if (!win || win.isDestroyed() || !this.ready) return;`
+  action sendFrame = all {
+    isOpen,
+    ready,
+    sentWhileLoading' = (sentWhileLoading or loading.contains(win)),
+    win' = win,
+    listenerRef' = listenerRef,
+    windows' = windows,
+    ipcListeners' = ipcListeners,
+    nextId' = nextId,
+    ready' = ready,
+    loading' = loading,
   }
 
   action step = {
@@ -99,6 +178,9 @@ module preview_manager {
       dispose,
       all { windows.keys().contains(w), userClose(w) },
       all { windows.keys().contains(w), closedEvent(w) },
+      all { windows.keys().contains(w), previewReady(w) },
+      updateSize,
+      sendFrame,
     }
   }
 
@@ -120,4 +202,15 @@ module preview_manager {
   // idempotent, until "closed" removes it.)
   val trackedListener: bool =
     isOpen implies (listenerRef == win and ipcListeners.contains(win))
+
+  // sendFrame() never delivers to a page that is (re)loading.
+  val noSendWhileReloading: bool = not(sentWhileLoading)
+}
+
+module correct {
+  import preview_manager(RESET_READY_ON_RELOAD = true).*
+}
+
+module bugReloadKeepsReady {
+  import preview_manager(RESET_READY_ON_RELOAD = false).*
 }
