@@ -9,6 +9,7 @@
 import { ipcRenderer, sharedTexture } from "electron";
 import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
 import type { SharedTextureConsumerFrame } from "@napolab/texture-bridge-renderer/client";
+import type { FrameSourceEntry } from "@napolab/texture-bridge-renderer";
 
 const receiver = bindSharedTextureReceiver(sharedTexture);
 
@@ -16,13 +17,6 @@ const SLOT_COUNT = 4;
 const SLOTS = [0, 1, 2, 3] as const;
 const DECK_WIDTH = 480;
 const DECK_HEIGHT = 270;
-
-/** Mirrors the main-process `SlotSourceDescriptor` union (packages/example/src/main/index.ts) structurally over IPC. */
-type SlotSourceDescriptor = { kind: "local"; id: string } | { kind: "syphon"; senderName: string };
-
-type SourceEntry = { id: string; label: string };
-type SenderEntry = { name: string; appName?: string };
-type SourceListing = { local: SourceEntry[]; syphon: SenderEntry[] };
 
 interface DeckUI {
   canvas: HTMLCanvasElement;
@@ -49,7 +43,7 @@ interface SlotStats {
   arrivalFps: number;
   drawFps: number;
   connState: string;
-  /** Latest `multi-slot-status` push (e.g. syphon fps ticks) — kept separate from `connState` so a push doesn't clobber the "connected: ..." text. */
+  /** Latest `multi-slot-status` push (e.g. sender fps ticks) — kept separate from `connState` so a push doesn't clobber the "connected: ..." text. */
   pushText: string;
 }
 
@@ -149,28 +143,6 @@ const drawFrame = (): void => {
   }
 };
 
-const parseSourceValue = (value: string): SlotSourceDescriptor | null => {
-  if (value.startsWith("local:")) {
-    return { kind: "local", id: value.slice("local:".length) };
-  }
-  if (value.startsWith("syphon:")) {
-    return { kind: "syphon", senderName: value.slice("syphon:".length) };
-  }
-  return null;
-};
-
-// Mirrors the main-process `connected: local (${id})` / `connected: syphon
-// (${senderName})` text so the deck reads correctly even before (or if) the
-// corresponding "state" push arrives over IPC.
-const describeSource = (descriptor: SlotSourceDescriptor): string => {
-  switch (descriptor.kind) {
-    case "local":
-      return `local (${descriptor.id})`;
-    case "syphon":
-      return `syphon (${descriptor.senderName})`;
-  }
-};
-
 const disconnectSlot = async (
   deck: DeckUI,
   compositeCtx: CanvasRenderingContext2D,
@@ -206,13 +178,17 @@ const wireDeck = (multiviewer: MultiviewerUI, slot: number): void => {
   });
 
   deck.connectBtn.addEventListener("click", async () => {
-    const descriptor = parseSourceValue(deck.source.value);
-    if (!descriptor) return;
+    // The option value is the source's ref (`"<prefix><id>"`); main
+    // resolves it, so the preload never parses it.
+    const ref = deck.source.value;
+    if (!ref) return;
     try {
-      await ipcRenderer.invoke("multi-connect", slot, descriptor, multiviewer.flipY.checked);
+      await ipcRenderer.invoke("multi-connect", slot, ref, multiviewer.flipY.checked);
       connectedSlots[slot] = true;
       const stats = slotStats[slot];
-      if (stats) stats.connState = `connected: ${describeSource(descriptor)}`;
+      // Mirrors the main-process `connected: ${ref}` text so the deck reads
+      // correctly even before (or if) the "state" push arrives over IPC.
+      if (stats) stats.connState = `connected: ${ref}`;
       updateStatusText(slot);
       deck.connectBtn.disabled = true;
       deck.disconnectBtn.disabled = false;
@@ -229,38 +205,53 @@ const wireDeck = (multiviewer: MultiviewerUI, slot: number): void => {
   });
 };
 
-const populateSourceSelect = (select: HTMLSelectElement, listing: SourceListing): void => {
+/** One `<optgroup>` per plugin group (`[local]`, `[sender]`), in listing order. */
+const groupEntries = (
+  entries: readonly FrameSourceEntry[],
+): ReadonlyMap<string, readonly FrameSourceEntry[]> => {
+  const groups = new Map<string, FrameSourceEntry[]>();
+  for (const entry of entries) {
+    const group = groups.get(entry.group);
+    if (group) {
+      group.push(entry);
+      continue;
+    }
+    groups.set(entry.group, [entry]);
+  }
+  return groups;
+};
+
+const createSourceOption = (entry: FrameSourceEntry): HTMLOptionElement => {
+  const opt = document.createElement("option");
+  opt.value = entry.ref;
+  opt.textContent = entry.label;
+  return opt;
+};
+
+const populateSourceSelect = (
+  select: HTMLSelectElement,
+  entries: readonly FrameSourceEntry[],
+): void => {
   const previousValue = select.value;
   select.innerHTML = '<option value="">-- Select Source --</option>';
 
-  const localGroup = document.createElement("optgroup");
-  localGroup.label = "[local]";
-  for (const entry of listing.local) {
-    const opt = document.createElement("option");
-    opt.value = `local:${entry.id}`;
-    opt.textContent = entry.label;
-    localGroup.appendChild(opt);
+  for (const [group, members] of groupEntries(entries)) {
+    const optgroup = document.createElement("optgroup");
+    optgroup.label = `[${group}]`;
+    for (const entry of members) {
+      optgroup.appendChild(createSourceOption(entry));
+    }
+    select.appendChild(optgroup);
   }
-  select.appendChild(localGroup);
-
-  const syphonGroup = document.createElement("optgroup");
-  syphonGroup.label = "[syphon]";
-  for (const sender of listing.syphon) {
-    const opt = document.createElement("option");
-    opt.value = `syphon:${sender.name}`;
-    opt.textContent = sender.appName ? `${sender.name} (${sender.appName})` : sender.name;
-    syphonGroup.appendChild(opt);
-  }
-  select.appendChild(syphonGroup);
 
   select.value = previousValue;
 };
 
 const refreshSources = async (): Promise<void> => {
   if (!ui) return;
-  const listing: SourceListing = await ipcRenderer.invoke("multi-list-sources");
+  const entries: readonly FrameSourceEntry[] = await ipcRenderer.invoke("multi-list-sources");
   for (const [slot, deck] of ui.decks.entries()) {
-    populateSourceSelect(deck.source, listing);
+    populateSourceSelect(deck.source, entries);
     // populateSourceSelect can reset `select.value` to "" without firing a
     // "change" event (e.g. the previously-selected source no longer exists
     // in the refreshed listing) — resync here so a stale enabled Connect
