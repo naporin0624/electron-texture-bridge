@@ -1,0 +1,231 @@
+import { EventEmitter } from "events";
+import { describe, expect, it, vi } from "vitest";
+import type { Mock } from "vitest";
+import type { WebContents } from "electron";
+
+// sender.ts binds the real createSharedTextureReceiver / listSenders for
+// createSenderFrameSource; stub their modules so importing it stays
+// Electron- and addon-free. The tests drive createSenderFrameSourceWith.
+vi.mock("electron", () => ({ sharedTexture: {} }));
+vi.mock("@napolab/texture-bridge-core", () => ({
+  TextureReceiver: class {},
+  closeNativeHandle: vi.fn(),
+  listSenders: vi.fn(() => []),
+}));
+
+import { createSenderFrameSourceWith } from "../frame-source/sender";
+import type { SenderFrameSourceDeps } from "../frame-source/sender";
+import type { SharedTextureReceiverOptions } from "../shared-texture-receiver";
+import type { ForwardStatus, FrameForward, FrameForwardOptions } from "../types";
+
+const targetStub: unknown = {};
+const target = targetStub as WebContents;
+
+type FakeForward = FrameForward & { readonly dispose: Mock<() => void> };
+
+type FakeReceiver = {
+  readonly options: SharedTextureReceiverOptions;
+  readonly emitter: EventEmitter;
+  readonly forwards: FakeForward[];
+  readonly forwardOptions: (FrameForwardOptions | undefined)[];
+  readonly start: Mock<() => void>;
+  readonly dispose: Mock<() => void>;
+};
+
+type Harness = {
+  readonly deps: SenderFrameSourceDeps;
+  readonly receivers: FakeReceiver[];
+  /** "forward" / "start" in call order, across every receiver */
+  readonly calls: string[];
+};
+
+const createHarness = (senders: SenderFrameSourceDeps["listSenders"] = () => []): Harness => {
+  const receivers: FakeReceiver[] = [];
+  const calls: string[] = [];
+  const createReceiver = (options: SharedTextureReceiverOptions) => {
+    const emitter = new EventEmitter();
+    const fake: FakeReceiver = {
+      options,
+      emitter,
+      forwards: [],
+      forwardOptions: [],
+      start: vi.fn<() => void>(() => {
+        calls.push("start");
+      }),
+      dispose: vi.fn(),
+    };
+    receivers.push(fake);
+    const bridge: unknown = Object.assign(emitter, {
+      start: fake.start,
+      dispose: fake.dispose,
+      forwardFrames: (_target: WebContents, forwardOptions?: FrameForwardOptions) => {
+        calls.push("forward");
+        const forward: FakeForward = { dispose: vi.fn(), active: true };
+        fake.forwards.push(forward);
+        fake.forwardOptions.push(forwardOptions);
+        return forward;
+      },
+    });
+    return bridge as ReturnType<SenderFrameSourceDeps["createReceiver"]>;
+  };
+  return { deps: { listSenders: senders, createReceiver }, receivers, calls };
+};
+
+describe("createSenderFrameSourceWith", () => {
+  it("declares the sender: prefix and group", () => {
+    const plugin = createSenderFrameSourceWith(createHarness().deps);
+    expect(plugin.prefix).toBe("sender:");
+    expect(plugin.group).toBe("sender");
+  });
+
+  it("labels senders with their app name when present", () => {
+    const harness = createHarness(() => [
+      { name: "Resolume", appName: "Arena" },
+      { name: "Grid-Demo-1" },
+    ]);
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    expect(plugin.list()).toEqual([
+      { id: "Resolume", label: "Resolume (Arena)" },
+      { id: "Grid-Demo-1", label: "Grid-Demo-1" },
+    ]);
+  });
+
+  it("builds the receiver with the sender name, flipY and poll interval", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps, { pollIntervalMs: 4 });
+    plugin.connect("Resolume", target, { flipY: true });
+    expect(harness.receivers[0]?.options).toEqual({
+      senderName: "Resolume",
+      pollIntervalMs: 4,
+      flipY: true,
+    });
+  });
+
+  it("defaults pollIntervalMs to 8 and flipY to false", () => {
+    const harness = createHarness();
+    createSenderFrameSourceWith(harness.deps).connect("Resolume", target, {});
+    expect(harness.receivers[0]?.options).toEqual({
+      senderName: "Resolume",
+      pollIntervalMs: 8,
+      flipY: false,
+    });
+  });
+
+  it("shares one receiver between connections with the same sender and flipY", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    plugin.connect("Resolume", target, { extraArgs: [0] });
+    plugin.connect("Resolume", target, { extraArgs: [1], flipY: false });
+
+    expect(harness.receivers).toHaveLength(1);
+    expect(harness.receivers[0]?.forwardOptions.map((o) => o?.extraArgs)).toEqual([[0], [1]]);
+  });
+
+  it("uses a separate receiver per flipY", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    plugin.connect("Resolume", target, { flipY: false });
+    plugin.connect("Resolume", target, { flipY: true });
+    expect(harness.receivers).toHaveLength(2);
+  });
+
+  it("starts the receiver only after the first forward is attached", () => {
+    const harness = createHarness();
+    createSenderFrameSourceWith(harness.deps).connect("Resolume", target, {});
+    expect(harness.calls).toEqual(["forward", "start"]);
+  });
+
+  it("passes onStatus to the receiver's forward", () => {
+    const harness = createHarness();
+    const onStatus = vi.fn<(status: ForwardStatus) => void>();
+    createSenderFrameSourceWith(harness.deps).connect("Resolume", target, { onStatus });
+    harness.receivers[0]?.forwardOptions[0]?.onStatus?.({ ok: true });
+    expect(onStatus).toHaveBeenCalledWith({ ok: true });
+  });
+
+  it("delivers fps and errors to every attached connection", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const first = { onFps: vi.fn(), onError: vi.fn() };
+    const second = { onFps: vi.fn(), onError: vi.fn() };
+    plugin.connect("Resolume", target, first);
+    const detached = plugin.connect("Resolume", target, second);
+    const emitter = harness.receivers[0]?.emitter;
+
+    emitter?.emit("fps", 59.9);
+    const failure = new Error("receive failed");
+    emitter?.emit("error", failure);
+    detached.dispose();
+    emitter?.emit("fps", 30);
+
+    expect(first.onFps.mock.calls).toEqual([[59.9], [30]]);
+    expect(second.onFps.mock.calls).toEqual([[59.9]]);
+    expect(first.onError).toHaveBeenCalledWith(failure);
+    expect(second.onError).toHaveBeenCalledWith(failure);
+  });
+
+  it("disposes only the connection's forward, and the receiver with the last one", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const a = plugin.connect("Resolume", target, {});
+    const b = plugin.connect("Resolume", target, {});
+    const receiver = harness.receivers[0];
+
+    a.dispose();
+    expect(receiver?.forwards[0]?.dispose).toHaveBeenCalledOnce();
+    expect(receiver?.forwards[1]?.dispose).not.toHaveBeenCalled();
+    expect(receiver?.dispose).not.toHaveBeenCalled();
+
+    b.dispose();
+    expect(receiver?.dispose).toHaveBeenCalledOnce();
+
+    plugin.connect("Resolume", target, {});
+    expect(harness.receivers).toHaveLength(2);
+  });
+
+  it("makes connection dispose idempotent", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const a = plugin.connect("Resolume", target, {});
+    plugin.connect("Resolume", target, {});
+
+    a.dispose();
+    a.dispose();
+
+    expect(harness.receivers[0]?.forwards[0]?.dispose).toHaveBeenCalledOnce();
+    expect(harness.receivers[0]?.dispose).not.toHaveBeenCalled();
+  });
+
+  it("reports active from the inner forward until disposed", () => {
+    const harness = createHarness();
+    const forward = createSenderFrameSourceWith(harness.deps).connect("Resolume", target, {});
+    expect(forward.active).toBe(true);
+    forward.dispose();
+    expect(forward.active).toBe(false);
+  });
+
+  it("disposes every receiver on plugin dispose", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    plugin.connect("A", target, {});
+    plugin.connect("B", target, {});
+
+    plugin.dispose?.();
+    plugin.dispose?.();
+
+    expect(harness.receivers.map((r) => r.dispose.mock.calls.length)).toEqual([1, 1]);
+  });
+
+  it("does not let a stale connection tear down a receiver created after plugin dispose", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const stale = plugin.connect("Resolume", target, {});
+    plugin.dispose?.();
+    plugin.connect("Resolume", target, {});
+
+    stale.dispose();
+
+    expect(harness.receivers[0]?.dispose).toHaveBeenCalledOnce();
+    expect(harness.receivers[1]?.dispose).not.toHaveBeenCalled();
+  });
+});
