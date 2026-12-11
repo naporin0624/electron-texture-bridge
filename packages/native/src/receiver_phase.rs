@@ -606,7 +606,6 @@ mod tests {
                 );
             }
         }
-        eprintln!("race test interleaved {interleaved}/{ITERATIONS}");
         assert!(
             interleaved > 0,
             "the close never interleaved with the pushes; widen the spin range"
