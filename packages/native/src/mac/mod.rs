@@ -615,6 +615,204 @@ mod tests {
         assert_eq!(dst, [200, 100, 50, 255, 10, 150, 240, 128]);
     }
 
+    // ---- #242: Sender::send and close_shared_iosurface error checks ----
+
+    #[link(name = "IOSurface", kind = "framework")]
+    extern "C" {
+        fn IOSurfaceGetID(buffer: ffi::IOSurfaceRef) -> u32;
+        fn IOSurfaceLock(buffer: ffi::IOSurfaceRef, options: u32, seed: *mut u32) -> i32;
+        fn IOSurfaceUnlock(buffer: ffi::IOSurfaceRef, options: u32, seed: *mut u32) -> i32;
+        fn IOSurfaceGetBaseAddress(buffer: ffi::IOSurfaceRef) -> *const u8;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRetain(cf: *const std::ffi::c_void) -> *const std::ffi::c_void;
+    }
+
+    #[test]
+    fn send_publishes_a_surface_looked_up_by_id() {
+        let sender = Sender::new("etb-send-by-id-test").expect("create sender");
+        let surface = TestSurface::split(64, 64, bgra(1, 2, 3, 255), bgra(1, 2, 3, 255));
+        let id = unsafe { IOSurfaceGetID(surface.addr() as ffi::IOSurfaceRef) };
+        assert!(sender.send(i64::from(id), 64, 64).is_ok());
+    }
+
+    #[test]
+    fn send_rejects_an_unknown_surface_id() {
+        let sender = Sender::new("etb-send-unknown-id-test").expect("create sender");
+        let err = sender
+            .send(i64::from(u32::MAX), 64, 64)
+            .expect_err("an IOSurface ID that does not exist must be refused");
+        assert!(err.contains("Syphon"), "got: {err}");
+    }
+
+    #[test]
+    fn close_shared_iosurface_rejects_null() {
+        let err = close_shared_iosurface(0).expect_err("null must be refused");
+        assert!(err.contains("null"), "got: {err}");
+    }
+
+    #[test]
+    fn close_shared_iosurface_releases_one_retain() {
+        let surface = TestSurface::split(8, 8, bgra(1, 1, 1, 255), bgra(1, 1, 1, 255));
+        // The extra retain stands in for the one the receiver hands out; the
+        // TestSurface drop releases the original.
+        unsafe { CFRetain(surface.addr() as *const std::ffi::c_void) };
+        assert_eq!(close_shared_iosurface(surface.addr()), Ok(()));
+    }
+
+    // ---- #241: Receiver getters, receive_rgba buffer sizing, flipY, teardown ----
+
+    const DEADLINE: Duration = Duration::from_secs(5);
+
+    /// Publish `frame` until the receiver reports a new frame.
+    fn send_until_new_frame(
+        sender: &Sender,
+        receiver: &receiver::Receiver,
+        frame: &[u8],
+        width: u32,
+        height: u32,
+    ) {
+        let deadline = std::time::Instant::now() + DEADLINE;
+        while !receiver.has_new_frame() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no new frame within {DEADLINE:?}"
+            );
+            sender
+                .send_rgba(frame, width, height, width * 4)
+                .expect("send frame");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn receiver_reports_a_new_frame_and_its_size() {
+        let sender = Sender::new("etb-receiver-getters-test").expect("create sender");
+        let receiver = receiver_for(&sender);
+        assert!(receiver.is_valid(), "connected to a live server");
+        assert!(!receiver.has_new_frame(), "nothing published yet");
+        assert_eq!((receiver.width(), receiver.height()), (0, 0));
+
+        let frame = vec![0x40u8; 48 * 24 * 4];
+        send_until_new_frame(&sender, &receiver, &frame, 48, 24);
+        let (_, w, h) = receiver
+            .receive_rgba()
+            .expect("receive_rgba")
+            .expect("a frame is waiting");
+        assert_eq!((w, h), (48, 24));
+        assert_eq!((receiver.width(), receiver.height()), (48, 24));
+    }
+
+    // With no cached size the first read allocates 1920x1080x4 bytes, so a
+    // 720p frame fits on the very first call.
+    #[test]
+    fn receive_rgba_reads_a_frame_up_to_1080p_on_the_first_call() {
+        const W: u32 = 1280;
+        const H: u32 = 720;
+        let sender = Sender::new("etb-receive-rgba-first-call-test").expect("create sender");
+        let receiver = receiver_for(&sender);
+        let frame = vec![0x11u8; (W * H * 4) as usize];
+        send_until_new_frame(&sender, &receiver, &frame, W, H);
+        let (pixels, w, h) = receiver
+            .receive_rgba()
+            .expect("receive_rgba")
+            .expect("a 720p frame fits the default buffer");
+        assert_eq!((w, h), (W, H));
+        assert_eq!(pixels.len(), (W * H * 4) as usize);
+    }
+
+    // A frame larger than 1080p does not fit the first buffer: that call
+    // returns None and caches the size, and the next one allocates
+    // width x height x 4 and reads it.
+    #[test]
+    fn receive_rgba_grows_the_buffer_to_the_cached_size() {
+        const W: u32 = 2560;
+        const H: u32 = 1440;
+        let sender = Sender::new("etb-receive-rgba-grow-test").expect("create sender");
+        let receiver = receiver_for(&sender);
+        let frame = vec![0x22u8; (W * H * 4) as usize];
+        send_until_new_frame(&sender, &receiver, &frame, W, H);
+        assert!(
+            receiver.receive_rgba().expect("receive_rgba").is_none(),
+            "a 1440p frame does not fit the default buffer"
+        );
+        assert_eq!((receiver.width(), receiver.height()), (W, H));
+        let (pixels, w, h) = receiver
+            .receive_rgba()
+            .expect("receive_rgba")
+            .expect("the second call allocates the cached size");
+        assert_eq!((w, h), (W, H));
+        assert_eq!(pixels.len(), (W * H * 4) as usize);
+    }
+
+    /// Receive one shared IOSurface frame of `surface`, read its top-left
+    /// pixel and release it.
+    fn shared_top_left(
+        sender: &Sender,
+        receiver: &receiver::Receiver,
+        surface: &TestSurface,
+    ) -> [u8; 4] {
+        let deadline = std::time::Instant::now() + DEADLINE;
+        let info = loop {
+            sender.send_surface(surface.addr(), 64, 64).expect("send");
+            if let Some(info) = receiver
+                .receive_shared_iosurface()
+                .expect("receive_shared_iosurface")
+            {
+                break info;
+            }
+            assert!(std::time::Instant::now() < deadline, "no shared frame");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!((info.width, info.height), (64, 64));
+        let ptr = info.iosurface_ptr as ffi::IOSurfaceRef;
+        let pixel = unsafe {
+            IOSurfaceLock(ptr, 1, std::ptr::null_mut());
+            let base = IOSurfaceGetBaseAddress(ptr);
+            let px = [*base, *base.add(1), *base.add(2), *base.add(3)];
+            IOSurfaceUnlock(ptr, 1, std::ptr::null_mut());
+            px
+        };
+        close_shared_iosurface(info.iosurface_ptr).expect("release");
+        pixel
+    }
+
+    #[test]
+    fn set_flip_y_changes_the_shared_surface_orientation() {
+        let sender = Sender::new("etb-receiver-flip-test").expect("create sender");
+        let receiver = receiver_for(&sender);
+        let surface = TestSurface::split(64, 64, bgra(255, 0, 0, 255), bgra(0, 0, 255, 255));
+
+        receiver.set_flip_y(true);
+        let flipped = shared_top_left(&sender, &receiver, &surface);
+        receiver.set_flip_y(false);
+        let straight = shared_top_left(&sender, &receiver, &surface);
+        assert_ne!(
+            flipped, straight,
+            "flipY must swap which half lands in the first row"
+        );
+    }
+
+    #[test]
+    fn dropping_a_receiver_frees_its_callback() {
+        let sender = Sender::new("etb-receiver-drop-test").expect("create sender");
+        let mut receiver = receiver_for(&sender);
+        let token = std::sync::Arc::new(());
+        receiver.set_frame_callback(Some(counting_callback(&token)));
+        assert_eq!(std::sync::Arc::strong_count(&token), 2);
+        drop(receiver);
+        assert_eq!(std::sync::Arc::strong_count(&token), 1, "drop frees it");
+    }
+
+    #[test]
+    fn list_servers_json_returns_a_json_array() {
+        let json = receiver::list_servers_json().expect("list servers");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        assert!(value.is_array(), "got: {json}");
+    }
+
     // Regression: `Sender::drop` used to call `-[SyphonMetalServer stop]` while
     // Syphon's own completed handler for a just-committed publish was still
     // running `-[SyphonServerConnectionManager publishNewFrame]` on a Metal
