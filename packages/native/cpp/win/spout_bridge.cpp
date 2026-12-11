@@ -308,23 +308,61 @@ static bool spout_readback_format_supported(DXGI_FORMAT format) {
     }
 }
 
+// The typeless group of a 4-channel format this file copies, or UNKNOWN.
+// Formats in one group share a byte layout and CopyResource between them is
+// valid.
+static DXGI_FORMAT spout_format_group(DXGI_FORMAT format) {
+    switch (format) {
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        return DXGI_FORMAT_B8G8R8A8_TYPELESS;
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R8G8B8A8_UINT:
+    case DXGI_FORMAT_R8G8B8A8_SNORM:
+    case DXGI_FORMAT_R8G8B8A8_SINT:
+        return DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R16G16B16A16_UNORM:
+    case DXGI_FORMAT_R16G16B16A16_UINT:
+    case DXGI_FORMAT_R16G16B16A16_SNORM:
+    case DXGI_FORMAT_R16G16B16A16_SINT:
+        return DXGI_FORMAT_R16G16B16A16_TYPELESS;
+    default:
+        return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
 // The format our own copies of the sender texture (push ring, ntStaging) are
-// created in and reported to JS as. Electron imports only BGRA8 / RGBA8 UNORM
-// and RGBA16 FLOAT, so map the other members of those families with the same
-// bytes onto them; CopyResource between formats of one family is valid:
-// - TYPELESS has a known byte layout but no type: use the UNORM / FLOAT member.
+// created in and reported to JS as, from the texture's real format and the
+// format the sender declares in Spout's sender map.
+// - A TYPELESS texture has a known byte layout but no type. When the sender
+//   declares a typed member of the same group, that is how it writes the
+//   texture: use it (#207). With nothing to go on, guess the UNORM / FLOAT
+//   member Electron imports.
 // - UNORM_SRGB holds the same bytes as UNORM; only shader reads differ, and
 //   the copy hands Electron the raw bytes either way (#206).
 // Every other format is passed through unchanged (and rejected in Rust when
 // Electron cannot import it).
-static DWORD spout_copy_format(DXGI_FORMAT real) {
-    switch (real) {
+static DWORD spout_copy_format(DXGI_FORMAT real, DWORD declared) {
+    DXGI_FORMAT format = real;
+    const DXGI_FORMAT declaredFormat = static_cast<DXGI_FORMAT>(declared);
+    const bool realIsTypeless =
+        real != DXGI_FORMAT_UNKNOWN && spout_format_group(real) == real;
+    if (realIsTypeless && declaredFormat != real &&
+        spout_format_group(declaredFormat) == real) {
+        format = declaredFormat;
+    }
+    switch (format) {
     case DXGI_FORMAT_B8G8R8A8_TYPELESS:
     case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:   return DXGI_FORMAT_B8G8R8A8_UNORM;
     case DXGI_FORMAT_R8G8B8A8_TYPELESS:
     case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:   return DXGI_FORMAT_R8G8B8A8_UNORM;
     case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
-    default:                                return static_cast<DWORD>(real);
+    default:                                return static_cast<DWORD>(format);
     }
 }
 
@@ -730,7 +768,7 @@ static bool refresh_sender(SpoutReceiverBridge* bridge) {
     // Callers signal a 2 "dimensions changed" return via staging compare.
     bridge->senderWidth  = bridge->textureWidth;
     bridge->senderHeight = bridge->textureHeight;
-    bridge->senderFormat = spout_copy_format(bridge->textureFormat);
+    bridge->senderFormat = spout_copy_format(bridge->textureFormat, format);
 
     // Enable the named semaphore + mutex once we know who we're talking to.
     if (!bridge->frameCountEnabled) {
@@ -1694,6 +1732,14 @@ char* spout_discovery_list_senders(void) {
 
 void spout_discovery_free_string(char* str) {
     if (str) free(str);
+}
+
+// Test-only: the format spout_copy_format picks for a texture of format
+// `real` whose sender declares `declared`, so the mapping can be checked
+// without a sender that creates typeless textures (#207).
+uint32_t spout_debug_copy_format(uint32_t real, uint32_t declared) {
+    return static_cast<uint32_t>(
+        spout_copy_format(static_cast<DXGI_FORMAT>(real), static_cast<DWORD>(declared)));
 }
 
 // Test-only: overwrite the size a named sender declares in Spout's sender

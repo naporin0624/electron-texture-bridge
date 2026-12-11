@@ -76,12 +76,16 @@ extern "C" {
     pub fn spout_discovery_list_senders() -> *mut c_char;
     pub fn spout_discovery_free_string(str: *mut c_char);
     /// Test-only: make a sender declare a size its texture does not have.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn spout_debug_override_declared_size(
         sender_name: *const c_char,
         width: u32,
         height: u32,
     ) -> i32;
+    /// Test-only: the copy format the receiver picks for a texture of format
+    /// `real` whose sender declares `declared`.
+    #[cfg(test)]
+    pub fn spout_debug_copy_format(real: u32, declared: u32) -> u32;
 
     // ---- Shared-handle lifecycle ----
     pub fn native_close_shared_handle(raw_handle: usize) -> i32;

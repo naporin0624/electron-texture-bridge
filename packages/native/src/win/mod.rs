@@ -443,6 +443,77 @@ mod tests {
         );
     }
 
+    // The receive copy format for a typeless texture follows the typed format
+    // the sender declares in the same group, and falls back to the UNORM /
+    // FLOAT member only when the declaration does not help (#207). sRGB maps
+    // onto UNORM (#206).
+    #[test]
+    fn copy_format_uses_the_declared_type_for_a_typeless_texture() {
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let pick = |real: DXGI_FORMAT, declared: DXGI_FORMAT| unsafe {
+            ffi::spout_debug_copy_format(real.0 as u32, declared.0 as u32)
+        };
+        let id = |f: DXGI_FORMAT| f.0 as u32;
+
+        // A typeless texture takes the declared typed member of its group.
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                DXGI_FORMAT_R16G16B16A16_UNORM
+            ),
+            id(DXGI_FORMAT_R16G16B16A16_UNORM)
+        );
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                DXGI_FORMAT_R16G16B16A16_FLOAT
+            ),
+            id(DXGI_FORMAT_R16G16B16A16_FLOAT)
+        );
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_B8G8R8A8_TYPELESS,
+                DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+            ),
+            id(DXGI_FORMAT_B8G8R8A8_UNORM)
+        );
+        // No usable declaration (typeless, another group, unknown): the guess.
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                DXGI_FORMAT_R16G16B16A16_TYPELESS
+            ),
+            id(DXGI_FORMAT_R16G16B16A16_FLOAT)
+        );
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                DXGI_FORMAT_B8G8R8A8_UNORM
+            ),
+            id(DXGI_FORMAT_R16G16B16A16_FLOAT)
+        );
+        assert_eq!(
+            pick(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_UNKNOWN),
+            id(DXGI_FORMAT_R8G8B8A8_UNORM)
+        );
+        // A typed texture keeps its own format whatever the sender declares.
+        assert_eq!(
+            pick(DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM),
+            id(DXGI_FORMAT_B8G8R8A8_UNORM)
+        );
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+            ),
+            id(DXGI_FORMAT_R8G8B8A8_UNORM)
+        );
+        assert_eq!(
+            pick(DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM),
+            id(DXGI_FORMAT_R8_UNORM)
+        );
+    }
+
     // The sender preview tap is documented as tightly packed RGBA, like
     // `receiveFrame()`. A B8G8R8A8 frame sent with the tap set must reach the
     // callback with R and B in place. The preview is a mip level, so columns
