@@ -3,7 +3,7 @@
 対象は 2 つ。
 
 - **(A)** コードベース：main e703a71 の `packages/{renderer,core,native}/src`
-- **(B)** #174 以降に merge された PR 27 件
+- **(B)** #174 より後に merge された PR 27 件（#174 自体は含まない）
 
 型（P1〜P6）の定義と、ここから作った作業項目は [リファクタ計画](../docs/superpowers/plans/2026-12-11-refactor-to-design-patterns.md) にある。
 
@@ -69,7 +69,7 @@
 
 - `preview-manager.ts:129-137`：`updateSize` で `loadFile` し直しても、`ready` を false に戻していない。そのため、リロード中に `sendFrame` が届く可能性がある。vitest で再現できたら issue にする。
 
-## (B) #174 以降に merge された PR
+## (B) #174 より後に merge された PR
 
 - **件数**：対象は 27 件。#173 は #174 より前に merge されている。
 - **CI**：どの PR も、merge した時点で CI はすべて green だった。
