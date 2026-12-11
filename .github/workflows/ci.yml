@@ -61,14 +61,17 @@ jobs:
         run: pnpm test
 
   # Mutation testing on the pull request's diff (#130). Report only for now:
-  # no --fail-on-survived / --threshold-break, so survivors show up as
-  # `::warning` annotations on the diff and in the job summary without failing
-  # the check. A failing baseline (tests red without mutants, exit 4) still
-  # fails the job.
+  # survivors show up as `::warning` annotations on the diff and in the job
+  # summary without failing the check. The job fails only on mutator exit 1
+  # (config, startup or git ref errors) or 4 (tests red without mutants).
+  # Adding --fail-on-survived / --threshold-break here, or `thresholds.break`
+  # / `critical` to a package's mutator.config.ts, turns the gate on (exit 2).
   mutation:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     name: Mutation (report only)
+    # --time-budget 600 applies per package; this bounds the whole job.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -99,6 +102,10 @@ jobs:
 
       # Each package has its own mutator.config.ts, so run them one by one.
       # Renderer tests resolve core from source (vitest alias): no build needed.
+      # `pnpm --filter … exec` makes the package dir mutator's root, so its
+      # `::warning file=src/…` / `::error file=src/…` annotations are rewritten
+      # to repo-root paths to land on the PR diff. pipefail (shell: bash) keeps
+      # mutator's exit code through sed and tee.
       - name: Mutation testing on the diff
         shell: bash
         env:
@@ -107,6 +114,7 @@ jobs:
           for pkg in core renderer; do
             echo "::group::$pkg"
             pnpm --filter "./packages/$pkg" exec mutator --since "origin/$BASE_REF" --time-budget 600 \
+              | sed -E "s#^(::(warning|error) file=)#\1packages/$pkg/#" \
               | tee "$RUNNER_TEMP/mutator-$pkg.txt"
             echo "::endgroup::"
             {
