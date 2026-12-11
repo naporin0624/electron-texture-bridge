@@ -624,6 +624,8 @@ class TextureSender {
 }
 ```
 
+`sendRgbaBuffer` throws without sending when `width` or `height` is 0, when `bytesPerRow` is smaller than `width * 4`, or when `data` is shorter than `bytesPerRow * (height - 1) + width * 4` bytes (`bytesPerRow` defaults to `width * 4`).
+
 ### `TextureReceiver`
 
 Native class for receiving textures from Syphon/Spout senders.
