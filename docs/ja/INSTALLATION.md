@@ -57,7 +57,7 @@ npm install @napolab/texture-bridge-core
 | ツール | バージョン | 確認方法 | インストール |
 |--------|-----------|---------|------------|
 | **Node.js** | 20+ | `node -v` | [nodejs.org](https://nodejs.org/) |
-| **pnpm** | 10+ | `pnpm -v` | `corepack enable && corepack prepare pnpm@latest --activate` |
+| **pnpm** | 10.34.9（固定） | `pnpm -v` | `corepack enable` |
 | **Rust** | stable (1.75+) | `rustc --version` | [rustup.rs](https://rustup.rs/) |
 | **Electron** | 40.0.0+ | `npx electron -v` | プロジェクト依存関係としてインストール |
 
@@ -78,12 +78,11 @@ volta install node@22
 
 #### pnpm のインストール
 
-モノレポワークスペースのために pnpm 10+ が必要です：
+pnpm の版は root の `package.json` の `packageManager` で固定しています（CI も同じ版を使います）。corepack を有効にしておくと、このリポジトリで `pnpm` を実行したときにその版が使われます：
 
 ```bash
 # corepack 経由 (推奨、Node.js 16.13+ に同梱)
 corepack enable
-corepack prepare pnpm@latest --activate
 
 # 確認
 pnpm -v

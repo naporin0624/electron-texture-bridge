@@ -1,5 +1,6 @@
 {
   "private": true,
+  "packageManager": "pnpm@10.34.9",
   "scripts": {
     "build:native": "pnpm --filter @napolab/texture-bridge run build",
     "build:core": "pnpm --filter @napolab/texture-bridge-core run build",
