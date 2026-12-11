@@ -371,11 +371,12 @@ router.dispose(); // 全 plugin を登録と逆の順で dispose する
 - どの prefix にも当たらない ref では `connect` が `UnknownFrameSourceError` を投げます。plugin が知らない id では plugin が `FrameSourceNotFoundError` を投げます。そのため `ipcMain.handle` の invoke は、つながったように見えずに reject されます。
 - `list()` が throw した plugin は `onListError` に渡され、0 件として扱われます。他の plugin の結果は返ります。
 - `router.dispose()` は全 plugin を登録と逆の順で dispose します。`dispose()` が throw した plugin があっても残りの plugin は dispose され、全部を試した後で最初のエラーを投げ直します。2 回目以降の呼び出しは何もしません。
+- `router.dispose()` の後の `connect` は `FrameSourceRouterDisposedError` を投げ（`ref` に断られた ref が入ります）、どの plugin にも届きません。
 
 | Plugin | prefix / group | 説明 |
 | --- | --- | --- |
 | `createLocalFrameSource(bridges)` | `local:` / `local` | `bridges: ReadonlyMap<id, { label, bridge }>` は参照のまま持つので、後から足した bridge も見えます。`extraArgs` / `onStatus` だけを使います。bridge は dispose しません。 |
-| `createSenderFrameSource({ pollIntervalMs? })` | `sender:` / `sender` | `listSenders()` の外部 sender（macOS は Syphon、Windows は Spout）。label は `appName` があれば `name (appName)` です。同じ sender・同じ `flipY` の接続は `createSharedTextureReceiver` を 1 つ共有します。`flipY` を省くと receiver に渡さないので、receiver のプラットフォーム既定（macOS は反転、Windows は何もしない）が使われます。省いた接続どうしだけが共有し、明示した `true` / `false` とは共有しません。fps とエラーはつながっている全接続に届き、最後の接続の dispose で receiver も dispose されます。plugin の `dispose()` は全 receiver を解放し、残っている handle をすべて外します（`active` は `false` になり、後から dispose しても何もしません）。`pollIntervalMs` の既定は 8 です。 |
+| `createSenderFrameSource({ pollIntervalMs? })` | `sender:` / `sender` | `listSenders()` の外部 sender（macOS は Syphon、Windows は Spout）。label は `appName` があれば `name (appName)` です。同じ sender・同じ `flipY` の接続は `createSharedTextureReceiver` を 1 つ共有します。`flipY` を省くと receiver に渡さないので、receiver のプラットフォーム既定（macOS は反転、Windows は何もしない）が使われます。省いた接続どうしだけが共有し、明示した `true` / `false` とは共有しません。fps とエラーはつながっている全接続に届き、最後の接続の dispose で receiver も dispose されます。plugin の `dispose()` は全 receiver を解放し、残っている handle をすべて外します（`active` は `false` になり、後から dispose しても何もしません）。`pollIntervalMs` の既定は 8 です。`onFps` / `onError` の callback が throw しても、`onStatus` と同じくログに出して握りつぶすので、他の接続には届きます。receiver の circuit breaker が receiver を止めると、つながっている全接続の `onError` に `ReceiverStoppedError` が届き、接続はそのまま残ります。同じ sender・同じ `flipY` への次の `connect` で receiver はもう一度 start します。sender への最初の `connect` で `forwardFrames` が throw すると、`connect` はそのエラーを投げ直し、そのために作った receiver は dispose されるので、何も登録に残りません。 |
 
 `createSenderFrameSourceWith(deps, options?)`（上級者向け）は、依存を注入できる `createSenderFrameSource` です。DI の形は [`createTextureBridgeWith`](#createtexturebridgewithdeps上級者向け) と同じです。`createSenderFrameSource` は、実際の `listSenders` / `createSharedTextureReceiver` に束縛した `createSenderFrameSourceWith` にすぎません。テストや組み込み側は、sender の一覧取得と receiver の生成をテストダブルに差し替えられます。
 
