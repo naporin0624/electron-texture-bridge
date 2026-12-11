@@ -75,6 +75,15 @@ jobs:
       - name: Build native addon
         run: pnpm build:native
 
+      # `napi build --dts` rewrote index.d.ts from the Rust doc comments. No
+      # #[napi] export is OS-gated, so the macOS output is the committed file.
+      - name: Check native typings are up to date
+        run: |
+          if ! git diff --exit-code -- packages/native/index.d.ts; then
+            echo "::error file=packages/native/index.d.ts::index.d.ts is stale. Run pnpm build:native on macOS and commit packages/native/index.d.ts."
+            exit 1
+          fi
+
       - name: Example typecheck
         run: pnpm --filter @napolab/texture-bridge-example typecheck
 

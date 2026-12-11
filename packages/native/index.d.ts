@@ -173,6 +173,10 @@ export declare class TextureSender {
    * - `width`: Texture width in pixels
    * - `height`: Texture height in pixels
    * - `bytes_per_row`: Optional stride in bytes. Defaults to width * 4 if not provided.
+   *
+   * Throws (before touching native code) when width or height is 0, when
+   * `bytes_per_row` is smaller than `width * 4`, or when `data` is shorter
+   * than `bytes_per_row * (height - 1) + width * 4` bytes.
    */
   sendRgbaBuffer(data: Buffer, width: number, height: number, bytesPerRow?: number | undefined | null): void
   /** Get the current platform name. */
