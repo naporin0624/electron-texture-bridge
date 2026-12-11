@@ -816,6 +816,33 @@ describe("SharedTextureReceiverBridge.forwardFrames (fan-out)", () => {
     bridge.dispose();
   });
 
+  it("counts a frame delivered to two targets as one fps tick", async () => {
+    vi.setSystemTime(0);
+    const a = makeTarget();
+    const b = makeTarget();
+    autoResolveFrames.add(a.mainFrame);
+    autoResolveFrames.add(b.mainFrame);
+    const fps = vi.fn();
+    const bridge = createSharedTextureReceiver({ senderName: "test", mode: "push" });
+    bridge.on("fps", fps);
+    bridge.forwardFrames(a.webContents);
+    bridge.forwardFrames(b.webContents);
+    bridge.start();
+    const push = capturedCallback();
+
+    push(makeFrame(0x1));
+    await flushPromises();
+    vi.setSystemTime(1000);
+    push(makeFrame(0x2));
+    await flushPromises();
+
+    expect(sendsTo(a)).toHaveLength(2);
+    expect(sendsTo(b)).toHaveLength(2);
+    expect(fps.mock.calls).toEqual([[2]]);
+
+    bridge.dispose();
+  });
+
   // -- registration lifecycle --------------------------------------------------
 
   it("returns an inert handle after the receiver is disposed", () => {

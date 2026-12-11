@@ -1,5 +1,5 @@
 import { EventEmitter } from "events";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Mock Electron and the native core so we can import bridge.ts in node tests.
 // `buildBrowserWindowOptions` is a pure function, but the module-level
@@ -459,6 +459,64 @@ describe("TextureBridgeImpl.handlePaint — frameDropped", () => {
 
     expect(sendFrame).toHaveBeenCalledTimes(1);
     expect(sendFrame).toHaveBeenCalledWith(texture);
+  });
+});
+
+describe("TextureBridgeImpl.handlePaint — fps", () => {
+  const makeBridge = () =>
+    new TextureBridgeImpl(new BrowserWindow(), new TextureSender("t", 16, 9), null, baseOpts);
+
+  const makeTexture = () => ({
+    textureInfo: {
+      pixelFormat: "bgra" as const,
+      codedSize: { width: 16, height: 9 },
+      visibleRect: { x: 0, y: 0, width: 16, height: 9 },
+      handle: {},
+    },
+    release: vi.fn(),
+  });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("emits 'fps' once per second with the measured value", () => {
+    const bridge = makeBridge();
+    const fps = vi.fn();
+    bridge.on("fps", fps);
+
+    for (const _ of Array.from({ length: 29 })) {
+      bridge.handlePaint({ texture: makeTexture() });
+    }
+    expect(fps).not.toHaveBeenCalled();
+
+    vi.setSystemTime(1000);
+    bridge.handlePaint({ texture: makeTexture() });
+    bridge.handlePaint({ texture: makeTexture() });
+
+    expect(fps.mock.calls).toEqual([[30]]);
+  });
+
+  it("does not tick fps for a paint during which the bridge was disposed", () => {
+    const bridge = makeBridge();
+    const fps = vi.fn();
+    bridge.on("fps", fps);
+    // Keep a listener past dispose()'s removeAllListeners() to observe a late emit.
+    const emit = vi.spyOn(bridge, "emit");
+    sendMock.mockImplementation(() => {
+      bridge.dispose();
+      return undefined;
+    });
+
+    vi.setSystemTime(1000);
+    bridge.handlePaint({ texture: makeTexture() });
+
+    expect(emit.mock.calls.map(([event]) => event)).not.toContain("fps");
   });
 });
 
