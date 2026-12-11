@@ -13,6 +13,7 @@
     2. review agent に review させる
     3. review agent の判定が ready なら、PR 作成・CI 通過確認のうえ merge まで自動で進めてよい
     4. ready でなければ指摘を直して 1 からやり直す。判断に迷う指摘や要件の変更が絡むものは私に確認すること
+    5. merge されたら（`gh pr view` が `MERGED` を返してから）その PR の worktree・local branch・remote branch を消すこと。手順は `.claude/skills/cleaning-up-merged-branches/SKILL.md`。ストレージを節約するため、残っている merge 済みのものもあわせて消す
 - review で繰り返し受けた内容は rules, skills にすることで永続化して
     - review の内容はまず memory に記憶して繰り返し指摘されるものは skills にすること
 - electron app を起動したら必ず process kill すること
