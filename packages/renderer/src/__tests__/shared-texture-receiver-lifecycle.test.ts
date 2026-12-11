@@ -305,6 +305,21 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     bridge.dispose();
   });
 
+  it("leaves no poll timer behind after stop()", () => {
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "poll",
+      pollIntervalMs: 10,
+    });
+    bridge.start();
+    expect(vi.getTimerCount()).toBe(1);
+
+    bridge.stop();
+
+    expect(vi.getTimerCount()).toBe(0);
+    bridge.dispose();
+  });
+
   it("counts FPS from zero after a restart", async () => {
     const target = makeTarget();
     autoResolveFrames.add(target.mainFrame);
