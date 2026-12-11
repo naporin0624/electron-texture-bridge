@@ -1,0 +1,296 @@
+// Model of `TextureReceiver`'s push lifecycle in packages/native/src/lib.rs
+// (with the pure reducer in packages/native/src/receiver_phase.rs):
+//
+//   ReceiverPhase = Polling | Pushing(sub) | Stopped
+//   ReceiverEvent = Subscribe | Unsubscribe | Subscribed | Stop
+//   teardown effects, in order: ClearCallback → AbortTsfn → CloseCell → DestroyNative
+//
+// The reducer assigns the next phase first; the driver then runs the effects
+// one by one (`advance`). The native push thread (`push`) may run between any
+// two effects, but `set_frame_callback(None)` and `destroy()` are barriers:
+// once they return, no sink call is running or can start (the C side takes
+// the callback mutex / joins the push worker). JS-thread work (`consume`, a
+// public call) cannot interleave with a public call's effects.
+//
+// The pending cell shared with the push thread is `Open(handles) | Closed`.
+// A push into a Closed cell closes its own handle; a failed `tsfn.call`
+// takes the handle back out of the cell before closing it.
+//
+//   invariant                      | correct | bug module
+//   -------------------------------+---------+-----------------------------------
+//   everyHandleClosedOnce (leak)   | holds   | bugDrainBeforeAbortNoClosedCell
+//   everyHandleClosedOnce (double) | holds   | bugCloseWithoutTake
+//   noSinkAfterStop                | holds   | bugStopLeavesSink
+//   noSubscriptionWithoutReceiver  | holds   | bugDestroyFirst
+//   destroyAfterTeardown           | holds   | bugDestroyFirst
+//
+// Holds (expect "[ok] No violation found"):
+//   for inv in everyHandleClosedOnce noSinkAfterStop noSubscriptionWithoutReceiver destroyAfterTeardown; do
+//     pnpm exec quint run specs/texture_receiver_push.qnt --main=correct \
+//       --invariant=$inv --max-steps=12 --max-samples=30000 --seed=1; done
+//
+// Violated (expect "[violation] Found an issue"):
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugDrainBeforeAbortNoClosedCell --invariant=everyHandleClosedOnce --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugCloseWithoutTake --invariant=everyHandleClosedOnce --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugStopLeavesSink --invariant=noSinkAfterStop --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugDestroyFirst --invariant=noSubscriptionWithoutReceiver --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugDestroyFirst --invariant=destroyAfterTeardown --max-steps=12 --max-samples=30000 --seed=1
+module texture_receiver_push {
+  // Retire drains the pending cell before aborting the TSFN and clearing the
+  // callback. Correct: false (clear → abort → close).
+  const DRAIN_BEFORE_ABORT: bool
+  // CloseCell switches the cell to Closed. False: it leaves an empty Open cell
+  // (the old `Vec<u64>` + no state). Correct: true.
+  const CLOSED_CELL: bool
+  // A failed `tsfn.call` takes the handle back out of the cell before closing
+  // it. Correct: true.
+  const TAKE_BEFORE_CLOSE: bool
+  // stop() clears the native callback and destroys the native receiver.
+  // False: it only aborts the TSFN and closes the cell, leaving the native
+  // side to `Drop`. Correct: true.
+  const STOP_DESTROYS: bool
+  // stop() destroys the native receiver before retiring the subscription (the
+  // old field-drop-order reliance). Correct: false.
+  const DESTROY_FIRST: bool
+
+  pure val NONE = -1
+  pure val MAX_SUBS = 2
+  pure val MAX_HANDLES = 4
+  pure val SUBS = 0.to(MAX_SUBS - 1)
+  pure val HANDLES = 0.to(MAX_HANDLES - 1)
+
+  type ReceiverPhase = Polling | Pushing(int) | Stopped
+  type Cell = Open(Set[int]) | Closed
+  type Effect = ClearCallback(int) | AbortTsfn(int) | CloseCell(int) | Install(int) | DestroyNative
+
+  type State = {
+    phase: ReceiverPhase,
+    effects: List[Effect], // the current public call's effects not yet run
+    sink: int, // subscription the native callback feeds (NONE = cleared)
+    nativeAlive: bool,
+    tsfnAlive: int -> bool,
+    cells: int -> Cell,
+    nextSub: int,
+    nextHandle: int,
+    // ghosts
+    closedCount: int -> int,
+    consumed: Set[int],
+    pushedAfterStop: bool,
+    destroyedBeforeTeardown: bool,
+  }
+
+  var s: State
+
+  pure def quiet(st: State): bool = st.effects.length() == 0
+
+  pure def stopReturned(st: State): bool = match st.phase {
+    | Stopped => quiet(st)
+    | Polling => false
+    | Pushing(_) => false
+  }
+
+  // ---- reducer: next phase + ordered effects ----
+
+  pure def retireEffects(sub: int): List[Effect] =
+    if (DRAIN_BEFORE_ABORT) [CloseCell(sub), AbortTsfn(sub), ClearCallback(sub)]
+    else [ClearCallback(sub), AbortTsfn(sub), CloseCell(sub)]
+
+  pure def destroyEffects: List[Effect] = if (STOP_DESTROYS) [DestroyNative] else []
+
+  pure def subscribeEffects(phase: ReceiverPhase, sub: int): List[Effect] = match phase {
+    | Polling => [Install(sub)]
+    | Pushing(old) => retireEffects(old).concat([Install(sub)])
+    | Stopped => []
+  }
+
+  pure def unsubscribeEffects(phase: ReceiverPhase): List[Effect] = match phase {
+    | Polling => []
+    | Pushing(old) => retireEffects(old)
+    | Stopped => []
+  }
+
+  pure def stopEffects(phase: ReceiverPhase): List[Effect] = match phase {
+    | Polling => destroyEffects
+    | Pushing(sub) =>
+      if (not(STOP_DESTROYS)) [AbortTsfn(sub), CloseCell(sub)]
+      else if (DESTROY_FIRST) destroyEffects.concat(retireEffects(sub))
+      else retireEffects(sub).concat(destroyEffects)
+    | Stopped => []
+  }
+
+  // ---- effects (driver) ----
+
+  pure def closeHandle(st: State, h: int): State =
+    { ...st, closedCount: st.closedCount.setBy(h, n => n + 1) }
+
+  pure def closeAll(st: State, hs: Set[int]): State = hs.fold(st, (acc, h) => closeHandle(acc, h))
+
+  pure def isOpen(c: Cell): bool = match c {
+    | Open(_) => true
+    | Closed => false
+  }
+
+  pure def runEffect(st: State, e: Effect): State = match e {
+    | ClearCallback(sub) => if (st.sink == sub) { ...st, sink: NONE } else st
+    | AbortTsfn(sub) => { ...st, tsfnAlive: st.tsfnAlive.set(sub, false) }
+    | CloseCell(sub) => match st.cells.get(sub) {
+      | Open(hs) => closeAll({ ...st, cells: st.cells.set(sub, if (CLOSED_CELL) Closed else Open(Set())) }, hs)
+      | Closed => st
+    }
+    | Install(sub) => {
+      ...st,
+      sink: sub,
+      tsfnAlive: st.tsfnAlive.set(sub, true),
+      cells: st.cells.set(sub, Open(Set())),
+    }
+    | DestroyNative => {
+      ...st,
+      nativeAlive: false,
+      sink: NONE,
+      destroyedBeforeTeardown: st.destroyedBeforeTeardown
+        or SUBS.exists(sub => st.tsfnAlive.get(sub) or isOpen(st.cells.get(sub))),
+    }
+  }
+
+  // ---- native push thread ----
+
+  // `callOk`: `tsfn.call(NonBlocking)` can fail even on a live TSFN (closing
+  // env, queue refused), not only after abort.
+  pure def pushFrame(st: State, callOk: bool): State = {
+    val h = st.nextHandle
+    val sub = st.sink
+    val st1 = { ...st, nextHandle: h + 1, pushedAfterStop: st.pushedAfterStop or stopReturned(st) }
+    match st1.cells.get(sub) {
+      | Closed => closeHandle(st1, h)
+      | Open(hs) =>
+        if (st1.tsfnAlive.get(sub) and callOk) { ...st1, cells: st1.cells.set(sub, Open(hs.union(Set(h)))) }
+        else if (TAKE_BEFORE_CLOSE) closeHandle(st1, h)
+        else closeHandle({ ...st1, cells: st1.cells.set(sub, Open(hs.union(Set(h)))) }, h)
+    }
+  }
+
+  pure def queuedIn(c: Cell, h: int): bool = match c {
+    | Open(hs) => hs.contains(h)
+    | Closed => false
+  }
+
+  pure def without(c: Cell, h: int): Cell = match c {
+    | Open(hs) => Open(hs.exclude(Set(h)))
+    | Closed => Closed
+  }
+
+  // ---- actions ----
+
+  action init = s' = {
+    phase: Polling,
+    effects: [],
+    sink: NONE,
+    nativeAlive: true,
+    tsfnAlive: SUBS.mapBy(_ => false),
+    cells: SUBS.mapBy(_ => Closed),
+    nextSub: 0,
+    nextHandle: 0,
+    closedCount: HANDLES.mapBy(_ => 0),
+    consumed: Set(),
+    pushedAfterStop: false,
+    destroyedBeforeTeardown: false,
+  }
+
+  action subscribe = all {
+    quiet(s),
+    s.nextSub < MAX_SUBS,
+    match s.phase {
+      | Polling => true
+      | Pushing(_) => true
+      | Stopped => false
+    },
+    s' = { ...s, phase: Pushing(s.nextSub), effects: subscribeEffects(s.phase, s.nextSub), nextSub: s.nextSub + 1 },
+  }
+
+  action unsubscribe = all {
+    quiet(s),
+    match s.phase {
+      | Polling => false
+      | Pushing(_) => true
+      | Stopped => false
+    },
+    s' = { ...s, phase: Polling, effects: unsubscribeEffects(s.phase) },
+  }
+
+  // stop() and Drop share this path; stop on a stopped receiver is a no-op.
+  action stop = all {
+    quiet(s),
+    s' = { ...s, phase: Stopped, effects: stopEffects(s.phase) },
+  }
+
+  action advance = all {
+    s.effects.length() > 0,
+    s' = runEffect({ ...s, effects: s.effects.tail() }, s.effects.head()),
+  }
+
+  action push = {
+    nondet callOk = Set(true, false).oneOf()
+    all {
+      s.sink != NONE,
+      s.nextHandle < MAX_HANDLES,
+      s' = pushFrame(s, callOk),
+    }
+  }
+
+  action consume = {
+    nondet sub = SUBS.oneOf()
+    nondet h = HANDLES.oneOf()
+    all {
+      quiet(s),
+      s.tsfnAlive.get(sub),
+      queuedIn(s.cells.get(sub), h),
+      s' = { ...s, cells: s.cells.set(sub, without(s.cells.get(sub), h)), consumed: s.consumed.union(Set(h)) },
+    }
+  }
+
+  action step = any { subscribe, unsubscribe, stop, advance, push, consume }
+
+  // ---- invariants ----
+
+  // No handle is closed twice or both handed to JS and closed; once stop()
+  // has returned, every pushed handle is either JS's or closed.
+  val everyHandleClosedOnce = and {
+    HANDLES.forall(h => s.closedCount.get(h) <= 1),
+    s.consumed.forall(h => s.closedCount.get(h) == 0),
+    stopReturned(s) implies HANDLES.forall(h =>
+      h >= s.nextHandle or s.consumed.contains(h) or s.closedCount.get(h) == 1
+    ),
+  }
+
+  // After stop() returns the sink is cleared and no frame is pushed.
+  val noSinkAfterStop = and {
+    not(s.pushedAfterStop),
+    stopReturned(s) implies s.sink == NONE,
+  }
+
+  // A live TSFN always has a live native receiver behind it.
+  val noSubscriptionWithoutReceiver = SUBS.forall(sub => s.tsfnAlive.get(sub) implies s.nativeAlive)
+
+  // The native receiver is destroyed only after every subscription is retired.
+  val destroyAfterTeardown = not(s.destroyedBeforeTeardown)
+}
+
+module correct {
+  import texture_receiver_push(DRAIN_BEFORE_ABORT = false, CLOSED_CELL = true, TAKE_BEFORE_CLOSE = true, STOP_DESTROYS = true, DESTROY_FIRST = false).*
+}
+
+module bugDrainBeforeAbortNoClosedCell {
+  import texture_receiver_push(DRAIN_BEFORE_ABORT = true, CLOSED_CELL = false, TAKE_BEFORE_CLOSE = true, STOP_DESTROYS = true, DESTROY_FIRST = false).*
+}
+
+module bugCloseWithoutTake {
+  import texture_receiver_push(DRAIN_BEFORE_ABORT = false, CLOSED_CELL = true, TAKE_BEFORE_CLOSE = false, STOP_DESTROYS = true, DESTROY_FIRST = false).*
+}
+
+module bugStopLeavesSink {
+  import texture_receiver_push(DRAIN_BEFORE_ABORT = false, CLOSED_CELL = true, TAKE_BEFORE_CLOSE = true, STOP_DESTROYS = false, DESTROY_FIRST = false).*
+}
+
+module bugDestroyFirst {
+  import texture_receiver_push(DRAIN_BEFORE_ABORT = false, CLOSED_CELL = true, TAKE_BEFORE_CLOSE = true, STOP_DESTROYS = true, DESTROY_FIRST = true).*
+}
