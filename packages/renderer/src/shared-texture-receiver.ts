@@ -594,6 +594,8 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
         replaceSlotPending(slot, shared);
         continue;
       }
+      // Defensive: an idle target holds no queued frame (#165), but if one
+      // ever did, it must not be sent after this newer frame (#115).
       dropSlotPending(slot);
       void this._deliverTo(slot, shared.retain());
     }
@@ -622,6 +624,11 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
    * reference on `shared` for the duration of the send and releases it on
    * every outcome — including after dispose. Then hands the now-idle target
    * its next frame (latest-wins).
+   *
+   * Consuming the outcome runs user code (`"error"` / `"fps"` listeners, or
+   * an `"error"` emit with no listener, which throws). The hand-off runs
+   * even if that throws, so the target's queued frame is not stranded; the
+   * throw still rejects this call, exactly as before (#165).
    */
   private async _deliverTo(slot: TargetSlot, shared: SharedImport): Promise<void> {
     slot.inFlight = true;
@@ -631,8 +638,11 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
 
     if (this._disposed) return;
 
-    this._settleSend(slot, shared, sent);
-    this._deliverNext(slot);
+    try {
+      this._settleSend(slot, shared, sent);
+    } finally {
+      this._deliverNext(slot);
+    }
   }
 
   /**

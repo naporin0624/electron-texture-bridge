@@ -206,6 +206,30 @@ const throwImportFailure = (): never => {
   throw new Error("import failed");
 };
 
+/**
+ * Run `settle` (which makes a listener throw while a send's outcome is
+ * consumed) and return the unhandled rejections it caused.
+ */
+const settleWithRejections = async (settle: () => void): Promise<readonly unknown[]> => {
+  const rejections = captureUnhandledRejections();
+  try {
+    settle();
+    await flushPromises();
+    await nextMacrotask();
+  } finally {
+    rejections.restore();
+  }
+  return rejections.reasons;
+};
+
+/** Push frames 1 and 2 so a busy primary queues import #1 while an idle forward takes it. */
+const queueSecondFrameOnPrimary = async (push: (frame: MockFrame) => void): Promise<void> => {
+  push(makeFrame(0x1));
+  await flushPromises();
+  push(makeFrame(0x2));
+  await flushPromises();
+};
+
 const originalPlatform = process.platform;
 const setPlatform = (p: NodeJS.Platform) => {
   Object.defineProperty(process, "platform", { value: p, configurable: true });
@@ -397,11 +421,9 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     bridge.dispose();
   });
 
-  it("drops an idle target's stale queued frame when a newer frame fans out", async () => {
-    // A send outcome whose consumer throws (here: a failed primary send with
-    // no "error" listener) skips the hand-off of the target's queued frame
-    // (#165), leaving the target idle with frame 2 queued. The next frame
-    // must replace it, not be followed by it.
+  // -- a throwing listener does not strand a queued frame (#165) ---------------
+
+  it("sends the primary's queued frame, then a newer one, after a failed send with no 'error' listener", async () => {
     const primary = makeTarget();
     const extra = makeTarget();
     autoResolveFrames.add(extra.mainFrame);
@@ -413,30 +435,80 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     bridge.forwardFrames(extra.webContents);
     bridge.start();
     const push = capturedCallback();
-    const rejections = captureUnhandledRejections();
-    try {
-      push(makeFrame(0x1));
-      await flushPromises();
-      push(makeFrame(0x2)); // primary busy: queues 2
-      await flushPromises();
-      sendAt(sendsTo(primary), 0).reject(new Error("send failed"));
-      await flushPromises();
-      await nextMacrotask();
-    } finally {
-      rejections.restore();
-    }
-    expect(rejections.reasons).toHaveLength(1);
-    // With no "error" listener, EventEmitter rethrows the failed send's error itself.
-    expect(rejections.reasons[0]).toBeInstanceOf(TextureDeliveryError);
-    expect(rejections.reasons[0]).toMatchObject({ message: "send failed" });
+    await queueSecondFrameOnPrimary(push);
 
-    push(makeFrame(0x3));
+    const reasons = await settleWithRejections(() => {
+      sendAt(sendsTo(primary), 0).reject(new Error("send failed"));
+    });
+    // With no "error" listener, EventEmitter rethrows the failed send's error
+    // itself; it still surfaces, but no longer strands the queued frame.
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toBeInstanceOf(TextureDeliveryError);
+    expect(reasons[0]).toMatchObject({ message: "send failed" });
+    expect(sendsTo(primary).map((call) => call.imported.id)).toEqual([0, 1]);
+
+    push(makeFrame(0x3)); // primary busy with frame 2: queues 3
     await flushPromises();
     sendAt(sendsTo(primary), 1).resolve();
     await flushPromises();
 
-    expect(sendsTo(primary).map((call) => call.imported.id)).toEqual([0, 2]);
+    expect(sendsTo(primary).map((call) => call.imported.id)).toEqual([0, 1, 2]);
+    bridge.dispose();
     expect(importedAt(1).release).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the primary's queued frame when the 'error' listener throws", async () => {
+    const primary = makeTarget();
+    const extra = makeTarget();
+    autoResolveFrames.add(extra.mainFrame);
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: primary.webContents,
+    });
+    const listenerError = new Error("error listener failed");
+    bridge.on("error", () => {
+      throw listenerError;
+    });
+    bridge.forwardFrames(extra.webContents);
+    bridge.start();
+    await queueSecondFrameOnPrimary(capturedCallback());
+
+    const reasons = await settleWithRejections(() => {
+      sendAt(sendsTo(primary), 0).reject(new Error("send failed"));
+    });
+
+    expect(reasons).toEqual([listenerError]);
+    expect(sendsTo(primary).map((call) => call.imported.id)).toEqual([0, 1]);
+    bridge.dispose();
+  });
+
+  it("sends the primary's queued frame when the 'fps' listener throws", async () => {
+    vi.setSystemTime(0);
+    const primary = makeTarget();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: primary.webContents,
+    });
+    const listenerError = new Error("fps listener failed");
+    bridge.on("fps", () => {
+      throw listenerError;
+    });
+    // A forward with no main frame is skipped at once and never marks a frame
+    // delivered, so the primary's send is the one that ticks fps — and the
+    // forward stays idle, so frame 2 fans out while the primary queues it.
+    bridge.forwardFrames(makeFramelessTarget());
+    bridge.start();
+    await queueSecondFrameOnPrimary(capturedCallback());
+    vi.setSystemTime(1000);
+
+    const reasons = await settleWithRejections(() => {
+      sendAt(sendsTo(primary), 0).resolve();
+    });
+
+    expect(reasons).toEqual([listenerError]);
+    expect(sendsTo(primary).map((call) => call.imported.id)).toEqual([0, 1]);
     bridge.dispose();
   });
 
