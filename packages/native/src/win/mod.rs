@@ -151,7 +151,9 @@ mod tests {
     fn pick(src_w: u32, src_h: u32, max_w: u32, max_h: u32, levels: u32) -> (u32, u32, u32) {
         let (mut level, mut w, mut h) = (0u32, 0u32, 0u32);
         unsafe {
-            ffi::spout_preview_pick_mip(src_w, src_h, max_w, max_h, levels, &mut level, &mut w, &mut h)
+            ffi::spout_preview_pick_mip(
+                src_w, src_h, max_w, max_h, levels, &mut level, &mut w, &mut h,
+            )
         };
         (level, w, h)
     }
@@ -358,7 +360,9 @@ mod tests {
         // sender map.
         let deadline = Instant::now() + Duration::from_secs(5);
         let (pixels, width, height) = loop {
-            sender.send(source.raw_handle()).expect("send shared texture via Spout");
+            sender
+                .send(source.raw_handle())
+                .expect("send shared texture via Spout");
             match receiver.receive_rgba() {
                 Ok(Some(received)) => break received,
                 Ok(None) | Err(_) if Instant::now() < deadline => {
@@ -395,13 +399,8 @@ mod tests {
         const WIDTH: u32 = 64;
         const HEIGHT: u32 = 32;
         let pixels = vec![0x7f; (WIDTH * HEIGHT) as usize];
-        let source = SharedSourceTexture::with_format(
-            &pixels,
-            WIDTH,
-            HEIGHT,
-            DXGI_FORMAT_R8_UNORM,
-            1,
-        );
+        let source =
+            SharedSourceTexture::with_format(&pixels, WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, 1);
 
         let name = "etb-receive-rgba-format-test";
         let sender = Sender::new(name, WIDTH, HEIGHT).expect("create Spout sender");
@@ -413,7 +412,9 @@ mod tests {
         // never hand back a frame.
         let deadline = Instant::now() + Duration::from_secs(5);
         let error = loop {
-            sender.send(source.raw_handle()).expect("send R8 texture via Spout");
+            sender
+                .send(source.raw_handle())
+                .expect("send R8 texture via Spout");
             let result = receiver.receive_rgba();
             if let Ok(Some((_, w, h))) = result {
                 panic!("received a {w}x{h} frame from an R8_UNORM sender");
@@ -470,7 +471,9 @@ mod tests {
         // keep sending and polling until the callback has fired.
         let deadline = Instant::now() + Duration::from_secs(5);
         let (pixels, width, height) = loop {
-            sender.send(source.raw_handle()).expect("send shared texture via Spout");
+            sender
+                .send(source.raw_handle())
+                .expect("send shared texture via Spout");
             sender.poll_preview();
             if let Some(preview) = latest.lock().unwrap().take() {
                 break preview;

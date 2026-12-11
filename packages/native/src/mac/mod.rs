@@ -187,7 +187,8 @@ mod tests {
 
     impl TestSurface {
         fn split(width: u32, height: u32, top: u32, bottom: u32) -> Self {
-            let ptr = unsafe { ffi::syphon_debug_create_split_iosurface(width, height, top, bottom) };
+            let ptr =
+                unsafe { ffi::syphon_debug_create_split_iosurface(width, height, top, bottom) };
             assert!(!ptr.is_null(), "create test IOSurface");
             Self(ptr)
         }
@@ -252,16 +253,28 @@ mod tests {
     fn preview_delivers_upright_rgba_bytes_fitted_to_the_bounds() {
         let mut sender = Sender::new("etb-preview-orientation-test").expect("create sender");
         let (cb, rx) = preview_channel();
-        sender.set_preview(160, 160, Some(cb)).expect("enable preview");
+        sender
+            .set_preview(160, 160, Some(cb))
+            .expect("enable preview");
 
         let surface = TestSurface::split(640, 360, bgra(255, 0, 0, 255), bgra(0, 0, 255, 255));
         sender.send_surface(surface.addr(), 640, 360).expect("send");
 
-        let frame = rx.recv_timeout(Duration::from_secs(5)).expect("preview frame");
+        let frame = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("preview frame");
         assert_eq!((frame.1, frame.2), (160, 90));
         assert_eq!(frame.0.len(), 160 * 90 * 4);
-        assert_eq!(pixel(&frame, 80, 5), [255, 0, 0, 255], "top row must be red");
-        assert_eq!(pixel(&frame, 80, 84), [0, 0, 255, 255], "bottom row must be blue");
+        assert_eq!(
+            pixel(&frame, 80, 5),
+            [255, 0, 0, 255],
+            "top row must be red"
+        );
+        assert_eq!(
+            pixel(&frame, 80, 84),
+            [0, 0, 255, 255],
+            "bottom row must be blue"
+        );
         assert_eq!(pixel(&frame, 0, 0), [255, 0, 0, 255]);
         assert_eq!(pixel(&frame, 159, 89), [0, 0, 255, 255]);
     }
@@ -270,17 +283,27 @@ mod tests {
     fn preview_follows_a_source_resize() {
         let mut sender = Sender::new("etb-preview-resize-test").expect("create sender");
         let (cb, rx) = preview_channel();
-        sender.set_preview(384, 216, Some(cb)).expect("enable preview");
+        sender
+            .set_preview(384, 216, Some(cb))
+            .expect("enable preview");
 
         let landscape = TestSurface::split(1920, 1080, bgra(0, 255, 0, 255), bgra(0, 255, 0, 255));
-        sender.send_surface(landscape.addr(), 1920, 1080).expect("send");
-        let first = rx.recv_timeout(Duration::from_secs(5)).expect("first preview");
+        sender
+            .send_surface(landscape.addr(), 1920, 1080)
+            .expect("send");
+        let first = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("first preview");
         assert_eq!((first.1, first.2), (384, 216));
         assert_eq!(pixel(&first, 10, 10), [0, 255, 0, 255]);
 
         let portrait = TestSurface::split(1080, 1920, bgra(255, 255, 255, 255), bgra(0, 0, 0, 255));
-        sender.send_surface(portrait.addr(), 1080, 1920).expect("send");
-        let second = rx.recv_timeout(Duration::from_secs(5)).expect("second preview");
+        sender
+            .send_surface(portrait.addr(), 1080, 1920)
+            .expect("send");
+        let second = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("second preview");
         assert_eq!((second.1, second.2), (122, 216));
         assert_eq!(pixel(&second, 60, 2), [255, 255, 255, 255]);
         assert_eq!(pixel(&second, 60, 213), [0, 0, 0, 255]);
@@ -290,7 +313,9 @@ mod tests {
     fn disabled_preview_never_calls_back() {
         let mut sender = Sender::new("etb-preview-disable-test").expect("create sender");
         let (cb, rx) = preview_channel();
-        sender.set_preview(64, 64, Some(cb)).expect("enable preview");
+        sender
+            .set_preview(64, 64, Some(cb))
+            .expect("enable preview");
         sender.set_preview(0, 0, None).expect("disable preview");
 
         let surface = TestSurface::split(128, 128, bgra(1, 2, 3, 255), bgra(1, 2, 3, 255));
@@ -317,9 +342,13 @@ mod tests {
             let mut sender =
                 Sender::new(&format!("etb-preview-drop-test-{i}")).expect("create sender");
             let (cb, _rx) = preview_channel();
-            sender.set_preview(320, 180, Some(cb)).expect("enable preview");
+            sender
+                .set_preview(320, 180, Some(cb))
+                .expect("enable preview");
             for _ in 0..3 {
-                sender.send_surface(surface.addr(), 1280, 720).expect("send");
+                sender
+                    .send_surface(surface.addr(), 1280, 720)
+                    .expect("send");
             }
             drop(sender);
         }
@@ -338,15 +367,23 @@ mod tests {
                 Sender::new(&format!("etb-preview-swap-test-{i}")).expect("create sender");
             let (cb_a, rx_a) = preview_channel();
             let (cb_b, rx_b) = preview_channel();
-            sender.set_preview(320, 180, Some(cb_a)).expect("enable preview a");
+            sender
+                .set_preview(320, 180, Some(cb_a))
+                .expect("enable preview a");
             for _ in 0..3 {
-                sender.send_surface(surface.addr(), 1280, 720).expect("send");
+                sender
+                    .send_surface(surface.addr(), 1280, 720)
+                    .expect("send");
             }
-            sender.set_preview(320, 180, Some(cb_b)).expect("swap to preview b");
+            sender
+                .set_preview(320, 180, Some(cb_b))
+                .expect("swap to preview b");
             // Everything `a` will ever get has arrived by now.
             let a_before = rx_a.try_iter().count();
             for _ in 0..3 {
-                sender.send_surface(surface.addr(), 1280, 720).expect("send");
+                sender
+                    .send_surface(surface.addr(), 1280, 720)
+                    .expect("send");
             }
             drop(sender); // drains every in-flight publish
             assert_eq!(
@@ -366,7 +403,9 @@ mod tests {
         let mut sender = Sender::new("etb-preview-refused-test").expect("create sender");
         let (cb_a, rx_a) = preview_channel();
         let (cb_b, _rx_b) = preview_channel();
-        sender.set_preview(64, 64, Some(cb_a)).expect("enable preview a");
+        sender
+            .set_preview(64, 64, Some(cb_a))
+            .expect("enable preview a");
         assert!(sender.set_preview(0, 64, Some(cb_b)).is_err());
         sender.set_preview(0, 0, None).expect("detach");
 
@@ -383,7 +422,9 @@ mod tests {
         let mut sender = Sender::new("etb-preview-poll-test").expect("create sender");
         assert!(!sender.poll_preview());
         let (cb, _rx) = preview_channel();
-        sender.set_preview(64, 64, Some(cb)).expect("enable preview");
+        sender
+            .set_preview(64, 64, Some(cb))
+            .expect("enable preview");
         let surface = TestSurface::split(128, 128, bgra(1, 2, 3, 255), bgra(1, 2, 3, 255));
         sender.send_surface(surface.addr(), 128, 128).expect("send");
         assert!(!sender.poll_preview());
@@ -398,15 +439,27 @@ mod tests {
         for _ in 0..5 {
             sender.send_surface(a.addr(), 256, 128).expect("send a");
         }
-        assert_eq!(sender.texture_cache_count(), 1, "same surface reuses one wrapper");
+        assert_eq!(
+            sender.texture_cache_count(),
+            1,
+            "same surface reuses one wrapper"
+        );
 
         sender.send_surface(b.addr(), 256, 128).expect("send b");
-        sender.send_surface(a.addr(), 256, 128).expect("send a again");
+        sender
+            .send_surface(a.addr(), 256, 128)
+            .expect("send a again");
         assert_eq!(sender.texture_cache_count(), 2);
 
         let resized = TestSurface::split(512, 256, bgra(3, 3, 3, 255), bgra(3, 3, 3, 255));
-        sender.send_surface(resized.addr(), 512, 256).expect("send resized");
-        assert_eq!(sender.texture_cache_count(), 1, "a resize retires the old pool");
+        sender
+            .send_surface(resized.addr(), 512, 256)
+            .expect("send resized");
+        assert_eq!(
+            sender.texture_cache_count(),
+            1,
+            "a resize retires the old pool"
+        );
     }
 
     // A capturer pool that is abandoned (renderer reload / crash) must not
@@ -431,7 +484,11 @@ mod tests {
                 sender.send_surface(s.addr(), 64, 64).expect("send new");
             }
         }
-        assert_eq!(sender.texture_cache_count(), 8, "only the live pool stays cached");
+        assert_eq!(
+            sender.texture_cache_count(),
+            8,
+            "only the live pool stays cached"
+        );
     }
 
     #[test]
@@ -490,7 +547,9 @@ mod tests {
 
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let (pixels, width, height) = loop {
-            sender.send_rgba(&frame, WIDTH, HEIGHT, WIDTH * 4).expect("send frame");
+            sender
+                .send_rgba(&frame, WIDTH, HEIGHT, WIDTH * 4)
+                .expect("send frame");
             match receiver.receive_rgba().expect("receive_rgba") {
                 Some(received) => break received,
                 None if std::time::Instant::now() >= deadline => {
