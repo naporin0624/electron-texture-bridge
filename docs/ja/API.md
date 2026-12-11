@@ -482,6 +482,9 @@ self.onmessage = (e: MessageEvent<WorkerMessage>) => {
 `frameDropped` イベントで行っているのと同様に、自前の paint ループでも表面化させてください。
 ネイティブの送信失敗は `TextureSendError`（両パッケージからエクスポートされます）として
 throw されます — メッセージはそのまま保持され、元の throw 値は `error.cause` から参照できます。
+Windows で NT ハンドルが `±Number.MAX_SAFE_INTEGER` の範囲外の場合も、丸めずに `TextureSendError` を
+throw します。このときの `cause` は `NtHandleRangeError`（`RangeError` のサブクラスで、両パッケージから
+エクスポートされます）で、`value: bigint` に範囲外のハンドルが入ります。
 `createTextureBridge` を使っている場合、これらはブリッジの `error` イベントとして表面化するため、
 `instanceof TextureSendError` で判別できます。
 

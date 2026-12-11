@@ -594,7 +594,11 @@ when the frame was dropped. Drops are normal no-ops, not errors — surface them
 in your own paint loop the same way `createTextureBridge` does with its
 `frameDropped` event. Native send failures throw a `TextureSendError`
 (exported from both packages) — the message is preserved and the original
-thrown value is available on `error.cause`. With `createTextureBridge`,
+thrown value is available on `error.cause`. On Windows, an NT handle outside
+`±Number.MAX_SAFE_INTEGER` also throws a `TextureSendError` instead of being
+rounded; its `cause` is an `NtHandleRangeError` (a `RangeError` subclass,
+exported from both packages) whose `value: bigint` holds the rejected handle.
+With `createTextureBridge`,
 these surface on the bridge's `error` event, so you can discriminate with
 `instanceof TextureSendError`.
 
