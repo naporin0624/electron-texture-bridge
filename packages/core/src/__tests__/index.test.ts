@@ -60,6 +60,10 @@ describe("core re-exports", () => {
 
 describe("Symbol.dispose", () => {
   beforeEach(() => {
+    // The patch mutates the native classes' prototypes, which outlive a
+    // single evaluation of ../index. Re-evaluate the mock and ../index so
+    // each test sees only what this evaluation of the patch installed.
+    vi.resetModules();
     mockStop.mockReset();
     mockReceiverStop.mockReset();
   });
