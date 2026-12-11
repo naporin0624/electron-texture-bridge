@@ -27,8 +27,9 @@ const target = placeholder<WebContents>("target");
 const forward = placeholder<FrameForward>("forward");
 const lateForward = placeholder<FrameForward>("late forward");
 const shared = placeholder<SharedReceiver>("shared");
-const a = new SenderConnection(shared, {});
-const b = new SenderConnection(shared, {});
+// Distinct options, so a deep equality on sets still tells `a` from `b`.
+const a = new SenderConnection(shared, { extraArgs: ["a"] });
+const b = new SenderConnection(shared, { extraArgs: ["b"] });
 const failure = new Error("receive failed");
 const forwardOptions = { extraArgs: [1] };
 
@@ -108,19 +109,29 @@ describe("reduceReceiver", () => {
     target,
     options: forwardOptions,
   } as const;
+  const admitB: ReceiverEvent = { kind: "admit", connection: b, forward };
+  const handForwardB = { kind: "hand-forward", connection: b, forward } as const;
   const teardown = [{ kind: "dispose-receiver", receiver }, { kind: "forget" }] as const;
 
   it.each<[string, ReceiverPhase, ReceiverEvent, ReturnType<typeof reduceReceiver>]>([
+    ["forwardWhenIdle", idle, attachB, { next: idle, effects: [forwardB] }],
+    ["forwardWhileReceiving", receivingA, attachB, { next: receivingA, effects: [forwardB] }],
     [
       "startOnFirstAttach",
       idle,
-      attachB,
+      admitB,
       {
         next: { phase: "receiving", receiver, connections: new Set([b]) },
-        effects: [forwardB, { kind: "start", receiver }],
+        effects: [handForwardB, { kind: "start", receiver }],
       },
     ],
-    ["joinWhileReceiving", receivingA, attachB, { next: receivingAB, effects: [forwardB] }],
+    ["joinWhileReceiving", receivingA, admitB, { next: receivingAB, effects: [handForwardB] }],
+    [
+      "refuseAfterRelease",
+      released,
+      admitB,
+      { next: released, effects: [handForwardB, { kind: "sever-connection", connection: b }] },
+    ],
     [
       "refuseWhenReleased",
       released,
@@ -201,7 +212,7 @@ describe("reduceReceiver", () => {
   it("builds a new connection set instead of mutating the old one", () => {
     const before = new Set([a]);
     const state: ReceiverPhase = { phase: "receiving", receiver, connections: before };
-    const joined = reduceReceiver(state, attachB);
+    const joined = reduceReceiver(state, admitB);
     const left = reduceReceiver(
       { phase: "receiving", receiver, connections: new Set([a, b]) },
       {

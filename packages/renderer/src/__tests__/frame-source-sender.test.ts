@@ -37,11 +37,14 @@ type Harness = {
   readonly receivers: FakeReceiver[];
   /** "forward" / "start" in call order, across every receiver */
   readonly calls: string[];
+  /** The next `forwardFrames` call (on any receiver) throws `error` */
+  readonly failNextForward: (error: Error) => void;
 };
 
 const createHarness = (senders: SenderFrameSourceDeps["listSenders"] = () => []): Harness => {
   const receivers: FakeReceiver[] = [];
   const calls: string[] = [];
+  const forwardFailures: Error[] = [];
   const createReceiver = (options: SharedTextureReceiverOptions) => {
     const emitter = new EventEmitter();
     const fake: FakeReceiver = {
@@ -59,6 +62,8 @@ const createHarness = (senders: SenderFrameSourceDeps["listSenders"] = () => [])
       start: fake.start,
       dispose: fake.dispose,
       forwardFrames: (_target: WebContents, forwardOptions?: FrameForwardOptions) => {
+        const failure = forwardFailures.shift();
+        if (failure) throw failure;
         calls.push("forward");
         const forward: FakeForward = { dispose: vi.fn(), active: true };
         fake.forwards.push(forward);
@@ -68,7 +73,14 @@ const createHarness = (senders: SenderFrameSourceDeps["listSenders"] = () => [])
     });
     return bridge as ReturnType<SenderFrameSourceDeps["createReceiver"]>;
   };
-  return { deps: { listSenders: senders, createReceiver }, receivers, calls };
+  return {
+    deps: { listSenders: senders, createReceiver },
+    receivers,
+    calls,
+    failNextForward: (error) => {
+      forwardFailures.push(error);
+    },
+  };
 };
 
 describe("createSenderFrameSourceWith", () => {
@@ -312,5 +324,36 @@ describe("createSenderFrameSourceWith", () => {
     expect(harness.receivers).toHaveLength(2);
     expect(harness.receivers[1]?.forwards).toHaveLength(2);
     expect(harness.receivers[1]?.dispose).not.toHaveBeenCalled();
+  });
+
+  it("leaves the shared receiver untouched when forwardFrames throws", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const failure = new Error("forwardFrames failed");
+    harness.failNextForward(failure);
+
+    expect(() => plugin.connect("Resolume", target, {})).toThrow(failure);
+    const onFps = vi.fn();
+    const survivor = plugin.connect("Resolume", target, { onFps });
+    harness.receivers[0]?.emitter.emit("fps", 60);
+
+    expect(harness.calls).toEqual(["forward", "start"]);
+    expect(onFps).toHaveBeenCalledWith(60);
+    survivor.dispose();
+    expect(harness.receivers[0]?.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the receiver's connections when a joining forwardFrames throws", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const onFps = vi.fn();
+    const first = plugin.connect("Resolume", target, { onFps });
+    harness.failNextForward(new Error("forwardFrames failed"));
+
+    expect(() => plugin.connect("Resolume", target, {})).toThrow("forwardFrames failed");
+    expect(() => harness.receivers[0]?.emitter.emit("fps", 30)).not.toThrow();
+    expect(onFps).toHaveBeenCalledWith(30);
+    first.dispose();
+    expect(harness.receivers[0]?.dispose).toHaveBeenCalledOnce();
   });
 });

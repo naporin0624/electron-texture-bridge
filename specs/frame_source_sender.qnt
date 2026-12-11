@@ -20,8 +20,9 @@
 // before the next.
 //
 // Effects are recorded as ghost state (starts, disposals, deliveries).
-// A user callback can re-enter: `emitFps(rid, victim)` lets the first onFps
-// callback dispose `victim` mid-broadcast.
+// A user callback can re-enter: `emit` lets the first onFps / onError
+// callback dispose `victim` mid-broadcast. `forwardFrames` may throw (an
+// injected receiver): `connect` then rethrows and must leave no trace.
 //
 // The bool consts switch one behaviour each to a known-bad variant, so each
 // invariant is checked in both directions (Genovese style):
@@ -34,6 +35,7 @@
 //   eventsReachOnlyAttached      | holds   | bugDeliversToDetached
 //   staleDisposeHarmless         | holds   | bugDisposeIgnoresPhase
 //   nothingLiveAfterPluginDispose| holds   | bugNoSeverOnRelease
+//   noReceiverLeak (forward throws)| holds  | bugAdmitBeforeForward
 //   noUnmatchedPair              | holds   | (none: totality check)
 //   drained                      | holds   | (none: MAX_WORK sanity)
 //
@@ -51,6 +53,7 @@
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugDeliversToDetached --invariant=eventsReachOnlyAttached --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugDisposeIgnoresPhase --invariant=staleDisposeHarmless --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugNoSeverOnRelease --invariant=nothingLiveAfterPluginDispose --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/frame_source_sender.qnt --main=bugAdmitBeforeForward --invariant=noReceiverLeak --max-steps=12 --max-samples=30000 --seed=1
 module frame_source_sender {
   // joinWhileReceiving also starts the receiver. Correct: false.
   const START_ON_EVERY_ATTACH: bool
@@ -64,6 +67,9 @@ module frame_source_sender {
   const DELIVER_TO_DETACHED: bool
   // A detached connection's dispose behaves like an attached one. Correct: false.
   const DISPOSE_IGNORES_PHASE: bool
+  // attach admits the connection before forwardFrames runs (the first
+  // reducer draft); a throwing forwardFrames then strands it. Correct: false.
+  const ADMIT_BEFORE_FORWARD: bool
 
   pure val NONE = -1
   pure val MAX_CONNECTIONS = 4
@@ -76,9 +82,10 @@ module frame_source_sender {
   // ---- the two machines (names match the TS unions) ----
 
   type ReceiverPhase = Idle | Receiving(Set[int]) | Released
-  type ReceiverEvent = Attach(int) | Detach(int) | Release | ReceiverFps | ReceiverError
+  type ReceiverEvent = Attach(int) | Admit(int) | Detach(int) | Release | ReceiverFps | ReceiverError
   type ReceiverEffect =
     | Forward(int)
+    | HandForward(int)
     | Start
     | SeverConnection(int)
     | DisposeReceiver
@@ -96,17 +103,28 @@ module frame_source_sender {
 
   pure def stay(p: ReceiverPhase, edge: str): ReceiverStep = { next: p, effects: List(), edge: edge }
 
-  pure def startOnFirstAttach(c: int): ReceiverStep =
-    { next: Receiving(Set(c)), effects: [Forward(c), Start], edge: "startOnFirstAttach" }
+  pure def forwardWhenIdle(c: int): ReceiverStep =
+    if (ADMIT_BEFORE_FORWARD) { next: Receiving(Set(c)), effects: [Forward(c), Start], edge: "forwardWhenIdle" }
+    else { next: Idle, effects: [Forward(c)], edge: "forwardWhenIdle" }
 
-  pure def joinWhileReceiving(conns: Set[int], c: int): ReceiverStep = {
-    next: Receiving(conns.union(Set(c))),
-    effects: if (START_ON_EVERY_ATTACH) [Forward(c), Start] else [Forward(c)],
-    edge: "joinWhileReceiving",
-  }
+  pure def forwardWhileReceiving(conns: Set[int], c: int): ReceiverStep =
+    if (ADMIT_BEFORE_FORWARD) { next: Receiving(conns.union(Set(c))), effects: [Forward(c)], edge: "forwardWhileReceiving" }
+    else { next: Receiving(conns), effects: [Forward(c)], edge: "forwardWhileReceiving" }
 
   pure def refuseWhenReleased(c: int): ReceiverStep =
     { next: Released, effects: [SeverConnection(c)], edge: "refuseWhenReleased" }
+
+  pure def startOnFirstAttach(c: int): ReceiverStep =
+    { next: Receiving(Set(c)), effects: [HandForward(c), Start], edge: "startOnFirstAttach" }
+
+  pure def joinWhileReceiving(conns: Set[int], c: int): ReceiverStep = {
+    next: Receiving(conns.union(Set(c))),
+    effects: if (START_ON_EVERY_ATTACH) [HandForward(c), Start] else [HandForward(c)],
+    edge: "joinWhileReceiving",
+  }
+
+  pure def refuseAfterRelease(c: int): ReceiverStep =
+    { next: Released, effects: [HandForward(c), SeverConnection(c)], edge: "refuseAfterRelease" }
 
   pure def leaveWhileReceiving(conns: Set[int], c: int): ReceiverStep = {
     val remaining = conns.exclude(Set(c))
@@ -137,14 +155,16 @@ module frame_source_sender {
   pure def reduceReceiver(p: ReceiverPhase, e: ReceiverEvent): ReceiverStep =
     match p {
       | Idle => match e {
-        | Attach(c) => startOnFirstAttach(c)
+        | Attach(c) => forwardWhenIdle(c)
+        | Admit(c) => startOnFirstAttach(c)
         | Detach(_) => stay(p, "ignoreDetachWhenIdle")
         | Release => releaseIdle
         | ReceiverFps => stay(p, "ignoreFpsWhenIdle")
         | ReceiverError => stay(p, "ignoreErrorWhenIdle")
       }
       | Receiving(conns) => match e {
-        | Attach(c) => joinWhileReceiving(conns, c)
+        | Attach(c) => forwardWhileReceiving(conns, c)
+        | Admit(c) => joinWhileReceiving(conns, c)
         | Detach(c) => leaveWhileReceiving(conns, c)
         | Release => releaseReceiving(conns)
         | ReceiverFps => broadcastFps(conns)
@@ -152,6 +172,7 @@ module frame_source_sender {
       }
       | Released => match e {
         | Attach(c) => refuseWhenReleased(c)
+        | Admit(c) => refuseAfterRelease(c)
         | Detach(_) => stay(p, "ignoreDetachWhenReleased")
         | Release => stay(p, "ignoreReleaseWhenReleased")
         | ReceiverFps => stay(p, "ignoreFpsWhenReleased")
@@ -215,6 +236,8 @@ module frame_source_sender {
     nextConnection: int,
     stack: List[Work],
     victim: int, // the connection the next onFps / onError callback disposes (NONE = none)
+    forwardThrows: bool, // the next forwardFrames call throws
+    orphans: Set[int], // connections whose connect() threw: no handle was ever returned
     // ---- ghost: effects as they ran ----
     starts: int -> int,
     receiverDisposals: int -> int,
@@ -259,8 +282,17 @@ module frame_source_sender {
   // SharedReceiver's runEffect
   pure def runReceiverEffect(st: State, rid: int, eff: ReceiverEffect): State =
     match eff {
-      // receiver.forwardFrames(...), then the forward goes back to the connection
-      | Forward(c) => push({ ...st, forwardsLive: st.forwardsLive.put(c, true) }, [ToConnection({ cid: c, event: Forwarded })])
+      // receiver.forwardFrames(...). A throw unwinds the whole public call
+      // (the stack is dropped) and connect() rethrows; otherwise the forward
+      // comes back as `admit` (or, in the bug, straight to the connection).
+      | Forward(c) =>
+        if (st.forwardThrows) { ...st, stack: List(), forwardThrows: false, orphans: st.orphans.union(Set(c)) }
+        else {
+          val made = { ...st, forwardsLive: st.forwardsLive.put(c, true) }
+          if (ADMIT_BEFORE_FORWARD) push(made, [ToConnection({ cid: c, event: Forwarded })])
+          else push(made, [ToReceiver({ rid: rid, event: Admit(c) })])
+        }
+      | HandForward(c) => push(st, [ToConnection({ cid: c, event: Forwarded })])
       | Start => { ...st, starts: st.starts.setBy(rid, n => n + 1) }
       | SeverConnection(c) => push(st, [ToConnection({ cid: c, event: Sever })])
       | DisposeReceiver => { ...st, receiverDisposals: st.receiverDisposals.setBy(rid, n => n + 1) }
@@ -320,6 +352,8 @@ module frame_source_sender {
       nextConnection: 0,
       stack: List(),
       victim: NONE,
+      forwardThrows: false,
+      orphans: Set(),
       starts: Map(),
       receiverDisposals: Map(),
       forwardsLive: Map(),
@@ -355,6 +389,7 @@ module frame_source_sender {
   // plugin.connect(id, target, { flipY })
   action connect = {
     nondet choice = CHOICES.oneOf()
+    nondet forwardThrows = Set(true, false).oneOf()
     all {
       s.nextConnection < MAX_CONNECTIONS,
       val acquired = acquire(s, choice)
@@ -366,14 +401,14 @@ module frame_source_sender {
         forwardsLive: acquired.st.forwardsLive.put(cid, false),
         forwardDisposals: acquired.st.forwardDisposals.put(cid, 0),
       }
-      s' = drain(push(created, [ToReceiver({ rid: acquired.rid, event: Attach(cid) })])),
+      s' = { ...drain(push({ ...created, forwardThrows: forwardThrows }, [ToReceiver({ rid: acquired.rid, event: Attach(cid) })])), forwardThrows: false },
     }
   }
 
   // forward.dispose() on a handle connect() returned (possibly stale)
   action disposeConnection = all {
-    s.connections.keys().size() > 0,
-    nondet cid = s.connections.keys().oneOf()
+    s.connections.keys().exclude(s.orphans).size() > 0,
+    nondet cid = s.connections.keys().exclude(s.orphans).oneOf()
     s' = drain(push(s, [ToConnection({ cid: cid, event: Dispose })])),
   }
 
@@ -393,7 +428,7 @@ module frame_source_sender {
   action emit = all {
     s.receivers.keys().size() > 0,
     nondet rid = s.receivers.keys().oneOf()
-    nondet victim = s.connections.keys().union(Set(NONE)).oneOf()
+    nondet victim = s.connections.keys().exclude(s.orphans).union(Set(NONE)).oneOf()
     nondet event = Set(ReceiverFps, ReceiverError).oneOf()
     s' = { ...drain(push({ ...s, victim: victim }, [ToReceiver({ rid: rid, event: event })])), victim: NONE },
   }
@@ -453,7 +488,9 @@ module frame_source_sender {
   // detached, with its forward disposed. Later connects are not affected.
   val nothingLiveAfterPluginDispose = and {
     s.receivers.keys().forall(rid => rid >= s.receiverWatermark or s.receivers.get(rid).phase == Released),
-    s.connections.keys().forall(c => c >= s.connectionWatermark or (s.connections.get(c).phase == Detached and not(s.forwardsLive.get(c)))),
+    s.connections.keys().exclude(s.orphans).forall(c => c >= s.connectionWatermark or (s.connections.get(c).phase == Detached and not(s.forwardsLive.get(c)))),
+    // a connect that threw left nothing behind
+    s.orphans.forall(c => s.connections.get(c).phase == Pending and not(s.forwardsLive.get(c))),
   }
 
   // Every (phase, event) pair that happens has a TS row.
@@ -464,29 +501,33 @@ module frame_source_sender {
 }
 
 module correct {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false).*
 }
 
 module bugStartOnEveryAttach {
-  import frame_source_sender(START_ON_EVERY_ATTACH = true, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = true, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false).*
 }
 
 module bugKeyMergesDefault {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = true, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = true, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false).*
 }
 
 module bugKeepsEmptyReceiver {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = false, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = false, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false).*
 }
 
 module bugNoSeverOnRelease {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = false, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = false, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false).*
 }
 
 module bugDeliversToDetached {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = true, DISPOSE_IGNORES_PHASE = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = true, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false).*
 }
 
 module bugDisposeIgnoresPhase {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = true).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = true, ADMIT_BEFORE_FORWARD = false).*
+}
+
+module bugAdmitBeforeForward {
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = true).*
 }

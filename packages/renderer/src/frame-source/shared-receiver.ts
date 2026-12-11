@@ -1,13 +1,14 @@
 import type { WebContents } from "electron";
 import type { SharedTextureReceiverBridge } from "../shared-texture-receiver";
-import type { FrameForwardOptions } from "../types";
+import type { FrameForward, FrameForwardOptions } from "../types";
 import type { SenderConnection } from "./sender-connection";
 import { createReducer, transitionsOf } from "./transition";
 import type { Step } from "./transition";
 
 /**
  * A shared receiver's lifecycle: `idle` (created, not started, no
- * connection yet) → `receiving` (started on its first attach) → `released`
+ * connection yet) → `receiving` (started when its first connection is
+ * admitted) → `released`
  * (its last connection detached, or the plugin was disposed). A released
  * receiver is disposed and holds nothing. Modelled in
  * specs/frame_source_sender.qnt.
@@ -28,19 +29,34 @@ export type ReceiverEvent =
       readonly target: WebContents;
       readonly options: FrameForwardOptions;
     }
+  /** The connection's forward exists (follow-up of the `forward` effect); it may join now */
+  | {
+      readonly kind: "admit";
+      readonly connection: SenderConnection;
+      readonly forward: FrameForward;
+    }
   | { readonly kind: "detach"; readonly connection: SenderConnection }
   | { readonly kind: "release" }
   | { readonly kind: "fps"; readonly fps: number }
   | { readonly kind: "error"; readonly error: Error };
 
 export type ReceiverEffect =
-  /** `receiver.forwardFrames(...)`; the forward goes back to the connection as `forwarded` */
+  /**
+   * `receiver.forwardFrames(...)`, then `admit` with the forward. When it
+   * throws, nothing was admitted: the state is as before the `attach`
+   */
   | {
       readonly kind: "forward";
       readonly receiver: SharedTextureReceiverBridge;
       readonly connection: SenderConnection;
       readonly target: WebContents;
       readonly options: FrameForwardOptions;
+    }
+  /** Give the connection its forward (`forwarded`) */
+  | {
+      readonly kind: "hand-forward";
+      readonly connection: SenderConnection;
+      readonly forward: FrameForward;
     }
   | { readonly kind: "start"; readonly receiver: SharedTextureReceiverBridge }
   | { readonly kind: "sever-connection"; readonly connection: SenderConnection }
@@ -74,26 +90,57 @@ const unchanged = (state: ReceiverPhase): Step<ReceiverPhase, ReceiverEffect> =>
   effects: [],
 });
 
+/** Ask for the forward first; the connection joins only once it exists (`admit`). */
+const forwardWhenIdle = defineTransition({
+  from: "idle",
+  on: "attach",
+  to: (state, event) => ({ next: state, effects: [toForward(state.receiver, event)] }),
+});
+
+const forwardWhileReceiving = defineTransition({
+  from: "receiving",
+  on: "attach",
+  to: (state, event) => ({ next: state, effects: [toForward(state.receiver, event)] }),
+});
+
+const toHandForward = (
+  event: Extract<ReceiverEvent, { readonly kind: "admit" }>,
+): ReceiverEffect => ({
+  kind: "hand-forward",
+  connection: event.connection,
+  forward: event.forward,
+});
+
 /** Start after the first forward is attached, so an early error has a connection to land on. */
 const startOnFirstAttach = defineTransition({
   from: "idle",
-  on: "attach",
+  on: "admit",
   to: (state, event) => ({
     next: {
       phase: "receiving",
       receiver: state.receiver,
       connections: new Set([event.connection]),
     },
-    effects: [toForward(state.receiver, event), { kind: "start", receiver: state.receiver }],
+    effects: [toHandForward(event), { kind: "start", receiver: state.receiver }],
   }),
 });
 
 const joinWhileReceiving = defineTransition({
   from: "receiving",
-  on: "attach",
+  on: "admit",
   to: (state, event) => ({
     next: { ...state, connections: new Set([...state.connections, event.connection]) },
-    effects: [toForward(state.receiver, event)],
+    effects: [toHandForward(event)],
+  }),
+});
+
+/** Released while its forward was being made: hand it over, then sever (which disposes it). */
+const refuseAfterRelease = defineTransition({
+  from: "released",
+  on: "admit",
+  to: (state, event) => ({
+    next: state,
+    effects: [toHandForward(event), { kind: "sever-connection", connection: event.connection }],
   }),
 });
 
@@ -212,9 +259,12 @@ const ignoreErrorWhenReleased = defineTransition({ from: "released", on: "error"
 
 /** The shared receiver's state diagram. Every pair not listed here throws. */
 const RECEIVER_TRANSITIONS = [
+  forwardWhenIdle,
+  forwardWhileReceiving,
+  refuseWhenReleased,
   startOnFirstAttach,
   joinWhileReceiving,
-  refuseWhenReleased,
+  refuseAfterRelease,
   ignoreDetachWhenIdle,
   leaveWhileReceiving,
   ignoreDetachWhenReleased,
@@ -266,10 +316,14 @@ export class SharedReceiver {
   private run(effect: ReceiverEffect): void {
     switch (effect.kind) {
       case "forward":
-        effect.connection.dispatch({
-          kind: "forwarded",
+        this.dispatch({
+          kind: "admit",
+          connection: effect.connection,
           forward: effect.receiver.forwardFrames(effect.target, effect.options),
         });
+        return;
+      case "hand-forward":
+        effect.connection.dispatch({ kind: "forwarded", forward: effect.forward });
         return;
       case "start":
         effect.receiver.start();
