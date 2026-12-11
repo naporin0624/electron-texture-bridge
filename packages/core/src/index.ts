@@ -7,6 +7,7 @@ import {
   listSenders,
 } from "@napolab/texture-bridge";
 import { TextureSendError } from "./errors";
+import { ntHandleToNumber } from "./nt-handle";
 import type {
   TextureInfo,
   PaintTexture,
@@ -42,7 +43,7 @@ declare module "@napolab/texture-bridge" {
 }
 
 export { TextureSender, TextureReceiver, closeNativeHandle, getPlatform, listSenders };
-export { TextureSendError } from "./errors";
+export { NtHandleRangeError, TextureSendError } from "./errors";
 export type {
   TextureInfo,
   PaintTexture,
@@ -71,7 +72,7 @@ const dispatchSend = (
     case "win32": {
       const ntHandle = handle.ntHandle;
       if (!ntHandle || !Buffer.isBuffer(ntHandle)) return { reason: "no-nt-handle" };
-      const handleValue = Number(ntHandle.readBigInt64LE(0));
+      const handleValue = ntHandleToNumber(ntHandle.readBigInt64LE(0));
       sender.send(handleValue, codedSize.width, codedSize.height);
       return undefined;
     }
