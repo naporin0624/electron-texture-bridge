@@ -109,4 +109,11 @@ fn build_macos(vendor_dir: &std::path::Path) {
     println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../vendor");
     println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../../vendor");
     println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../../../vendor");
+    // Cargo 1.100 から build-dir の新しい配置が既定になり、lib の unittest
+    // バイナリは target/debug/build/<pkg>/<hash>/out/ に置かれる（6段上が
+    // workspace root、CARGO_BUILD_TARGET 指定時は7段上）。
+    // `rustc-link-arg-tests` は lib の unittest に効かず（cargo#10937）、
+    // `rustc-link-arg` は cdylib にも入るため、絶対パスではなく相対パスで足す。
+    println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../../../../../vendor");
+    println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../../../../../../vendor");
 }
