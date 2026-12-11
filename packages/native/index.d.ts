@@ -258,9 +258,11 @@ export declare class TextureReceiver {
    * failed on the GPU). It is called once per state change — the first
    * dropped frame, a change of reason, and the first dropped frame after
    * frames were delivered again — never once per frame; `callback`
-   * receiving frames again is the recovery. It runs on the JS thread in
-   * order with `callback`. Frames dropped because every ring slot is still
-   * held downstream are back-pressure, not errors, and are not reported.
+   * receiving frames again is the recovery, and a sender that keeps
+   * dropping frames for the same reason is reported only once. It runs on
+   * the JS thread in order with `callback`. Frames dropped because every
+   * ring slot is still held downstream are back-pressure, not errors, and
+   * are not reported.
    *
    * Throws `"TextureReceiver has been stopped"` after `stop()`, and
    * `"onSharedTexture is not supported on this platform"` elsewhere.
