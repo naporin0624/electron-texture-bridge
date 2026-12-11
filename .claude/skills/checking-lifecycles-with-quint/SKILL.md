@@ -8,9 +8,12 @@ description: Use when adding or changing lifecycle / async-ordering code in pack
 ## Overview
 
 `specs/*.qnt` model the state machines the unit tests cannot cover. Those
-tests do not try every ordering of events. `quint run` does: it random-walks
-every interleaving of the actions you declare and stops at the first state
-that breaks an invariant.
+tests do not try every ordering of events. `quint run` samples many random
+traces through the actions you declare and stops at the first state that
+breaks an invariant. It samples; it does not enumerate every interleaving, so
+"no violation found" is evidence, not a proof. Raise `--max-samples` /
+`--max-steps` for more confidence, or use `quint verify` (Apalache) for a
+bounded proof.
 
 A counterexample only shows how the model behaves. **It is a bug only after it
 reproduces against the implementation**, usually as a vitest case built on

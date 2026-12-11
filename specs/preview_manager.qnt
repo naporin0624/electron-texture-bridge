@@ -7,7 +7,9 @@
 // - The user can close the preview window themselves (title-bar button).
 //
 // The manager keeps one `win` reference and one `previewReadyListener`
-// reference, and installs a "closed" handler per window that clears both.
+// reference. Each window gets its own "preview-ready" listener and a
+// "closed" handler that removes that listener and clears `win` only while
+// it still points at that window (#114).
 module preview_manager {
   type WinState = Open | Closing | Closed
 
@@ -32,8 +34,9 @@ module preview_manager {
     nextId' = 1,
   }
 
-  // open(): `if (this.isOpen) return;`, create a window, overwrite
-  // previewReadyListener (the previous one is NOT removed), register it.
+  // open(): `if (this.isOpen) return;`, create a window and register its
+  // own listener. A listener of a window still closing is removed later by
+  // that window's "closed" handler.
   action open = all {
     not(isOpen),
     nextId <= MAX_WINDOWS,
@@ -74,15 +77,15 @@ module preview_manager {
     nextId' = nextId,
   }
 
-  // Electron fires "closed" for w. The handler registered for w runs
-  //   this.win = null; this.ready = false; this.removePreviewReadyListener();
-  // without checking that `this.win` is still w.
+  // Electron fires "closed" for w. handleWindowClosed(w, listener_w) removes
+  // w's own listener and clears win / previewReadyListener only when they
+  // still belong to w.
   action closedEvent(w: int): bool = all {
     windows.get(w) == Closing,
     windows' = windows.set(w, Closed),
-    win' = 0,
-    listenerRef' = 0,
-    ipcListeners' = ipcListeners.exclude(Set(listenerRef)),
+    win' = if (win == w) 0 else win,
+    listenerRef' = if (listenerRef == w) 0 else listenerRef,
+    ipcListeners' = ipcListeners.exclude(Set(w)),
     nextId' = nextId,
   }
 
@@ -108,6 +111,10 @@ module preview_manager {
   val noLeakedListener: bool =
     ipcListeners.forall(w => windows.get(w) != Closed)
 
-  // At most one "preview-ready" listener is registered at a time.
-  val singleListener: bool = ipcListeners.size() <= 1
+  // At most one "preview-ready" listener belongs to an open window. Between
+  // close() and the old window's "closed" event its listener is still
+  // registered next to the new window's; it only acts on events whose
+  // sender is the tracked window, so it is inert until "closed" removes it.
+  val singleListener: bool =
+    ipcListeners.filter(w => windows.get(w) == Open).size() <= 1
 }
