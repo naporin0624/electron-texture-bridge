@@ -4,6 +4,8 @@ mod preview_gate;
 mod push_rejection;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod receiver_phase;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod receiver_slot;
 mod rgba_layout;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod sender_phase;
