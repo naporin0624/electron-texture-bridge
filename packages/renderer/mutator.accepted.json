@@ -67,10 +67,6 @@
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/frame-source/router.ts:102:23 `unhandled router effect: ${JSON.stringify(_exhaustive)}` -> ``"
   },
-  "21xcbi9wt5e": {
-    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/frame-source/shared-receiver.ts:294:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
-  },
   "234169klb4i": {
     "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
     "where": "src/bridge.ts:75:41 \"\" -> \"Stryker was here!\""
@@ -122,10 +118,6 @@
   "ndwqnd61t1": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/frame-source/shared-receiver.ts:498:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
-  },
-  "rkomk5h2js": {
-    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/frame-source/shared-receiver.ts:292:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   },
   "vk42s07k1l": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
