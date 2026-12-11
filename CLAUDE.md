@@ -25,7 +25,7 @@
 - あなたは実装計画、ステークホルダーである私に対して要件のブレがなくなるまで AskUserQuestion で質問することに努め、実装は subagent に任せること
 - 関数は単一責任で実装すること
 - 同時に命令が複数来た時は Task で優先順位をつけて subagent に実装を任せること
-- session 中に見つけた議題や本題から逸れた話題は、その場で手を付けず、fork session を起動して進めるかを AskUserQuestion で私に聞くこと
+- session 中に見つけた、今のタスクの範囲外の問題や本題から逸れた話題は、その場で手を付けずまず issue にすること。大きいものは親 issue を作って sub-issue でまとめること。issue に着手するときは確認せずに fork session を起動して進めること（手順は `filing-issues` skill）
 
 ## spec-driven development (Quint + mutator)
 
