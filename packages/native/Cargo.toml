@@ -5,7 +5,11 @@ edition = "2021"
 description = "Cross-platform GPU texture sharing: Spout (Windows) + Syphon Metal (macOS)"
 
 [lib]
+# cdylib only: adding rlib turns off LTO for the addon. benches/ include the
+# sources they measure with #[path] instead (see build.rs `link_benches`).
 crate-type = ["cdylib"]
+# The lib has no benchmarks; without this `cargo bench` also builds and runs its libtest harness.
+bench = false
 
 [dependencies]
 napi = { version = "2", features = ["napi8"] }
@@ -21,6 +25,23 @@ windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_Security",
 ]}
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support", "rayon"] }
+
+# cargo builds benches with `--cfg test`, so the `#[cfg(test)]` fixtures in
+# src/*/test_support.rs are available to them.
+[[bench]]
+name = "cpu"
+harness = false
+
+[[bench]]
+name = "gpu"
+harness = false
+
+[[bench]]
+name = "round_trip"
+harness = false
 
 [build-dependencies]
 napi-build = "2"

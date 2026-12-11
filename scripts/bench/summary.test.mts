@@ -11,6 +11,7 @@ const base: PushSummary = {
   logPath: "node_modules/.cache/bench-report/1.log",
   dirty: false,
   vitest: "ok",
+  cargo: { kind: "skipped" },
 };
 
 const regressed = {
@@ -87,13 +88,30 @@ describe("formatSummary", () => {
     );
   });
 
+  it("says why cargo bench failed in the head and points to the log", () => {
+    expect(
+      formatSummary({ ...base, cargo: { kind: "failed", reason: "cpu exited with 101" } }),
+    ).toContain("  cargo bench failed in the head (cpu exited with 101); see the log");
+  });
+
+  it("does not claim no bench touched the change when cargo bench failed", () => {
+    expect(formatSummary({ ...base, cargo: { kind: "failed", reason: "x" } }).split("\n")[0]).toBe(
+      "pre-push bench: 0 cases (base 0c1283b4b)",
+    );
+  });
+
+  it("says nothing about cargo when it ran fine or did not run", () => {
+    expect(formatSummary({ ...base, cargo: { kind: "ok" } })).not.toContain("cargo");
+    expect(formatSummary(base)).not.toContain("cargo");
+  });
+
   it("shows the first line of why a base failed to load, and says the push was stopped", () => {
     const lines = formatSummary({ ...base, cases: [broken], vitest: "failed" }).split("\n");
     expect(lines[1]).toBe(
       "  ERR  project-host/dispatch fader  base failed to load: Failed to load url @project/a",
     );
     expect(lines.at(-1)).toBe(
-      "→ push を止めました。base の module が読めず比べられなかった case がある（SKIP_BENCH=1 で飛ばせる）",
+      "→ push を止めました。base の module が読めないか、base の native bench が build できず、比べられなかった case がある（SKIP_BENCH=1 で飛ばせる）",
     );
     expect(lines).not.toContain("  vitest failed without a bench regression; see the log");
     expect(lines.join("\n")).not.toContain("Bench-Accept");
@@ -117,6 +135,12 @@ describe("exitCodeOf", () => {
 
   it("is 1 when a base failed to load, whatever vitest says", () => {
     expect(exitCodeOf({ ...base, cases: [passed, broken] })).toBe(1);
+  });
+
+  it("is 1 when cargo bench failed in the head", () => {
+    expect(exitCodeOf({ ...base, cases: [passed], cargo: { kind: "failed", reason: "x" } })).toBe(
+      1,
+    );
   });
 
   it("is 1 when vitest failed", () => {

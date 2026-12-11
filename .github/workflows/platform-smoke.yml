@@ -49,6 +49,10 @@ jobs:
       - name: Native cargo tests
         run: cargo test --manifest-path packages/native/Cargo.toml
 
+      # Compiles and links the criterion benches (pre-push A/B) without running them.
+      - name: Native bench build
+        run: cargo bench --no-run --manifest-path packages/native/Cargo.toml
+
       - name: Build native addon
         run: pnpm build:native
 
@@ -113,6 +117,10 @@ jobs:
 
       - name: Native cargo tests
         run: cargo test --manifest-path packages/native/Cargo.toml
+
+      # Compiles and links the criterion benches (pre-push A/B) without running them.
+      - name: Native bench build
+        run: cargo bench --no-run --manifest-path packages/native/Cargo.toml
 
       - name: Build native addon
         run: pnpm build:native

@@ -1,5 +1,7 @@
 mod ffi;
 pub mod receiver;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 use crate::types::{PreviewCallback, RawTextureHandle};
 use std::ffi::CString;
@@ -174,34 +176,10 @@ pub fn close_shared_iosurface(raw_ptr: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::{bgra, convert_bgra_to_rgba, receiver_for, TestSurface};
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
-
-    /// Little-endian BGRA packing used by `syphon_debug_create_split_iosurface`.
-    const fn bgra(r: u32, g: u32, b: u32, a: u32) -> u32 {
-        b | (g << 8) | (r << 16) | (a << 24)
-    }
-
-    struct TestSurface(ffi::IOSurfaceRef);
-
-    impl TestSurface {
-        fn split(width: u32, height: u32, top: u32, bottom: u32) -> Self {
-            let ptr =
-                unsafe { ffi::syphon_debug_create_split_iosurface(width, height, top, bottom) };
-            assert!(!ptr.is_null(), "create test IOSurface");
-            Self(ptr)
-        }
-        fn addr(&self) -> u64 {
-            self.0 as u64
-        }
-    }
-
-    impl Drop for TestSurface {
-        fn drop(&mut self) {
-            let _ = close_shared_iosurface(self.0 as u64);
-        }
-    }
 
     fn fit(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
         let (mut w, mut h) = (0u32, 0u32);
@@ -537,13 +515,7 @@ mod tests {
         let name = "etb-receive-rgba-order-test";
         let sender = Sender::new(name).expect("create Syphon sender");
 
-        // Connect straight to this server: `Receiver::new` looks the server up
-        // in SyphonServerDirectory, which only fills on the main thread's run
-        // loop (never run under cargo test).
-        let receiver = receiver::Receiver::from_handle(unsafe {
-            ffi::syphon_debug_receiver_create_for_server(sender.handle)
-        })
-        .expect("create Syphon receiver for the in-process server");
+        let receiver = receiver_for(&sender);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let (pixels, width, height) = loop {
@@ -572,6 +544,14 @@ mod tests {
             [10, 150, 240, 255],
             "right half must be RGBA"
         );
+    }
+
+    #[test]
+    fn convert_bgra_to_rgba_swaps_red_and_blue() {
+        let src = [50, 100, 200, 255, 240, 150, 10, 128];
+        let mut dst = [0u8; 8];
+        convert_bgra_to_rgba(&src, &mut dst);
+        assert_eq!(dst, [200, 100, 50, 255, 10, 150, 240, 128]);
     }
 
     // Regression: `Sender::drop` used to call `-[SyphonMetalServer stop]` while

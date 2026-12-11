@@ -15,6 +15,7 @@
     "prepare": "husky",
     "spec:typecheck": "for f in specs/*.qnt; do quint typecheck \"$f\" || exit 1; done",
     "bench": "vitest bench --project 'unit (bench)'",
+    "bench:native": "cargo bench --manifest-path packages/native/Cargo.toml",
     "bench:push": "tsx scripts/bench/pre-push.mts"
   },
   "lint-staged": {
