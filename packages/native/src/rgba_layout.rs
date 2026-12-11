@@ -24,12 +24,22 @@ pub fn checked_rgba_stride(
     }
     let required = required_len(stride, height, row_bytes)
         .ok_or_else(|| format!("{width}x{height} at bytesPerRow {stride} is too large"))?;
+    surface_alloc_len(stride, height)
+        .ok_or_else(|| format!("{width}x{height} at bytesPerRow {stride} is too large"))?;
     if data_len < required {
         return Err(format!(
             "buffer is {data_len} bytes but {width}x{height} at bytesPerRow {stride} needs {required}"
         ));
     }
     Ok(stride)
+}
+
+/// Bytes of the IOSurface the bridge allocates: `stride * height`, or `None` on overflow.
+/// Computed without u32 wrap-around, matching the `size_t` math in `syphon_bridge.mm`.
+pub fn surface_alloc_len(stride: u32, height: u32) -> Option<usize> {
+    usize::try_from(stride)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)
 }
 
 /// Bytes the bridge reads: `stride * (height - 1) + row_bytes`, or `None` on overflow.
@@ -86,5 +96,16 @@ mod tests {
     #[test]
     fn huge_dimensions_do_not_wrap_into_a_small_requirement() {
         assert!(checked_rgba_stride(64, u32::MAX / 4, u32::MAX, None).is_err());
+    }
+
+    #[test]
+    fn surface_alloc_len_is_the_full_stride_times_height() {
+        assert_eq!(surface_alloc_len(16, 3), Some(48));
+    }
+
+    #[test]
+    fn surface_alloc_len_does_not_wrap_at_u32() {
+        // In u32 math 0x8000_0000 * 2 wraps to 0.
+        assert_eq!(surface_alloc_len(0x8000_0000, 2), usize::try_from(0x1_0000_0000_u64).ok());
     }
 }

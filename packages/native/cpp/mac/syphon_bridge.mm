@@ -691,6 +691,14 @@ int syphon_bridge_send_rgba(SyphonBridgeHandle handle,
     @autoreleasepool {
         auto* bridge = static_cast<SyphonBridge*>(handle);
 
+        // size_t math: bytes_per_row * height can wrap in uint32_t (#185).
+        size_t allocSize = 0;
+        if (__builtin_mul_overflow((size_t)bytes_per_row, (size_t)height, &allocSize)) {
+            NSLog(@"[SyphonBridge] ERROR: IOSurface size overflows (bytes_per_row=%u height=%u)",
+                  bytes_per_row, height);
+            return -1;
+        }
+
         // Create IOSurface from RGBA buffer
         NSDictionary* surfaceProps = @{
             (NSString*)kIOSurfaceWidth: @(width),
@@ -698,7 +706,7 @@ int syphon_bridge_send_rgba(SyphonBridgeHandle handle,
             (NSString*)kIOSurfaceBytesPerElement: @4,
             (NSString*)kIOSurfaceBytesPerRow: @(bytes_per_row),
             (NSString*)kIOSurfacePixelFormat: @(kCVPixelFormatType_32BGRA),
-            (NSString*)kIOSurfaceAllocSize: @(bytes_per_row * height)
+            (NSString*)kIOSurfaceAllocSize: @(allocSize)
         };
 
         IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)surfaceProps);
