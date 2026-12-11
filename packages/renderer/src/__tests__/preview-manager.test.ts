@@ -37,6 +37,11 @@ vi.mock("electron", () => {
     on(event: string, listener: () => void): void {
       if (event === "closed") this.closedListeners.push(listener);
     }
+
+    /** Electron delivers "closed" on a later tick than `close()`. */
+    fireClosed(): void {
+      for (const listener of this.closedListeners) listener();
+    }
   }
 
   return {
@@ -213,5 +218,66 @@ describe("PreviewManager window setup", () => {
     );
 
     manager.dispose();
+  });
+});
+
+type ClosableWindow = { fireClosed: () => void };
+
+const isClosable = (win: unknown): win is ClosableWindow =>
+  typeof win === "object" && win !== null && "fireClosed" in win;
+
+const fireClosed = (win: unknown): void => {
+  if (!isClosable(win)) throw new Error("expected a mock BrowserWindow");
+  win.fireClosed();
+};
+
+describe("PreviewManager close() then open() (#114)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const reopen = () => {
+    const manager = new PreviewManager(1920, 1080);
+    manager.open();
+    const first = manager.window;
+    const firstListener = mockIpcMainOn.mock.calls.at(-1)?.[1];
+    manager.close();
+    manager.open();
+    const second = manager.window;
+    const secondListener = mockIpcMainOn.mock.calls.at(-1)?.[1];
+    if (!first || !second) throw new Error("expected both windows to open");
+    return { manager, first, second, firstListener, secondListener };
+  };
+
+  it("keeps tracking the new window when the old window's closed event arrives late", () => {
+    const { manager, first, second } = reopen();
+
+    fireClosed(first);
+
+    expect(manager.isOpen).toBe(true);
+    expect(manager.window).toBe(second);
+
+    manager.dispose();
+  });
+
+  it("removes each preview-ready listener together with its own window", () => {
+    const { manager, first, firstListener, secondListener } = reopen();
+
+    fireClosed(first);
+
+    expect(mockIpcMainRemoveListener).toHaveBeenCalledWith("preview-ready", firstListener);
+    expect(mockIpcMainRemoveListener).not.toHaveBeenCalledWith("preview-ready", secondListener);
+
+    manager.dispose();
+    expect(mockIpcMainRemoveListener).toHaveBeenCalledWith("preview-ready", secondListener);
+  });
+
+  it("dispose() closes the new window after the old window's closed event", () => {
+    const { manager, first, second } = reopen();
+
+    fireClosed(first);
+    manager.dispose();
+
+    expect(second.close).toHaveBeenCalledTimes(1);
   });
 });

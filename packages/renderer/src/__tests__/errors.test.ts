@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   FrameReceiveError,
   ReceiverStoppedError,
+  SharedTextureReceiverAlreadyBoundError,
+  SharedTextureReceiverDisposedError,
   TextureDeliveryError,
   TextureImportError,
   UnsupportedPixelFormatError,
@@ -42,6 +44,22 @@ describe("renderer error classes", () => {
   it("ReceiverStoppedError formats the circuit-breaker message shape", () => {
     expect(new ReceiverStoppedError(10).message).toBe(
       "shared texture receiver stopped after 10 consecutive errors",
+    );
+  });
+
+  it("SharedTextureReceiverAlreadyBoundError tells the caller to dispose() first", () => {
+    const error = new SharedTextureReceiverAlreadyBoundError();
+    expect(error.name).toBe("SharedTextureReceiverAlreadyBoundError");
+    expect(error.message).toBe(
+      "shared texture receiver is already bound to this target; dispose() the existing binding before binding again",
+    );
+  });
+
+  it("SharedTextureReceiverDisposedError says consume() is no longer available", () => {
+    const error = new SharedTextureReceiverDisposedError();
+    expect(error.name).toBe("SharedTextureReceiverDisposedError");
+    expect(error.message).toBe(
+      "shared texture receiver binding has been disposed; consume() is no longer available",
     );
   });
 });
