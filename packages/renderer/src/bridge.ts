@@ -22,6 +22,12 @@ import type {
 } from "./types";
 import { toError } from "./to-error";
 import {
+  startSizeCorrection,
+  stepSizeCorrection,
+  type Size,
+  type SizeCorrectionState,
+} from "./frame-size-correction";
+import {
   notifyForwardObserver,
   toForwardStatus,
   unhookDestroyedListener,
@@ -183,6 +189,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
   private appliedPreview: AppliedPreview | null = null;
   private readonly previewPolling: boolean;
   private previewPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private sizeCorrection: SizeCorrectionState;
 
   /**
    * @param previewPolling Whether the native preview tap needs
@@ -207,6 +214,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     this.options = options;
     this.policy = policy;
     this.createSender = createSender;
+    this.sizeCorrection = startSizeCorrection({ width: options.width, height: options.height });
   }
 
   get renderWindow(): BrowserWindow {
@@ -276,6 +284,8 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
       return;
     }
 
+    this.correctFrameSize(texture.textureInfo.codedSize);
+
     try {
       // Best-effort monitors: the primitive reports defects, this driver
       // turns them into `forwardStatus` transitions instead of dropping them
@@ -320,6 +330,28 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     if (fps !== null) {
       this.emit("fps", fps);
     }
+  }
+
+  /**
+   * Under `"unit-scale"` (DIP == px), nudge the window by the difference
+   * between the painted and the requested size (#111: Windows at 150% paints
+   * 1921x1081 for a 1920x1080 window). The rule and its bounds are in
+   * `frame-size-correction.ts`; the frame itself is still sent as painted.
+   */
+  private correctFrameSize(coded: Size | undefined): void {
+    if (this.policy !== "unit-scale" || coded === undefined) return;
+    const step = stepSizeCorrection(this.sizeCorrection, coded);
+    this.sizeCorrection = step.state;
+    if (step.setSize === null || this._renderWindow.isDestroyed()) return;
+    this._renderWindow.setSize(step.setSize.width, step.setSize.height);
+  }
+
+  /** Start correcting toward the size `resize()` or its rollback just set. */
+  private restartSizeCorrection(): void {
+    this.sizeCorrection = startSizeCorrection(
+      { width: this.options.width, height: this.options.height },
+      this.sizeCorrection.lastCoded,
+    );
   }
 
   openPreview(): void {
@@ -560,6 +592,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
       screen.getPrimaryDisplay().scaleFactor,
     );
     this._renderWindow.setSize(dip.width, dip.height);
+    this.restartSizeCorrection();
 
     // 2. Recreate native sender with new dimensions.
     //    Must stop the old sender first — Spout requires unique sender names.
@@ -594,6 +627,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
       screen.getPrimaryDisplay().scaleFactor,
     );
     this._renderWindow.setSize(prevDip.width, prevDip.height);
+    this.restartSizeCorrection();
     try {
       this.sender = this.createSender(prevOpts.name, prevOpts.width, prevOpts.height);
     } catch (rollbackError) {

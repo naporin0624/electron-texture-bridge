@@ -482,3 +482,101 @@ describe("createTextureBridgeWith — preview and paint wiring", () => {
     expect(previewInstances[0]?.open).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("TextureBridgeImpl frame size correction (#111)", () => {
+  const paintSized = (bridge: TextureBridgeImpl, width: number, height: number): void => {
+    bridge.handlePaint({
+      texture: { textureInfo: { codedSize: { width, height } } as never, release: vi.fn() },
+    });
+  };
+
+  const unitScaleBridge = (
+    win: MockWindow,
+    createSender: (name: string, width: number, height: number) => Sender = () =>
+      new TextureSender("t", 1, 1),
+  ): TextureBridgeImpl =>
+    new TextureBridgeImpl(
+      win,
+      new TextureSender("t", 1920, 1080),
+      null,
+      baseOpts,
+      "unit-scale",
+      createSender,
+    );
+
+  it("sets the window smaller when frames come out one pixel too large", () => {
+    const win = makeWindow();
+    const bridge = unitScaleBridge(win);
+    paintSized(bridge, 1921, 1081);
+    expect(win.setSize).toHaveBeenCalledExactlyOnceWith(1919, 1079);
+  });
+
+  it("still sends the mismatched frame", () => {
+    const bridge = unitScaleBridge(makeWindow());
+    paintSized(bridge, 1921, 1081);
+    expect(sendTextureFromPaintEvent).toHaveBeenCalledOnce();
+  });
+
+  it("ignores the frames still in flight from before the correction", () => {
+    const win = makeWindow();
+    const bridge = unitScaleBridge(win);
+    paintSized(bridge, 1921, 1081);
+    paintSized(bridge, 1921, 1081);
+    paintSized(bridge, 1920, 1080);
+    expect(win.setSize).toHaveBeenCalledOnce();
+  });
+
+  it("does not correct under the device-scale policy (DIP and px differ there)", () => {
+    const win = makeWindow();
+    const bridge = new TextureBridgeImpl(
+      win,
+      new TextureSender("t", 1920, 1080),
+      null,
+      baseOpts,
+      "device-scale",
+    );
+    paintSized(bridge, 1921, 1081);
+    expect(win.setSize).not.toHaveBeenCalled();
+  });
+
+  it("does not touch a window that was destroyed under it", () => {
+    const win = makeWindow();
+    const bridge = unitScaleBridge(win);
+    win.destroyed = true;
+    paintSized(bridge, 1921, 1081);
+    expect(win.setSize).not.toHaveBeenCalled();
+  });
+
+  it("does nothing for a paint without codedSize", () => {
+    const win = makeWindow();
+    const bridge = unitScaleBridge(win);
+    paint(bridge);
+    expect(win.setSize).not.toHaveBeenCalled();
+  });
+
+  it("starts over after resize(): the new size, a fresh budget, old frames skipped", () => {
+    const win = makeWindow();
+    const bridge = unitScaleBridge(win);
+    paintSized(bridge, 1921, 1081);
+    paintSized(bridge, 1920, 1080);
+    paintSized(bridge, 1921, 1080);
+    paintSized(bridge, 1920, 1080);
+    paintSized(bridge, 1921, 1080);
+    bridge.resize(1280, 720);
+    vi.mocked(win.setSize).mockClear();
+    paintSized(bridge, 1921, 1080); // painted before the resize
+    expect(win.setSize).not.toHaveBeenCalled();
+    paintSized(bridge, 1281, 721);
+    expect(win.setSize).toHaveBeenCalledExactlyOnceWith(1279, 719);
+  });
+
+  it("corrects toward the restored size after a failed resize", () => {
+    const win = makeWindow();
+    const { createSender } = recordingCreateSender([1]);
+    const bridge = unitScaleBridge(win, createSender);
+    expect(() => bridge.resize(1280, 720)).toThrow("sender #1 failed");
+    vi.mocked(win.setSize).mockClear();
+    paintSized(bridge, 1921, 1081);
+    expect(win.setSize).toHaveBeenCalledExactlyOnceWith(1919, 1079);
+  });
+});
