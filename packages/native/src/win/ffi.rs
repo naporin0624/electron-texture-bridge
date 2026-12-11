@@ -109,16 +109,19 @@ extern "C" {
 
 pub type SpoutReceiverHandle = *mut std::ffi::c_void;
 
-/// Push-path frame callback. Invoked on the receiver's push worker thread with
-/// a freshly duplicated NT HANDLE owned by the callee, once the staging copy
-/// into a ring slot has completed on the GPU. `dxgi_format` is the raw
-/// `DXGI_FORMAT` of the staged texture.
+/// Push-path frame callback. Invoked on the receiver's push worker thread.
+/// With `status == 0`, it carries a freshly duplicated NT HANDLE owned by the
+/// callee, once the staging copy into a ring slot has completed on the GPU;
+/// `dxgi_format` is the raw `DXGI_FORMAT` of the staged texture. Any other
+/// `status` is a dropped frame (`PushRejection` discriminant) with a null
+/// handle and zero dimensions.
 pub type SpoutFrameCallback = unsafe extern "C" fn(
     ctx: *mut std::ffi::c_void,
     nt_handle: *mut std::ffi::c_void,
     width: u32,
     height: u32,
     dxgi_format: u32,
+    status: i32,
 );
 
 /// Sender preview callback. Invoked synchronously inside `spout_bridge_send` /

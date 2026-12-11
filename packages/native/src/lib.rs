@@ -1,6 +1,8 @@
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod preview_gate;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod push_rejection;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod receiver_phase;
 mod rgba_layout;
 mod types;
@@ -17,6 +19,8 @@ use napi::*;
 use napi_derive::napi;
 #[cfg(target_os = "windows")]
 use pixel_format::dxgi_format_to_pixel_format;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use push_rejection::{PushEvent, PushRejection, RejectionGate};
 
 // ============================================================
 // JS API: TextureSender
@@ -118,22 +122,37 @@ fn preview_dispatch(ctx: CallContext) -> Result<JsUndefined> {
     ctx.env.get_undefined()
 }
 
-/// `preview_dispatch.bind(undefined, callback)`: the JS function the TSFN
-/// calls. Bound (not a `Ref` held by Rust) so the TSFN alone keeps `callback`
-/// alive and drops it at finalize — even if the sender is GC'd without
-/// `stop()`.
+/// `dispatch.bind(undefined, ...targets)` for a Rust-written dispatcher: the
+/// JS function a TSFN calls. Bound (not `Ref`s held by Rust) so the TSFN
+/// alone keeps the targets alive and drops them at finalize — even if the
+/// owner is GC'd without `stop()`.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn bind_preview_dispatch(env: &Env, callback: &JsFunction) -> Result<JsFunction> {
+fn bind_dispatch(
+    env: &Env,
+    name: &str,
+    dispatch: fn(CallContext) -> Result<JsUndefined>,
+    targets: Vec<JsUnknown>,
+) -> Result<JsFunction> {
     let dispatch = env
-        .create_function_from_closure("texturePreviewDispatch", preview_dispatch)?
+        .create_function_from_closure(name, dispatch)?
         .coerce_to_object()?;
     let bind: JsFunction = dispatch.get_named_property("bind")?;
-    let target = unsafe { JsUnknown::from_raw(env.raw(), callback.raw())? };
-    let bound = bind.call(
-        Some(&dispatch),
-        &[env.get_undefined()?.into_unknown(), target],
-    )?;
+    let mut args = vec![env.get_undefined()?.into_unknown()];
+    args.extend(targets);
+    let bound = bind.call(Some(&dispatch), &args)?;
     Ok(unsafe { bound.cast::<JsFunction>() })
+}
+
+/// `preview_dispatch.bind(undefined, callback)`.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn bind_preview_dispatch(env: &Env, callback: &JsFunction) -> Result<JsFunction> {
+    let target = unsafe { JsUnknown::from_raw(env.raw(), callback.raw())? };
+    bind_dispatch(
+        env,
+        "texturePreviewDispatch",
+        preview_dispatch,
+        vec![target],
+    )
 }
 
 /// Wrap `callback` in an unref'd, gated ThreadsafeFunction and build the
@@ -706,7 +725,86 @@ use receiver_phase::{
     PushSource, ReceiverEffect, ReceiverEvent, ReceiverPhase, Retirable, SharedPending,
 };
 
-/// One `onSharedTexture` subscription: the JS callback wrapped in a
+/// What the push TSFN carries to the JS thread. Frames and rejections share
+/// one TSFN so JS sees them in the order the native side produced them: a
+/// rejection followed by a recovered frame never arrives the other way round.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+enum PushDelivery {
+    Frame(PushFrame),
+    Rejected(PushRejection),
+}
+
+/// `function (onFrame, onError, frame, error) { ... }`, written in Rust: the
+/// JS function the push TSFN calls. A frame arrives as `(frame)`, a
+/// rejection as `(undefined, error)`, after the bound targets. A rejection is
+/// dropped when no `onError` was given (it is still logged natively).
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn push_dispatch(ctx: CallContext) -> Result<JsUndefined> {
+    if ctx.length > 3 {
+        let on_error: JsUnknown = ctx.get(1)?;
+        if on_error.get_type()? == ValueType::Function {
+            let error: JsUnknown = ctx.get(3)?;
+            // A throw propagates as the pending exception, like onFrame's.
+            unsafe { on_error.cast::<JsFunction>() }.call(None, &[error])?;
+        }
+    } else if ctx.length > 2 {
+        let on_frame: JsFunction = ctx.get(0)?;
+        let frame: JsUnknown = ctx.get(2)?;
+        on_frame.call(None, &[frame])?;
+    }
+    ctx.env.get_undefined()
+}
+
+/// `push_dispatch.bind(undefined, onFrame, onError)`.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn bind_push_dispatch(
+    env: &Env,
+    on_frame: &JsFunction,
+    on_error: Option<&JsFunction>,
+) -> Result<JsFunction> {
+    let frame_target = unsafe { JsUnknown::from_raw(env.raw(), on_frame.raw())? };
+    let error_target = match on_error {
+        Some(func) => unsafe { JsUnknown::from_raw(env.raw(), func.raw())? },
+        None => env.get_undefined()?.into_unknown(),
+    };
+    bind_dispatch(
+        env,
+        "texturePushDispatch",
+        push_dispatch,
+        vec![frame_target, error_target],
+    )
+}
+
+/// The JS `Error` handed to `onError`: `message` says why frames are being
+/// dropped, `code` is the stable `PushRejection::code`.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn push_rejection_error(env: &Env, rejection: PushRejection) -> Result<JsUnknown> {
+    let mut error = env.create_error(Error::from_reason(rejection.message()))?;
+    error.set_named_property("code", env.create_string(rejection.code())?)?;
+    Ok(error.into_unknown())
+}
+
+/// The JS arguments `push_dispatch` receives after its bound targets.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn push_delivery_args(env: &Env, delivery: PushDelivery) -> Result<Vec<JsUnknown>> {
+    match delivery {
+        PushDelivery::Frame(frame) => {
+            let raw = unsafe {
+                <SharedTextureFrame as napi::bindgen_prelude::ToNapiValue>::to_napi_value(
+                    env.raw(),
+                    frame.into_shared_texture_frame(),
+                )?
+            };
+            Ok(vec![unsafe { JsUnknown::from_raw(env.raw(), raw)? }])
+        }
+        PushDelivery::Rejected(rejection) => Ok(vec![
+            env.get_undefined()?.into_unknown(),
+            push_rejection_error(env, rejection)?,
+        ]),
+    }
+}
+
+/// One `onSharedTexture` subscription: the JS callbacks wrapped in a
 /// ThreadsafeFunction plus the frames queued on it.
 ///
 /// Must be dropped only after the native receiver stopped invoking the sink
@@ -715,27 +813,25 @@ use receiver_phase::{
 /// callback fires afterwards — and releases every still-queued handle.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 struct PushSubscription {
-    tsfn: Option<
-        napi::threadsafe_function::ThreadsafeFunction<
-            PushFrame,
-            napi::threadsafe_function::ErrorStrategy::Fatal,
-        >,
-    >,
+    tsfn: Option<PushTsfn>,
     pending: SharedPending,
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl PushSubscription {
-    fn new(callback: &JsFunction) -> Result<Self> {
+    /// `dispatch` is `bind_push_dispatch(onFrame, onError)`.
+    fn new(dispatch: &JsFunction) -> Result<Self> {
         let pending = open_pending();
         let pending_js = pending.clone();
-        // Runs on the JS thread right before the callback is invoked: from
-        // here on JS owns the handle.
-        let tsfn = callback.create_threadsafe_function(
+        // Runs on the JS thread right before the dispatcher is invoked: from
+        // here on JS owns a frame's handle.
+        let tsfn = dispatch.create_threadsafe_function(
             0,
-            move |ctx: napi::threadsafe_function::ThreadSafeCallContext<PushFrame>| {
-                take_pending(&pending_js, ctx.value.handle);
-                Ok(vec![ctx.value.into_shared_texture_frame()])
+            move |ctx: napi::threadsafe_function::ThreadSafeCallContext<PushDelivery>| {
+                if let PushDelivery::Frame(frame) = &ctx.value {
+                    take_pending(&pending_js, frame.handle);
+                }
+                push_delivery_args(&ctx.env, ctx.value)
             },
         )?;
         Ok(Self {
@@ -744,40 +840,79 @@ impl PushSubscription {
         })
     }
 
-    /// Native-side sink: runs on the platform's push thread (Metal completion
-    /// thread / Spout push worker), queues the frame to JS without blocking,
-    /// and releases the handle if it cannot be described or queued.
+    /// Native-side sink: runs on the platform's push thread (Syphon / Metal
+    /// completion thread, Spout push worker) and never blocks.
     fn frame_sink(&self) -> Option<NativeFrameCallback> {
-        let tsfn = self.tsfn.as_ref()?.clone();
-        let pending = self.pending.clone();
-        let logged_unsupported = std::sync::atomic::AtomicBool::new(false);
-        Some(Box::new(move |info: NativeFrameInfo| {
-            let frame = match push_frame_from_native(info) {
-                Ok(frame) => frame,
-                Err(handle) => {
-                    if !logged_unsupported.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                        eprintln!(
-                            "[texture-bridge] onSharedTexture: dropping frames with an unsupported pixel format"
-                        );
-                    }
-                    close_pending_handle(handle);
-                    return;
-                }
-            };
-            let handle = frame.handle;
-            if !admit_pending(&pending, handle) {
-                // The subscription was retired while this frame was staged.
+        let sink = PushSink {
+            tsfn: self.tsfn.as_ref()?.clone(),
+            pending: self.pending.clone(),
+            gate: RejectionGate::new(),
+        };
+        Some(Box::new(
+            move |event: PushEvent<NativeFrameInfo>| match event {
+                PushEvent::Frame(info) => sink.deliver(info),
+                PushEvent::Rejected(rejection) => sink.reject(rejection),
+            },
+        ))
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+type PushTsfn = napi::threadsafe_function::ThreadsafeFunction<
+    PushDelivery,
+    napi::threadsafe_function::ErrorStrategy::Fatal,
+>;
+
+/// The state one installed native sink closes over.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+struct PushSink {
+    tsfn: PushTsfn,
+    pending: SharedPending,
+    gate: RejectionGate,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl PushSink {
+    /// Queue a staged frame to JS, or release its handle if it cannot be
+    /// described (an unsupported pixel format, reported as a rejection) or
+    /// queued. A frame described for JS re-arms the rejection gate.
+    fn deliver(&self, info: NativeFrameInfo) {
+        let frame = match push_frame_from_native(info) {
+            Ok(frame) => frame,
+            Err(handle) => {
                 close_pending_handle(handle);
+                self.reject(PushRejection::UnsupportedPixelFormat);
                 return;
             }
-            let status = tsfn.call(
-                frame,
-                napi::threadsafe_function::ThreadsafeFunctionCallMode::NonBlocking,
-            );
-            if status != Status::Ok && take_pending(&pending, handle) {
-                close_pending_handle(handle);
-            }
-        }))
+        };
+        self.gate.delivered();
+        let handle = frame.handle;
+        if !admit_pending(&self.pending, handle) {
+            // The subscription was retired while this frame was staged.
+            close_pending_handle(handle);
+            return;
+        }
+        let status = self.tsfn.call(
+            PushDelivery::Frame(frame),
+            napi::threadsafe_function::ThreadsafeFunctionCallMode::NonBlocking,
+        );
+        if status != Status::Ok && take_pending(&self.pending, handle) {
+            close_pending_handle(handle);
+        }
+    }
+
+    /// Log a dropped frame and queue it to `onError`, once per state change
+    /// (`RejectionGate`): the first one, a change of reason, and the first
+    /// one after frames flowed again (#220).
+    fn reject(&self, rejection: PushRejection) {
+        if !self.gate.should_report(rejection) {
+            return;
+        }
+        eprintln!("[texture-bridge] {}", rejection.message());
+        let _ = self.tsfn.call(
+            PushDelivery::Rejected(rejection),
+            napi::threadsafe_function::ThreadsafeFunctionCallMode::NonBlocking,
+        );
     }
 }
 
@@ -1065,18 +1200,39 @@ impl TextureReceiver {
     /// replaces the previous callback. After `stop()` returns no callback
     /// fires. While subscribed, the receiver keeps the event loop alive.
     ///
+    /// `onError` is told when new sender frames are being dropped natively
+    /// instead of delivered, with an `Error` whose `code` says why:
+    /// `"UNSUPPORTED_PIXEL_FORMAT"` (Electron cannot import the sender's
+    /// format), `"UNRESOLVABLE_MULTISAMPLE"` (Windows: a multisampled texture
+    /// the device cannot resolve) or `"COPY_FAILED"` (staging the frame
+    /// failed on the GPU). It is called once per state change — the first
+    /// dropped frame, a change of reason, and the first dropped frame after
+    /// frames were delivered again — never once per frame; `callback`
+    /// receiving frames again is the recovery. It runs on the JS thread in
+    /// order with `callback`. Frames dropped because every ring slot is still
+    /// held downstream are back-pressure, not errors, and are not reported.
+    ///
     /// Throws `"TextureReceiver has been stopped"` after `stop()`, and
     /// `"onSharedTexture is not supported on this platform"` elsewhere.
-    #[napi(ts_args_type = "callback: ((frame: SharedTextureFrame) => void) | null")]
+    #[napi(
+        ts_args_type = "callback: ((frame: SharedTextureFrame) => void) | null, onError?: ((error: Error & { code: string }) => void) | null"
+    )]
     #[cfg_attr(
         not(any(target_os = "macos", target_os = "windows")),
         allow(unused_variables)
     )]
-    pub fn on_shared_texture(&mut self, callback: Option<JsFunction>) -> Result<()> {
+    pub fn on_shared_texture(
+        &mut self,
+        env: Env,
+        callback: Option<JsFunction>,
+        on_error: Option<JsFunction>,
+    ) -> Result<()> {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let event = match callback {
-                Some(func) => ReceiverEvent::Subscribe(func),
+                Some(func) => {
+                    ReceiverEvent::Subscribe(bind_push_dispatch(&env, &func, on_error.as_ref())?)
+                }
                 None => ReceiverEvent::Unsubscribe,
             };
             self.dispatch(event)

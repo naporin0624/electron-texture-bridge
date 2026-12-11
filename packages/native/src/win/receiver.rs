@@ -1,9 +1,11 @@
 use super::ffi;
+use crate::push_rejection::{PushEvent, PushRejection};
 use std::ffi::CString;
 
 /// Push-path frame sink. Invoked on the receiver's native push worker thread;
-/// the `SharedTextureHandleInfo` carries an NT HANDLE the sink now owns.
-pub type FrameCallback = Box<dyn Fn(SharedTextureHandleInfo) + Send + Sync>;
+/// a `PushEvent::Frame`'s `SharedTextureHandleInfo` carries an NT HANDLE the
+/// sink now owns, a `PushEvent::Rejected` reports a frame the worker dropped.
+pub type FrameCallback = Box<dyn Fn(PushEvent<SharedTextureHandleInfo>) + Send + Sync>;
 
 pub struct Receiver {
     handle: Option<ffi::SpoutReceiverHandle>,
@@ -23,18 +25,22 @@ unsafe extern "C" fn frame_callback_trampoline(
     width: u32,
     height: u32,
     dxgi_format: u32,
+    status: i32,
 ) {
-    let info = SharedTextureHandleInfo {
-        nt_handle: nt_handle as u64,
-        width,
-        height,
-        format: dxgi_format,
+    let event = match PushRejection::from_status(status) {
+        Some(rejection) => PushEvent::Rejected(rejection),
+        None => PushEvent::Frame(SharedTextureHandleInfo {
+            nt_handle: nt_handle as u64,
+            width,
+            height,
+            format: dxgi_format,
+        }),
     };
     let callback = unsafe { &*(ctx as *const FrameCallback) };
     // Never unwind across the FFI boundary. A panicking sink may already have
     // passed the handle on, so leaking it is the safe choice over a possible
     // double CloseHandle.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(info)));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(event)));
 }
 
 /// Metadata + raw NT handle for a Spout frame received as a shared GPU texture.

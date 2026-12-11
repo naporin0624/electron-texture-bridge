@@ -1081,15 +1081,27 @@ static bool ensure_cpu_staging(SpoutReceiverBridge* bridge,
 // (spout_receiver_receive_shared_texture + its single ntStaging) is untouched.
 // ============================================================
 
-// Invoked on the push worker thread. `nt_handle` is a fresh duplicate owned by
-// the callee (Electron's importSharedTexture or native_close_shared_handle
-// closes it). Must not block for long: the worker delivers nothing else while
-// it runs.
+// Invoked on the push worker thread. With `status` SPOUT_PUSH_FRAME,
+// `nt_handle` is a fresh duplicate owned by the callee (Electron's
+// importSharedTexture or native_close_shared_handle closes it). Any other
+// status reports a frame the worker dropped (#220): `nt_handle` is null and
+// width / height / dxgi_format are 0. The callee dedupes repeats. Must not
+// block for long: the worker delivers nothing else while it runs.
 typedef void (*spout_frame_callback)(void* ctx,
                                      void* nt_handle,
                                      uint32_t width,
                                      uint32_t height,
-                                     uint32_t dxgi_format);
+                                     uint32_t dxgi_format,
+                                     int32_t status);
+
+// `status` values of spout_frame_callback. Mirrored by PushRejection in
+// src/push_rejection.rs; 1 (unsupported pixel format) is only detected on the
+// Rust side, where the DXGI format is mapped for Electron.
+enum : int32_t {
+    SPOUT_PUSH_FRAME = 0,
+    SPOUT_PUSH_UNRESOLVABLE_MULTISAMPLE = 2,
+    SPOUT_PUSH_COPY_FAILED = 3,
+};
 
 // Pure helper: returns the first index i in [0, n) with held[i] == 0 and
 // gpu_busy[i] == 0, else -1.
@@ -1305,12 +1317,15 @@ static GpuWaitResult wait_for_staging_copy(SpoutReceiverBridge* bridge,
     }
 }
 
-// What one worker iteration staged, if anything.
+// What one worker iteration staged, if anything. `rejection` is a non-frame
+// spout_frame_callback status when the iteration had a new sender frame but
+// could not stage it.
 struct StagedFrame {
     int32_t      slot = -1;
     unsigned int width = 0;
     unsigned int height = 0;
     DWORD        format = 0;
+    int32_t      rejection = SPOUT_PUSH_FRAME;
 };
 
 // Per-worker loop state, owned by the worker thread.
@@ -1357,6 +1372,7 @@ static DWORD stage_push_frame(SpoutReceiverBridge* bridge,
 
     // A size/format change reallocates the ring and still stages this frame.
     if (!ensure_push_ring(bridge, state.ring, width, height, format)) {
+        out.rejection = SPOUT_PUSH_COPY_FAILED;
         return kPushUncountedIntervalMs;
     }
 
@@ -1389,6 +1405,7 @@ static DWORD stage_push_frame(SpoutReceiverBridge* bridge,
                     static_cast<unsigned>(bridge->textureFormat),
                     static_cast<unsigned long long>(state.copyFailures));
         }
+        out.rejection = SPOUT_PUSH_UNRESOLVABLE_MULTISAMPLE;
         return kPushUncountedIntervalMs;
     }
 
@@ -1421,7 +1438,15 @@ static void deliver_push_frame(SpoutPushWorker* worker,
     slot.lastHandedOut = duplicate;
     state.ring.nextStart = (static_cast<uint32_t>(staged.slot) + 1) % kSpoutRingSize;
     worker->callback(worker->callbackCtx, duplicate,
-                     staged.width, staged.height, static_cast<uint32_t>(staged.format));
+                     staged.width, staged.height, static_cast<uint32_t>(staged.format),
+                     SPOUT_PUSH_FRAME);
+}
+
+// Tell the subscriber a new sender frame was dropped (#220), unless a stop
+// is pending. Runs outside ioMutex, like deliver_push_frame.
+static void report_push_rejection(SpoutPushWorker* worker, int32_t status) {
+    if (WaitForSingleObject(worker->stopEvent, 0) == WAIT_OBJECT_0) return;
+    worker->callback(worker->callbackCtx, nullptr, 0, 0, 0, status);
 }
 
 static void run_push_worker(SpoutReceiverBridge* bridge, SpoutPushWorker* worker) {
@@ -1449,12 +1474,18 @@ static void run_push_worker(SpoutReceiverBridge* bridge, SpoutPushWorker* worker
     for (;;) {
         StagedFrame staged;
         const DWORD waitMs = stage_push_frame(bridge, state, staged);
+        if (staged.rejection != SPOUT_PUSH_FRAME) {
+            report_push_rejection(worker, staged.rejection);
+        }
         if (staged.slot >= 0) {
             const GpuWaitResult result =
                 wait_for_staging_copy(bridge, state.query, worker->stopEvent,
                                       state.gpuWaitFailures);
             if (result == GpuWaitResult::Stopped) break;
             if (result == GpuWaitResult::Done) deliver_push_frame(worker, state, staged);
+            if (result == GpuWaitResult::Failed) {
+                report_push_rejection(worker, SPOUT_PUSH_COPY_FAILED);
+            }
         }
         if (WaitForSingleObject(worker->stopEvent, waitMs) == WAIT_OBJECT_0) break;
     }

@@ -17,6 +17,12 @@ mod preview_gate;
 #[path = "../src/pixel_format.rs"]
 mod pixel_format;
 
+// receiver.rs maps its native callbacks onto these push events.
+#[cfg(target_os = "macos")]
+#[allow(dead_code, unused_imports)]
+#[path = "../src/push_rejection.rs"]
+mod push_rejection;
+
 #[cfg(target_os = "macos")]
 #[allow(dead_code, unused_imports)]
 #[path = "../src/types.rs"]
