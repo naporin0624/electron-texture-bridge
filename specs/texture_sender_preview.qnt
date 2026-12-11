@@ -1,20 +1,28 @@
-// Model of `TextureSender`'s preview tap in packages/native/src/lib.rs
-// (`set_preview`, `create_preview_sink`, `PreviewTap`, `stop`, GC drop) and
-// of the platform `Sender::set_preview` / `Drop` in src/mac/mod.rs and
-// src/win/mod.rs. It is the groundwork for R9b (#259), which moves the sender
-// to a `sender_phase.rs` enum `Live { sender, tap: Off | On } | Stopped`
-// with ordered teardown effects and a `TapCell { Attached, Detached }`.
+// Model of `TextureSender`'s preview tap: the reducer in
+// packages/native/src/sender_phase.rs (`SenderPhase`, `TapSlot`, `TapCell`),
+// its driver in packages/native/src/lib.rs (`set_preview`, `stop`, `Drop`,
+// `create_preview_sink`), and the platform `Sender::set_preview` / `destroy`
+// in src/mac/mod.rs and src/win/mod.rs (R9b #259, R10 #260).
 //
 // What is modelled:
 //
 //   phase                 | code
 //   ----------------------+-------------------------------------------------
-//   Live                  | `inner: Some(sender)`
-//   Stopped               | `inner: None` after `stop()`
-//   Dropped               | the JS object was finalized without `stop()`
+//   Live                  | `SenderPhase::Live { sender, tap }`
+//   Stopped               | `SenderPhase::Stopped` after `stop()`
+//   Dropped               | `SenderPhase::Stopped` reached from `Drop` (the
+//                         | JS object was finalized without `stop()`)
 //   native = tap          | the sink the C side invokes (`preview_callback`)
-//   rustTap = tap         | `preview_tap: Some(PreviewTap)` on the JS side
-//   detached contains tap | `PreviewTap.detached` was set (`detach()`)
+//   rustTap = tap         | `tap: TapSlot::On(tap)` (NONE = `TapSlot::Off`)
+//   detached contains tap | the tap's `TapCell` is `Detached`
+//
+//   action                | code (`SenderEvent`)
+//   ----------------------+-------------------------------------------------
+//   setPreviewOn          | `Enable` → `Create` → `Created` → `Install` →
+//                         | `Installed` / `Refused`
+//   setPreviewOff         | `Disable` → `Clear` → `Cleared`
+//   stop                  | `Stop` from `stop()` (`Shutdown` effect)
+//   gcDrop / finishDrop   | `Stop` from `Drop`
 //   queue                 | the TSFN JS-thread queues (Node, unbounded)
 //   env                   | the Node env: Up, Closing (teardown started, the
 //                         | TSFNs closing), Finalized (`thread_finalize_cb` ran)
@@ -69,18 +77,20 @@
 // aborted TSFN would hand every queued item to a null env, which napi-rs 2
 // does not free.
 //
-// GC drop without `stop()`: `TextureSender` has no `Drop`. Its fields drop
-// in declaration order: `inner` (the platform `Sender::drop` destroys the
-// handle, a barrier) and with it the sink box, then `preview_tap`, which is
-// dropped WITHOUT `detach()`. Frames already queued then still reach the
-// user callback after the object is gone (`deliveredAfterDrop`). The
-// documented contract only covers `setPreview` replacing a callback and
-// `stop()`, so `neverDeliveredAfterDrop` is an observation outside the
-// contract, decided in R9b (#259): it is violated on `correct` by design.
+// GC drop without `stop()` (decided in R9b #259): `TextureSender`'s `Drop`
+// dispatches the same `Stop` event as `stop()`, so the `Shutdown` effect
+// destroys the native sender (a barrier; the sink box is freed after it) and
+// then detaches the tap. Frames already queued for it are then skipped like
+// any stale frame, and `neverDeliveredAfterDrop` is an invariant. Before
+// R9b the sender had no `Drop`: its fields dropped in declaration order and
+// `preview_tap` was dropped WITHOUT `detach()`, so queued frames still
+// reached the user callback after the object was gone. `bugDropSkipsDetach`
+// keeps that old behaviour and violates the invariant. This also makes the
+// sender symmetric with `TextureReceiver`, whose `Drop` goes through `stop`.
 //
-// `FREE_BOX_AFTER_DESTROY` is applied to `gcDrop` only. `stop()`'s
-// `inner.take()` runs the same `Sender::drop` (destroy, then the
-// `preview_callback` field), so one path is enough to make
+// `FREE_BOX_AFTER_DESTROY` is applied to `gcDrop` only. `stop()` runs the
+// same `Shutdown` effect (the platform `Sender::destroy`: destroy the
+// handle, then drop the box), so one path is enough to make
 // `bugFreeBoxBeforeDestroy` bite; the bug path needs the extra `Dropping`
 // phase for the window between the free and the destroy.
 //
@@ -92,7 +102,7 @@
 //   detachOnlyAfterNativeStopped  | holds   | bugDetachBeforeDestroy, bugFailKeepsOldSink (design rule, see below)
 //   noUseAfterFree                | holds   | bugFreeBoxBeforeDestroy
 //   noNativeUseAfterStop          | holds   | bugStopKeepsInner
-//   neverDeliveredAfterDrop       | violated by design (observation, outside the contract)
+//   neverDeliveredAfterDrop       | holds   | bugDropSkipsDetach (the pre-R9b drop)
 //   noTeardownLeak                | violated by design (reachability witness)
 //
 // `detachOnlyAfterNativeStopped` encodes the rule in `PreviewTap::detach`'s
@@ -102,12 +112,11 @@
 // keeps teardown order explicit for R9b.
 //
 // Holds (expect "[ok] No violation found"):
-//   for inv in noCallbackAfterDetach everyFrameFreedOnce atMostOneAttached detachOnlyAfterNativeStopped noUseAfterFree noNativeUseAfterStop; do
+//   for inv in noCallbackAfterDetach everyFrameFreedOnce atMostOneAttached detachOnlyAfterNativeStopped noUseAfterFree noNativeUseAfterStop neverDeliveredAfterDrop; do
 //     pnpm exec quint run specs/texture_sender_preview.qnt --main=correct \
 //       --invariant=$inv --max-steps=12 --max-samples=30000 --seed=1; done
 //
 // Violated (expect "[violation] Found an issue"):
-//   pnpm exec quint run specs/texture_sender_preview.qnt --main=correct --invariant=neverDeliveredAfterDrop --max-steps=12 --max-samples=30000 --seed=1   (observation, violated by design)
 //   pnpm exec quint run specs/texture_sender_preview.qnt --main=correct --invariant=noTeardownLeak --max-steps=12 --max-samples=30000 --seed=1   (reachability witness, violated by design)
 //   pnpm exec quint run specs/texture_sender_preview.qnt --main=bugNoDetachedFlag --invariant=noCallbackAfterDetach --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/texture_sender_preview.qnt --main=bugAbortOnDetach --invariant=everyFrameFreedOnce --max-steps=12 --max-samples=30000 --seed=1
@@ -116,6 +125,7 @@
 //   pnpm exec quint run specs/texture_sender_preview.qnt --main=bugFailKeepsOldSink --invariant=detachOnlyAfterNativeStopped --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/texture_sender_preview.qnt --main=bugFreeBoxBeforeDestroy --invariant=noUseAfterFree --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/texture_sender_preview.qnt --main=bugStopKeepsInner --invariant=noNativeUseAfterStop --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/texture_sender_preview.qnt --main=bugDropSkipsDetach --invariant=neverDeliveredAfterDrop --max-steps=12 --max-samples=30000 --seed=1
 module texture_sender_preview {
   // A detached delivery skips the user callback (`js_detached` check). False: it calls it.
   const DETACHED_FLAG: bool
@@ -134,6 +144,9 @@ module texture_sender_preview {
   const FREE_BOX_AFTER_DESTROY: bool
   // `stop()` takes `inner`. False: the native sender stays reachable after stop.
   const STOP_TAKES_INNER: bool
+  // `Drop` dispatches `Stop`, which detaches the tap after the native destroy.
+  // False: the pre-R9b drop, where `preview_tap` dropped without `detach()`.
+  const DROP_DETACHES: bool
 
   pure val NONE = 0
   pure val MAX_TAPS = 3
@@ -266,24 +279,33 @@ module texture_sender_preview {
     s' = { ...s, nativeUsedAfterStop: s.nativeUsedAfterStop or s.phase != Live },
   }
 
-  // GC finalizes the object without `stop()`. `preview_tap` is dropped
-  // without `detach()`.
+  // Detach the tap on drop (the `Stop` that `Drop` dispatches), after the
+  // native side stopped invoking its sink. DROP_DETACHES = false keeps the
+  // pre-R9b drop, which left the tap attached.
+  pure def detachOnDrop(st: State, tap: int): State =
+    if (DROP_DETACHES) detach(st, tap) else st
+
+  // GC finalizes the object without `stop()`: `Drop` runs the `Stop` path.
   // A finalizer, not a JS call: Node also runs pending finalizers during env
   // teardown, so the env is not part of the guard.
   action gcDrop = all {
     s.phase == Live or s.phase == Stopped,
     s' = if (FREE_BOX_AFTER_DESTROY) {
-      { ...clearNative(s), phase: Dropped, nativeAlive: false, rustTap: NONE }
+      val destroyed = { ...clearNative(s), nativeAlive: false }
+      { ...detachOnDrop(destroyed, s.rustTap), phase: Dropped, rustTap: NONE }
     } else {
       // Box freed first; the native destroy happens in `finishDrop`.
       val freedBox = if (s.native == NONE) s else { ...s, boxFreed: s.boxFreed.union(Set(s.native)) }
-      { ...freedBox, phase: Dropping, rustTap: NONE }
+      { ...freedBox, phase: Dropping }
     },
   }
 
   action finishDrop = all {
     s.phase == Dropping,
-    s' = { ...s, native: NONE, nativeAlive: false, phase: Dropped },
+    s' = {
+      val destroyed = { ...s, native: NONE, nativeAlive: false }
+      { ...detachOnDrop(destroyed, s.rustTap), phase: Dropped, rustTap: NONE }
+    },
   }
 
   // ---- native thread ----
@@ -410,9 +432,8 @@ module texture_sender_preview {
   // No public call reaches the native sender after stop().
   val noNativeUseAfterStop = not(s.nativeUsedAfterStop)
 
-  // Observation outside the contract, decided in R9b (#259). Violated on
-  // `correct` by design (not a bug): a GC drop without stop() still delivers
-  // already-queued frames to the user callback (see the header).
+  // A GC drop without stop() detaches the tap like stop() does, so frames
+  // already queued never reach the user callback afterwards (R9b #259).
   val neverDeliveredAfterDrop = not(s.deliveredAfterDrop)
 
   // Reachability witness, violated on `correct` by design: the search reaches
@@ -421,33 +442,37 @@ module texture_sender_preview {
 }
 
 module correct {
-  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true).*
+  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true, DROP_DETACHES = true).*
 }
 
 module bugNoDetachedFlag {
-  import texture_sender_preview(DETACHED_FLAG = false, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true).*
+  import texture_sender_preview(DETACHED_FLAG = false, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true, DROP_DETACHES = true).*
 }
 
 module bugAbortOnDetach {
-  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = true, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true).*
+  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = true, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true, DROP_DETACHES = true).*
 }
 
 module bugKeepOldOnReplace {
-  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = false, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true).*
+  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = false, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true, DROP_DETACHES = true).*
 }
 
 module bugFailKeepsOldSink {
-  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = false, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true).*
+  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = false, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true, DROP_DETACHES = true).*
 }
 
 module bugDetachBeforeDestroy {
-  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = false, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true).*
+  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = false, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true, DROP_DETACHES = true).*
 }
 
 module bugFreeBoxBeforeDestroy {
-  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = false, STOP_TAKES_INNER = true).*
+  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = false, STOP_TAKES_INNER = true, DROP_DETACHES = true).*
 }
 
 module bugStopKeepsInner {
-  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = false).*
+  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = false, DROP_DETACHES = true).*
+}
+
+module bugDropSkipsDetach {
+  import texture_sender_preview(DETACHED_FLAG = true, ABORT_ON_DETACH = false, DETACH_OLD_ON_REPLACE = true, CLEAR_ON_FAIL = true, DESTROY_BEFORE_DETACH = true, FREE_BOX_AFTER_DESTROY = true, STOP_TAKES_INNER = true, DROP_DETACHES = false).*
 }
