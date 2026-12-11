@@ -702,8 +702,8 @@ fn close_pending_handle(handle: u64) {
 /// that finds the cell closed releases its own handle.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use receiver_phase::{
-    admit_pending, close_pending, open_pending, reduce, take_pending, ReceiverEffect,
-    ReceiverEvent, ReceiverPhase, SharedPending,
+    admit_pending, close_pending, open_pending, reduce, retire, shut_down, take_pending,
+    PushSource, ReceiverEffect, ReceiverEvent, ReceiverPhase, Retirable, SharedPending,
 };
 
 /// One `onSharedTexture` subscription: the JS callback wrapped in a
@@ -782,7 +782,7 @@ impl PushSubscription {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-impl PushSubscription {
+impl Retirable for PushSubscription {
     /// Abort the TSFN, then close the pending cell and release every handle
     /// JS never received. Idempotent.
     fn shut_down(&mut self) {
@@ -803,14 +803,18 @@ impl Drop for PushSubscription {
     }
 }
 
-/// Stop native push delivery, then tear the subscription down. Order matters:
 /// `set_frame_callback(None)` returns only once the sink is no longer running
-/// (the C side takes the callback mutex / joins the push worker), so the TSFN
-/// is aborted and queued handles are released after the last push.
+/// (the C side takes the callback mutex / joins the push worker): the barrier
+/// `receiver_phase::retire` orders the TSFN abort after.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn retire_subscription(receiver: &mut NativeReceiver, mut subscription: PushSubscription) {
-    receiver.set_frame_callback(None);
-    subscription.shut_down();
+impl PushSource for NativeReceiver {
+    fn clear_callback(&mut self) {
+        self.set_frame_callback(None);
+    }
+
+    fn destroy(&mut self) {
+        NativeReceiver::destroy(self);
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -867,7 +871,7 @@ impl TextureReceiver {
                 let receiver = self.phase.receiver_mut().expect(
                     "reduce emits Retire only together with a phase that keeps the receiver",
                 );
-                retire_subscription(receiver, subscription);
+                retire(receiver, subscription);
                 Ok(())
             }
             ReceiverEffect::Discard(mut subscription) => {
@@ -875,13 +879,10 @@ impl TextureReceiver {
                 Ok(())
             }
             ReceiverEffect::Shutdown {
-                mut receiver,
+                receiver,
                 subscription,
             } => {
-                if let Some(subscription) = subscription {
-                    retire_subscription(&mut receiver, subscription);
-                }
-                receiver.destroy();
+                shut_down(receiver, subscription);
                 Ok(())
             }
             ReceiverEffect::RejectStopped => {
@@ -1205,7 +1206,8 @@ mod tests {
     // `TextureReceiver`'s contract is enforced by `ReceiverPhase`
     // (src/receiver_phase.rs, table-tested there):
     // - `stop()` dispatches `Stop` → `Stopped`, whose `Shutdown` effect retires
-    //   the subscription and then destroys the native receiver
+    //   the subscription and then destroys the native receiver (the order is
+    //   `receiver_phase::shut_down`, tested there with recording doubles)
     // - `onSharedTexture` reaching `Stopped` gets `RejectStopped` → error after stop
     // - Read-only methods call `self.phase.receiver().map_or(default, ...)` → safe defaults
     // `TextureSender` still uses the Option<Inner> pattern (`stop()` takes it).

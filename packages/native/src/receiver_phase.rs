@@ -1,6 +1,10 @@
 //! `TextureReceiver`'s push lifecycle as a pure reducer, and the pending-handle
 //! cell it shares with the native push thread. Modeled by
-//! `specs/texture_receiver_push.qnt` (same phase / effect names).
+//! `specs/texture_receiver_push.qnt`: the phases have the same names; the
+//! spec splits each effect that touches native state into the ordered steps
+//! the driver runs (`Retire` = `ClearCallback` → `AbortTsfn` → `CloseCell`,
+//! `Shutdown` = `Retire` → `DestroyNative`, `Discard` = `AbortTsfn` →
+//! `CloseCell`), so the push thread can interleave between them.
 //!
 //! Generic over the native receiver `R`, the push subscription `S` and the
 //! JS callback `F`, so the transitions are tested without FFI.
@@ -166,6 +170,36 @@ impl<R, S> ReceiverPhase<R, S> {
     }
 }
 
+/// The native receiver as the teardown sees it.
+pub trait PushSource {
+    /// Stop invoking the frame callback. Returns only once no callback is
+    /// running or can start (the barrier `retire` relies on).
+    fn clear_callback(&mut self);
+    /// Release the native receiver.
+    fn destroy(&mut self);
+}
+
+/// A push subscription as the teardown sees it.
+pub trait Retirable {
+    /// Abort the TSFN, then close the pending cell and release what it held.
+    fn shut_down(&mut self);
+}
+
+/// `Retire`: stop native push delivery, then tear the subscription down, so
+/// the TSFN is aborted and queued handles are released after the last push.
+pub fn retire<R: PushSource, S: Retirable>(receiver: &mut R, mut subscription: S) {
+    receiver.clear_callback();
+    subscription.shut_down();
+}
+
+/// `Shutdown`: retire the subscription (if any), then destroy the receiver.
+pub fn shut_down<R: PushSource, S: Retirable>(mut receiver: R, subscription: Option<S>) {
+    if let Some(subscription) = subscription {
+        retire(&mut receiver, subscription);
+    }
+    receiver.destroy();
+}
+
 /// Native handles queued on a subscription's TSFN but not yet handed to JS.
 /// Shared with the native push thread; `Closed` once the subscription is
 /// retired, after which a late push closes its own handle.
@@ -287,9 +321,9 @@ mod tests {
         (phase_of(next), effects.into_iter().map(effect_of).collect())
     }
 
-    #[test]
-    fn reducer_table_covers_every_pair() {
-        let rows: Vec<(Phase, Event, P, Vec<E>)> = vec![
+    /// Every `(phase, event)` pair with its expected next phase and effects.
+    fn table() -> Vec<(Phase, Event, P, Vec<E>)> {
+        vec![
             (
                 polling(),
                 ReceiverEvent::Subscribe(1),
@@ -362,7 +396,34 @@ mod tests {
                 P::Stopped,
                 vec![],
             ),
-        ];
+        ]
+    }
+
+    fn phase_name(p: &Phase) -> &'static str {
+        match p {
+            ReceiverPhase::Polling { .. } => "Polling",
+            ReceiverPhase::Pushing { .. } => "Pushing",
+            ReceiverPhase::Stopped => "Stopped",
+        }
+    }
+
+    fn event_name(e: &Event) -> &'static str {
+        match e {
+            ReceiverEvent::Subscribe(_) => "Subscribe",
+            ReceiverEvent::Unsubscribe => "Unsubscribe",
+            ReceiverEvent::Subscribed(_) => "Subscribed",
+            ReceiverEvent::Stop => "Stop",
+        }
+    }
+
+    #[test]
+    fn reducer_table_covers_every_pair() {
+        let rows = table();
+        let pairs: std::collections::HashSet<_> = rows
+            .iter()
+            .map(|(phase, event, _, _)| (phase_name(phase), event_name(event)))
+            .collect();
+        assert_eq!(pairs.len(), 3 * 4, "one row per (phase, event) pair");
         for (phase, event, want_phase, want_effects) in rows {
             assert_eq!(step(phase, event), (want_phase, want_effects));
         }
@@ -372,18 +433,19 @@ mod tests {
     /// accessor finds what the driver's `expect` relies on.
     #[test]
     fn effects_needing_the_next_phase_find_it() {
-        let cases: Vec<(Phase, Event)> = vec![
-            (polling(), ReceiverEvent::Subscribed("s1")),
-            (pushing("s1"), ReceiverEvent::Subscribed("s2")),
-            (pushing("s1"), ReceiverEvent::Subscribe(1)),
-            (pushing("s1"), ReceiverEvent::Unsubscribe),
-        ];
-        for (phase, event) in cases {
+        let (mut installs, mut retires) = (0, 0);
+        for (phase, event, _, _) in table() {
             let (mut next, effects) = reduce(phase, event);
             for effect in effects {
                 match effect {
-                    ReceiverEffect::Install => assert!(next.pushing_mut().is_some()),
-                    ReceiverEffect::Retire(_) => assert!(next.receiver_mut().is_some()),
+                    ReceiverEffect::Install => {
+                        installs += 1;
+                        assert!(next.pushing_mut().is_some());
+                    }
+                    ReceiverEffect::Retire(_) => {
+                        retires += 1;
+                        assert!(next.receiver_mut().is_some());
+                    }
                     ReceiverEffect::Create(_)
                     | ReceiverEffect::Discard(_)
                     | ReceiverEffect::Shutdown { .. }
@@ -391,17 +453,67 @@ mod tests {
                 }
             }
         }
+        assert!(installs > 0 && retires > 0, "the table exercises both");
     }
 
     #[test]
-    fn shutdown_retires_before_destroy_in_one_effect() {
+    fn stop_while_pushing_hands_receiver_and_subscription_to_one_shutdown() {
         let (next, effects) = reduce::<_, _, u8>(pushing("s1"), ReceiverEvent::Stop);
         assert!(next.receiver().is_none());
         assert_eq!(
-            effects.len(),
-            1,
-            "retire and destroy travel together, retire first"
+            effects.into_iter().map(effect_of).collect::<Vec<_>>(),
+            vec![E::Shutdown("r", Some("s1"))]
         );
+    }
+
+    /// Test doubles for the teardown: both append to one shared call log.
+    type Log = std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>;
+
+    struct FakeReceiver(Log);
+    impl PushSource for FakeReceiver {
+        fn clear_callback(&mut self) {
+            self.0.borrow_mut().push("clear_callback");
+        }
+        fn destroy(&mut self) {
+            self.0.borrow_mut().push("destroy");
+        }
+    }
+
+    struct FakeSubscription(Log);
+    impl Retirable for FakeSubscription {
+        fn shut_down(&mut self) {
+            self.0.borrow_mut().push("shut_down");
+        }
+    }
+
+    #[test]
+    fn retire_clears_the_callback_before_shutting_the_subscription_down() {
+        let log = Log::default();
+        retire(
+            &mut FakeReceiver(log.clone()),
+            FakeSubscription(log.clone()),
+        );
+        assert_eq!(*log.borrow(), vec!["clear_callback", "shut_down"]);
+    }
+
+    #[test]
+    fn shutdown_retires_the_subscription_before_destroying_the_receiver() {
+        let log = Log::default();
+        shut_down(
+            FakeReceiver(log.clone()),
+            Some(FakeSubscription(log.clone())),
+        );
+        assert_eq!(
+            *log.borrow(),
+            vec!["clear_callback", "shut_down", "destroy"]
+        );
+    }
+
+    #[test]
+    fn shutdown_without_a_subscription_only_destroys() {
+        let log = Log::default();
+        shut_down::<_, FakeSubscription>(FakeReceiver(log.clone()), None);
+        assert_eq!(*log.borrow(), vec!["destroy"]);
     }
 
     #[test]
@@ -425,19 +537,62 @@ mod tests {
         );
     }
 
+    /// The push thread mirrors `frame_sink`: admit, or close a refused handle;
+    /// every other handle plays a failed `tsfn.call`, which takes it back and
+    /// closes it only if the take succeeds. Meanwhile the teardown closes the
+    /// cell and closes what it drained. Every handle is closed exactly once.
     #[test]
-    fn pending_cell_handles_a_push_from_another_thread_after_close() {
-        let cell = open_pending();
-        assert!(admit_pending(&cell, 7));
-        let drained = close_pending(&cell);
-        let pusher = {
-            let cell = Arc::clone(&cell);
-            std::thread::spawn(move || admit_pending(&cell, 8))
-        };
-        assert!(
-            !pusher.join().unwrap(),
-            "late push must close its own handle"
-        );
-        assert_eq!(drained, vec![7]);
+    fn pending_cell_closes_every_handle_once_when_close_races_the_push_thread() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Barrier;
+
+        const ITERATIONS: usize = 500;
+        const HANDLES: usize = 64;
+
+        for iteration in 0..ITERATIONS {
+            let cell = open_pending();
+            let closes: Arc<Vec<AtomicU32>> =
+                Arc::new((0..HANDLES).map(|_| AtomicU32::new(0)).collect());
+            let barrier = Arc::new(Barrier::new(2));
+            let close = |closes: &[AtomicU32], handle: u64| {
+                closes[handle as usize].fetch_add(1, Ordering::SeqCst);
+            };
+
+            let pusher = {
+                let (cell, closes, barrier) =
+                    (Arc::clone(&cell), Arc::clone(&closes), Arc::clone(&barrier));
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for handle in 0..HANDLES as u64 {
+                        if !admit_pending(&cell, handle) {
+                            close(&closes, handle);
+                            continue;
+                        }
+                        let call_failed = handle % 2 == 1;
+                        if call_failed && take_pending(&cell, handle) {
+                            close(&closes, handle);
+                        }
+                    }
+                })
+            };
+
+            barrier.wait();
+            // Vary where the close lands in the push sequence.
+            for _ in 0..(iteration % 32) * 8 {
+                std::hint::spin_loop();
+            }
+            for handle in close_pending(&cell) {
+                close(&closes, handle);
+            }
+            pusher.join().unwrap();
+
+            for (handle, count) in closes.iter().enumerate() {
+                assert_eq!(
+                    count.load(Ordering::SeqCst),
+                    1,
+                    "iteration {iteration}: handle {handle} closed a wrong number of times"
+                );
+            }
+        }
     }
 }
