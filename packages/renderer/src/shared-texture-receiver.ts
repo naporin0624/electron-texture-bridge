@@ -681,8 +681,10 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
       (result) => {
         switch (result) {
           case "delivered":
-            this._recordDelivered(shared);
+            // Forward status first: `_recordDelivered` emits `"fps"`, and a
+            // throwing listener must not swallow the recovery (#169).
             if (slot.kind === "forward") this._settleForward(slot, undefined);
+            this._recordDelivered(shared);
             return;
           case "skipped":
             // Not a failure (destroyed target / no mainFrame). Neither counts
@@ -740,28 +742,30 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
   }
 
   /**
-   * Emit `"error"` and count it toward the circuit breaker. If the consecutive
-   * count crosses `MAX_CONSECUTIVE_TICK_ERRORS`, stop the receiver and emit a
-   * final shutdown error. Does NOT call `dispose()` — releasing native
+   * Count the error toward the circuit breaker, then emit it on `"error"`. If
+   * the consecutive count crosses `MAX_CONSECUTIVE_TICK_ERRORS`, the receiver
+   * is stopped and a final shutdown error follows. Counting comes first
+   * because an `"error"` emit with no listener throws, and the breaker must
+   * trip either way (#168). Does NOT call `dispose()` — releasing native
    * resources is the caller's responsibility. Counts receive / prepare
    * errors and primary-target send errors; forward failures never land here.
    */
   private _recordTickError(error: Error): void {
+    const tripped = this._countTickError();
     this.emit("error", error);
-    this._countTickError();
+    if (tripped) this.emit("error", new ReceiverStoppedError(MAX_CONSECUTIVE_TICK_ERRORS));
   }
 
   /**
    * Bump the consecutive-error counter and, once it crosses the threshold,
-   * stop the receiver and emit the circuit-breaker error. Shared bookkeeping
-   * behind `_recordTickError`.
+   * stop the receiver. Returns whether it tripped, so the caller can announce
+   * it after the error itself.
    */
-  private _countTickError(): void {
+  private _countTickError(): boolean {
     this._consecutiveErrors += 1;
-    if (this._consecutiveErrors >= MAX_CONSECUTIVE_TICK_ERRORS) {
-      this.stop();
-      this.emit("error", new ReceiverStoppedError(MAX_CONSECUTIVE_TICK_ERRORS));
-    }
+    if (this._consecutiveErrors < MAX_CONSECUTIVE_TICK_ERRORS) return false;
+    this.stop();
+    return true;
   }
 
   /**
