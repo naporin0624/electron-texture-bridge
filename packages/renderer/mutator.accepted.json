@@ -7,9 +7,17 @@
     "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
     "where": "src/receiver-lifecycle.ts:99:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
+  "11lti1cvkdb": {
+    "reason": "exhaustive never default: SenderSourceEffect values are built only by reduceSenderSource inside the package, never from public input, so no runtime value can reach it",
+    "where": "src/frame-source/sender.ts:173:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+  },
   "11nr1ddx4d7": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
     "where": "src/bridge.ts:256:59 \"forwardFrames onStatus\" -> \"\""
+  },
+  "11tngjdshu3": {
+    "reason": "exhaustive never default message: same as 11lti1cvkdb, unreachable for internally built effects",
+    "where": "src/frame-source/sender.ts:175:25 `unhandled sender source effect: ${JSON.stringify(_exhausti… -> ``"
   },
   "12v27g9hud1": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
@@ -30,6 +38,10 @@
   "19bwyf6577f": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
     "where": "src/shared-texture-receiver.ts:741:58 \"forwardFrames onStatus\" -> \"\""
+  },
+  "19e8ym5zdap": {
+    "reason": "every SenderSourceEffect list holds at most one receiver-yielding effect (use-receiver, or create-receiver via its register follow-up), and it is the only effect of its list; multi-effect lists (disposeOpen's releases, releaseLateRegistration) yield none or throw, so find(() => true) returns the same value",
+    "where": "src/frame-source/sender.ts:151:77 shared !== undefined -> true"
   },
   "1b6wxje04sn": {
     "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
@@ -131,6 +143,10 @@
     "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",
     "where": "src/client/shared-texture-consumer.ts:211:23 `unhandled binding phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
+  "3wx1ygc94r": {
+    "reason": "unreachable: reduceSenderSource answers every connect event with use-receiver, create-receiver (whose register follow-up yields use-receiver) or refuse-connect (throws); events are built only inside sender.ts, never from public input",
+    "where": "src/frame-source/sender.ts:138:23 \"sender frame source: a connect resolved no receiver\" -> \"\""
+  },
   "4ylr18ohzl": {
     "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
     "where": "src/bridge.ts:76:36 \"\" -> \"Stryker was here!\""
@@ -150,6 +166,10 @@
   "dd90cqyxdm": {
     "reason": "_tick runs only from the poll interval, which dispose() clears through stop(), so no tick starts after dispose",
     "where": "src/shared-texture-receiver.ts:811:9 this._disposed -> false"
+  },
+  "dh5ncirit8": {
+    "reason": "machine name only appears in UnmatchedTransitionError; the sender source table has a row for every (phase, event) pair (2 phases x 4 events), so the reducer never throws",
+    "where": "src/frame-source/sender-source-lifecycle.ts:161:49 \"sender frame source\" -> \"\""
   },
   "e0ek203dv1": {
     "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",

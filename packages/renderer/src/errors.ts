@@ -88,6 +88,16 @@ export class FrameSourceRouterDisposedError extends Error {
   }
 }
 
+/** A sender frame source plugin was asked to `connect` after its `dispose()`. */
+export class FrameSourceDisposedError extends Error {
+  override name = "FrameSourceDisposedError";
+  readonly ref: string;
+  constructor(ref: string) {
+    super(`frame source plugin has been disposed; cannot connect "${ref}"`);
+    this.ref = ref;
+  }
+}
+
 /** `createFrameSourceRouter` got an empty prefix, or two plugins with the same prefix. */
 export class FrameSourcePrefixConflictError extends Error {
   override name = "FrameSourcePrefixConflictError";
