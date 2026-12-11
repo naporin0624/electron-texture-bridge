@@ -309,15 +309,20 @@ static bool spout_readback_format_supported(DXGI_FORMAT format) {
 }
 
 // The format our own copies of the sender texture (push ring, ntStaging) are
-// created in and reported to JS as. A TYPELESS texture has a known byte layout
-// but no DXGI_FORMAT Electron accepts, so use the family's UNORM / FLOAT
-// member; CopyResource between formats of one family is valid. Every other
-// format is passed through unchanged (and rejected in Rust when Electron
-// cannot import it).
+// created in and reported to JS as. Electron imports only BGRA8 / RGBA8 UNORM
+// and RGBA16 FLOAT, so map the other members of those families with the same
+// bytes onto them; CopyResource between formats of one family is valid:
+// - TYPELESS has a known byte layout but no type: use the UNORM / FLOAT member.
+// - UNORM_SRGB holds the same bytes as UNORM; only shader reads differ, and
+//   the copy hands Electron the raw bytes either way (#206).
+// Every other format is passed through unchanged (and rejected in Rust when
+// Electron cannot import it).
 static DWORD spout_copy_format(DXGI_FORMAT real) {
     switch (real) {
-    case DXGI_FORMAT_B8G8R8A8_TYPELESS:     return DXGI_FORMAT_B8G8R8A8_UNORM;
-    case DXGI_FORMAT_R8G8B8A8_TYPELESS:     return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:   return DXGI_FORMAT_B8G8R8A8_UNORM;
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:   return DXGI_FORMAT_R8G8B8A8_UNORM;
     case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
     default:                                return static_cast<DWORD>(real);
     }

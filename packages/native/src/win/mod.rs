@@ -387,6 +387,62 @@ mod tests {
         );
     }
 
+    // Electron imports only BGRA8 / RGBA8 UNORM (and RGBA16 FLOAT), so the
+    // shared-texture receive path copies an sRGB sender into the UNORM member
+    // of its family. Passing B8G8R8A8_UNORM_SRGB through made every frame of
+    // an sRGB sender fail in Rust with "Unsupported DXGI_FORMAT" (#206).
+    #[test]
+    fn receive_shared_texture_reports_an_srgb_sender_as_unorm() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+        };
+
+        const WIDTH: u32 = 64;
+        const HEIGHT: u32 = 32;
+        let frame = split_frame(WIDTH, HEIGHT, [50, 100, 200, 255], [240, 150, 10, 255]);
+        let source = SharedSourceTexture::with_format(
+            &frame,
+            WIDTH,
+            HEIGHT,
+            DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+            4,
+        );
+
+        let name = "etb-receive-shared-srgb-test";
+        let sender = Sender::new(name, WIDTH, HEIGHT).expect("create Spout sender");
+        let receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        // receive_shared_texture returns Ok(None) for "no new frame" and for
+        // "staging (re)allocated", and Err while the sender is not yet in
+        // Spout's sender map.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let info = loop {
+            sender
+                .send(source.raw_handle())
+                .expect("send sRGB texture via Spout");
+            match receiver.receive_shared_texture() {
+                Ok(Some(info)) => break info,
+                Ok(None) | Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Ok(None) => panic!("no frame received from {name} within 5 s"),
+                Err(e) => panic!("Spout receiver never connected to {name}: {e}"),
+            }
+        };
+        close_shared_handle(info.nt_handle).expect("close the received NT handle");
+
+        assert_eq!((info.width, info.height), (WIDTH, HEIGHT));
+        assert_eq!(
+            info.format, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+            "an sRGB sender must be reported as B8G8R8A8_UNORM"
+        );
+        assert_eq!(
+            crate::pixel_format::dxgi_format_to_pixel_format(info.format),
+            Ok("bgra")
+        );
+    }
+
     // The sender preview tap is documented as tightly packed RGBA, like
     // `receiveFrame()`. A B8G8R8A8 frame sent with the tap set must reach the
     // callback with R and B in place. The preview is a mip level, so columns
