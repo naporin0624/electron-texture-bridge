@@ -6,8 +6,15 @@ import type {
   SharedTextureReceiverBridge,
   SharedTextureReceiverOptions,
 } from "../shared-texture-receiver";
+import { FrameSourceDisposedError } from "../errors";
 import type { FrameForward } from "../types";
 import { SenderConnection } from "./sender-connection";
+import { reduceSenderSource } from "./sender-source-lifecycle";
+import type {
+  SenderSourceEffect,
+  SenderSourceEvent,
+  SenderSourcePhase,
+} from "./sender-source-lifecycle";
 import { SharedReceiver } from "./shared-receiver";
 import type { FrameSourceConnectOptions, FrameSourcePlugin, FrameSourcePluginItem } from "./types";
 
@@ -85,7 +92,7 @@ class SenderFrameSource implements FrameSourcePlugin {
   readonly group = "sender";
   private readonly deps: SenderFrameSourceDeps;
   private readonly pollIntervalMs: number;
-  private readonly receivers = new Map<string, SharedReceiver>();
+  private state: SenderSourcePhase = { phase: "open", receivers: new Map() };
 
   constructor(deps: SenderFrameSourceDeps, pollIntervalMs: number) {
     this.deps = deps;
@@ -96,8 +103,15 @@ class SenderFrameSource implements FrameSourcePlugin {
     return this.deps.listSenders().map(toPluginItem);
   }
 
+  /** Throws `FrameSourceDisposedError` after `dispose()` (the reducer refuses it). */
   connect(id: string, target: WebContents, options: FrameSourceConnectOptions): FrameForward {
-    const shared = this.acquire(id, toFlipYChoice(options.flipY));
+    const choice = toFlipYChoice(options.flipY);
+    const shared = this.acquire({
+      kind: "connect",
+      ref: `${this.prefix}${id}`,
+      key: toReceiverKey(id, choice),
+      options: toReceiverOptions(id, this.pollIntervalMs, choice),
+    });
     const connection = new SenderConnection(shared, options);
     shared.dispatch({
       kind: "attach",
@@ -109,36 +123,58 @@ class SenderFrameSource implements FrameSourcePlugin {
   }
 
   /**
-   * Release every receiver and detach every connection. The registry is
-   * emptied first, so a later `connect()` creates fresh receivers that no
-   * old handle can reach. Idempotent.
+   * Release every receiver and detach every connection. The phase is
+   * `disposed` before the first release runs, so a `connect()` made from a
+   * callback during the release (or any time later) is refused. Idempotent.
    */
   dispose(): void {
-    const entries = Array.from(this.receivers.values());
-    this.receivers.clear();
-    for (const shared of entries) {
-      shared.dispatch({ kind: "release" });
+    this.dispatch({ kind: "dispose" });
+  }
+
+  /** The receiver a `connect` event resolves to; the reducer refuses or yields exactly one. */
+  private acquire(event: SenderSourceEvent): SharedReceiver {
+    const shared = this.dispatch(event);
+    if (shared === undefined) {
+      throw new Error("sender frame source: a connect resolved no receiver");
     }
+    return shared;
   }
 
-  /** Drop `shared` from the registry — only while the registry still points at it. */
-  private forget(shared: SharedReceiver): void {
-    if (this.receivers.get(shared.key) !== shared) return;
-    this.receivers.delete(shared.key);
+  /**
+   * The only place that assigns the state. Effects run in order; the
+   * receiver a `use-receiver` effect names (directly, or through the
+   * `register` follow-up of `create-receiver`) is returned.
+   */
+  private dispatch(event: SenderSourceEvent): SharedReceiver | undefined {
+    const { next, effects } = reduceSenderSource(this.state, event);
+    this.state = next;
+    return effects.map((effect) => this.runEffect(effect)).find((shared) => shared !== undefined);
   }
 
-  /** Look up the receiver for (senderName, flipY choice), creating it (idle) on first use. */
-  private acquire(senderName: string, choice: FlipYChoice): SharedReceiver {
-    const key = toReceiverKey(senderName, choice);
-    const existing = this.receivers.get(key);
-    if (existing) return existing;
-    const created = new SharedReceiver(
-      key,
-      this.deps.createReceiver(toReceiverOptions(senderName, this.pollIntervalMs, choice)),
-      (shared) => this.forget(shared),
-    );
-    this.receivers.set(key, created);
-    return created;
+  private runEffect(effect: SenderSourceEffect): SharedReceiver | undefined {
+    switch (effect.kind) {
+      case "use-receiver":
+        return effect.shared;
+      case "create-receiver": {
+        const created = new SharedReceiver(
+          effect.key,
+          this.deps.createReceiver(effect.options),
+          (shared) => {
+            this.dispatch({ kind: "forget", shared });
+          },
+        );
+        return this.dispatch({ kind: "register", ref: effect.ref, shared: created });
+      }
+      case "release-receiver":
+        effect.shared.dispatch({ kind: "release" });
+        return undefined;
+      case "refuse-connect":
+        throw new FrameSourceDisposedError(effect.ref);
+      default: {
+        const _exhaustive: never = effect;
+        throw new Error(`unhandled sender source effect: ${JSON.stringify(_exhaustive)}`);
+      }
+    }
   }
 }
 

@@ -393,3 +393,28 @@ describe("PreviewManager teardown (#127)", () => {
     expect(mockIpcMainRemoveListener).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("PreviewManager.updateSize reload", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockImportSharedTexture.mockReturnValue({ release: vi.fn() });
+    mockSendSharedTexture.mockResolvedValue(undefined);
+  });
+
+  it("does not send frames while the preview page reloads, until it acks preview-ready again", () => {
+    const manager = openReadyManager();
+    const win = openWindowOf(manager);
+
+    manager.updateSize(1280, 720);
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+
+    expect(mockImportSharedTexture).not.toHaveBeenCalled();
+
+    lastPreviewReadyListener()({ sender: { id: win.webContents.id } });
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
+
+    manager.dispose();
+  });
+});
