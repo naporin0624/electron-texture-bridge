@@ -203,9 +203,7 @@ impl Receiver {
         match ret {
             0 => {
                 if nt_handle.is_null() {
-                    return Err(
-                        "Spout returned success but shared NT handle is null".into(),
-                    );
+                    return Err("Spout returned success but shared NT handle is null".into());
                 }
                 Ok(Some(SharedTextureHandleInfo {
                     nt_handle: nt_handle as u64,

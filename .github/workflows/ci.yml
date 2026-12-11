@@ -36,6 +36,23 @@ jobs:
       # check into a moving target.
       - run: uvx zizmor@1.29.0 --persona=regular .github/workflows/
 
+  # rustfmt only parses the crate, so it runs on ubuntu without Syphon/Spout
+  # and covers the mac and win modules alike (it ignores #[cfg]).
+  rustfmt:
+    runs-on: ubuntu-latest
+    name: Rust Format
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: rustfmt
+
+      - run: cargo fmt --check --manifest-path packages/native/Cargo.toml
+
   check:
     runs-on: ubuntu-latest
     name: Lint & Typecheck
