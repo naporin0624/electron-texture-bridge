@@ -22,12 +22,30 @@
 // "F". Sends complete asynchronously (`complete(slot)`).
 //
 // The code keeps its lifecycle in separate fields (`_started`, `_timer`,
-// `_subscribed`, `_pending`, `_consecutiveErrors`). `phaseOf` maps them onto
-// the phases the R7b refactor (#255) will use —
+// `_subscribed`, `_pending`, `_consecutiveErrors`). `phaseOf` maps them, and
+// only them, onto the phases the R7b refactor (#255) will use —
 // Idle | Polling | Pushing{held?} | Tripped | Disposed — and
 // `fieldsFormOnePhase` checks that no reachable combination falls outside
-// them. MAX_ERRORS is 3 here (MAX_CONSECUTIVE_TICK_ERRORS is 10 in the code):
-// the count only sets how long a run takes, not which orders are possible.
+// them. The code has no field that marks Tripped, so `phaseOf` reads it from
+// the counter: stopped, not disposed and `_consecutiveErrors >= MAX_ERRORS`.
+// The ghost `tripped` ("the breaker tripped since the last start()") only
+// checks that split (`trippedPhaseHasTrip`). Three Tripped transitions that
+// R7b inherits from the current code:
+//   (i)   stop() while Tripped: stop() never writes `_consecutiveErrors`, so
+//         the fields stay Tripped (a stutter on the phase).
+//   (ii)  a primary send in flight at the trip settles "delivered":
+//         _recordDelivered resets the counter, so the fields say Idle
+//         (witness `deliveryNeverLeavesTripped`, violated by design).
+//   (iii) a late failed primary send counts on a stopped receiver and can
+//         trip it (Idle -> Tripped, or Tripped again): #287,
+//         `noTripWhileStopped`.
+// MAX_ERRORS is 3 here (MAX_CONSECUTIVE_TICK_ERRORS is 10 in the code): the
+// count only sets how long a run takes, not which orders are possible.
+//
+// Each delivery slot keeps `inFlight` / `pending`. `slotPhaseOf` maps them
+// onto the per-slot phases R7b will use — SlotIdle | Sending |
+// SendingQueued (= Sending{queued}) — and `slotsFormOnePhase` checks that an
+// idle slot never keeps a queued frame, running or not.
 //
 //   invariant                     | correct | bug module
 //   ------------------------------+---------+--------------------------------------------------
@@ -36,8 +54,10 @@
 //   noLeakAfterDispose            | holds   | —  (existing)
 //   noLeakWhenStopped             | holds   | —  (existing)
 //   removedSlotHasNoPending       | holds   | —  (existing)
-//   noStrandedQueue               | holds   | —  (existing, #165)
+//   noStrandedQueue               | holds   | bugNoHandOff  (existing, #165)
 //   fieldsFormOnePhase            | holds   | bugStopKeepsTimer, bugNoFallback, bugTickIgnoresBusy
+//   slotsFormOnePhase             | holds   | bugStopKeepsSlotQueue, bugNoHandOff
+//   trippedPhaseHasTrip           | holds   | bugNoBreaker
 //   noReceiveWhileStopped         | holds   | bugStopKeepsTimer
 //   breakerStopsAtThreshold       | holds   | bugNoBreaker
 //   errorsCountConsecutiveFailures| holds   | bugNoResetOnDelivery, bugUncountedRejection
@@ -45,11 +65,17 @@
 //   noTripWhileStopped            | FAILS on purpose until #287 (a late failed
 //                                 | primary send on a stopped receiver is counted
 //                                 | and re-trips the breaker)
+//   deliveryNeverLeavesTripped    | FAILS by design (reachability witness for (ii))
+//
+// 30000 samples are enough for the fan-out invariants: with the hand-off
+// removed, `noStrandedQueue` is found on seeds 1-5 at 30000 samples, the
+// same as the fan-out-only spec on main (both already at 1000 samples on
+// most seeds).
 //
 // Holds (expect "[ok] No violation found"):
 //   for inv in framesInOrder noSendAfterDispose noLeakAfterDispose noLeakWhenStopped removedSlotHasNoPending \
-//     noStrandedQueue fieldsFormOnePhase noReceiveWhileStopped breakerStopsAtThreshold \
-//     errorsCountConsecutiveFailures tripAnnounced; do
+//     noStrandedQueue fieldsFormOnePhase slotsFormOnePhase trippedPhaseHasTrip noReceiveWhileStopped \
+//     breakerStopsAtThreshold errorsCountConsecutiveFailures tripAnnounced; do
 //     pnpm exec quint run specs/shared_texture_receiver.qnt --main=correct \
 //       --invariant=$inv --max-steps=12 --max-samples=30000 --seed=1; done
 //
@@ -58,10 +84,17 @@
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugStopKeepsTimer --invariant=noReceiveWhileStopped --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugNoFallback --invariant=fieldsFormOnePhase --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugTickIgnoresBusy --invariant=fieldsFormOnePhase --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugStopKeepsSlotQueue --invariant=slotsFormOnePhase --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugNoHandOff --invariant=slotsFormOnePhase --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugNoHandOff --invariant=noStrandedQueue --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugNoBreaker --invariant=breakerStopsAtThreshold --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugNoBreaker --invariant=trippedPhaseHasTrip --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugNoResetOnDelivery --invariant=errorsCountConsecutiveFailures --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugUncountedRejection --invariant=errorsCountConsecutiveFailures --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugSilentTrip --invariant=tripAnnounced --max-steps=12 --max-samples=30000 --seed=1
+//
+// Violated on `correct` by design (reachability witness, permanent):
+//   pnpm exec quint run specs/shared_texture_receiver.qnt --main=correct --invariant=deliveryNeverLeavesTripped --max-steps=12 --max-samples=30000 --seed=1
 //
 // Violated on `correct` while #287 is open (the spec models the current code;
 // when #287 is fixed, change recordTickError / complete so it holds):
@@ -81,6 +114,10 @@ module shared_texture_receiver {
   const STOP_CLEARS_TIMER: bool
   // _tick skips the receive when every live target is busy. Correct: true.
   const TICK_SKIPS_WHEN_BUSY: bool
+  // stop() drops every slot's queued frame (dropSlotPending). Correct: true.
+  const STOP_DROPS_SLOT_QUEUES: bool
+  // _deliverNext hands the slot its queued frame. Correct: true.
+  const HAND_OFF_QUEUED: bool
 
   pure val SLOTS = Set("P", "F")
   pure val NONE = 0
@@ -106,7 +143,7 @@ module shared_texture_receiver {
     orderViolated: bool,
     sentAfterDispose: bool,
     streak: int, // counted failures since start() or the last delivered send
-    tripped: bool, // the last stop came from the breaker
+    tripped: bool, // the breaker tripped since the last start()
     trips: int,
     announced: int, // ReceiverStoppedError emits
     receivedWhileStopped: bool, // a native receive ran while not started
@@ -119,16 +156,32 @@ module shared_texture_receiver {
 
   type Phase = Idle | Polling | Pushing | Tripped | Disposed | Inconsistent
 
+  // Code fields only (no ghost): the code has no field that marks Tripped,
+  // so a stopped receiver whose `_consecutiveErrors` is at the threshold is
+  // Tripped, and below it Idle.
   pure def phaseOf(st: State): Phase =
     if (st.disposed)
       if (st.started or st.timer or st.subscribed or st.held != NONE) Inconsistent else Disposed
     else if (not(st.started))
       if (st.timer or st.subscribed or st.held != NONE) Inconsistent
-      else if (st.tripped) Tripped
+      else if (st.errors >= MAX_ERRORS) Tripped
       else Idle
     else if (st.timer and not(st.subscribed) and st.held == NONE) Polling
     else if (st.subscribed and not(st.timer)) Pushing
     else Inconsistent
+
+  // ---- delivery slot phases (the names R7b will use per slot) ----
+  //
+  // The code keeps a slot's delivery state in two fields, `inFlight` and
+  // `pending`. R7b (#255) replaces them with `Idle | Sending{queued?}`.
+
+  type SlotPhase = SlotIdle | Sending | SendingQueued | SlotInconsistent
+
+  pure def slotPhaseOf(st: State, sl: str): SlotPhase =
+    if (st.inFlight.get(sl) == NONE)
+      if (st.pending.get(sl) == NONE) SlotIdle else SlotInconsistent
+    else if (st.pending.get(sl) == NONE) Sending
+    else SendingQueued
 
   // ---- refcount helpers ----
   pure def retain(st: State, f: int): State =
@@ -155,7 +208,8 @@ module shared_texture_receiver {
       subscribed: false,
       held: NONE,
     }
-    cleared.present.fold(cleared, (acc, sl) => dropPending(acc, sl))
+    if (STOP_DROPS_SLOT_QUEUES) cleared.present.fold(cleared, (acc, sl) => dropPending(acc, sl))
+    else cleared
   }
 
   // _recordTickError → _countTickError: count, and at the threshold stop and
@@ -226,7 +280,7 @@ module shared_texture_receiver {
       dispatch(dropPending({ ...st, held: NONE }, slot), h, importOk)
     } else {
       val queued = st.pending.get(slot)
-      if (queued == NONE or not(st.present.contains(slot))) st
+      if (queued == NONE or not(st.present.contains(slot)) or not(HAND_OFF_QUEUED)) st
       else startSend({ ...st, pending: st.pending.set(slot, NONE) }, slot, queued)
     }
 
@@ -274,8 +328,9 @@ module shared_texture_receiver {
       else st,
   }
 
-  // stop() called by the caller
-  action stop = s' = { ...doStop(s), tripped: false }
+  // stop() called by the caller. It does not touch `_consecutiveErrors`, so
+  // stopping a Tripped receiver leaves it Tripped (by fields).
+  action stop = s' = doStop(s)
 
   // dispose()
   action dispose = all {
@@ -424,6 +479,22 @@ module shared_texture_receiver {
   // and a stopped or disposed receiver has no source and holds nothing.
   val fieldsFormOnePhase: bool = phaseOf(s) != Inconsistent
 
+  // Every slot's `inFlight` / `pending` pair is one of the R7b slot phases:
+  // an idle slot never keeps a queued frame, whether or not the receiver
+  // runs (stop() drops the queues, the send that settles hands the queue on).
+  val slotsFormOnePhase: bool = SLOTS.forall(sl => slotPhaseOf(s, sl) != SlotInconsistent)
+
+  // The field-derived Tripped phase is only reached through the breaker:
+  // a stopped receiver at the threshold did trip since its last start().
+  val trippedPhaseHasTrip: bool = phaseOf(s) == Tripped implies s.tripped
+
+  // Reachability witness, violated BY DESIGN on `correct`: "a tripped,
+  // stopped receiver stays Tripped". A primary send still in flight at the
+  // trip that settles "delivered" resets `_consecutiveErrors`
+  // (_recordDelivered), so the fields say Idle again. R7b inherits this edge.
+  val deliveryNeverLeavesTripped: bool =
+    (s.tripped and not(s.started) and not(s.disposed)) implies phaseOf(s) == Tripped
+
   // No native receive runs on a stopped receiver.
   val noReceiveWhileStopped: bool = not(s.receivedWhileStopped)
 
@@ -444,33 +515,41 @@ module shared_texture_receiver {
 }
 
 module correct {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
 }
 
 module bugStopKeepsTimer {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = false, TICK_SKIPS_WHEN_BUSY = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = false, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
 }
 
 module bugNoFallback {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = false, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = false, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
 }
 
 module bugTickIgnoresBusy {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = false).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = false, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
 }
 
 module bugNoBreaker {
-  import shared_texture_receiver(BREAKER = false, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true).*
+  import shared_texture_receiver(BREAKER = false, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
 }
 
 module bugNoResetOnDelivery {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = false, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = false, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
 }
 
 module bugUncountedRejection {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = false, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = false, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
 }
 
 module bugSilentTrip {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = false, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = false, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true).*
+}
+
+module bugStopKeepsSlotQueue {
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = false, HAND_OFF_QUEUED = true).*
+}
+
+module bugNoHandOff {
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = false).*
 }
