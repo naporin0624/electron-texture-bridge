@@ -84,7 +84,7 @@ jobs:
           changed=$(git diff --name-only "origin/$BASE_REF...HEAD" -- \
             packages/native/src packages/native/build.rs packages/native/Cargo.toml \
             packages/native/package.json packages/native/index.d.ts \
-            Cargo.toml Cargo.lock scripts/native-typings .github/workflows/ci.yml)
+            Cargo.toml Cargo.lock pnpm-lock.yaml scripts/native-typings .github/workflows/ci.yml)
           if [ -n "$changed" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
@@ -124,7 +124,7 @@ jobs:
         if: steps.paths.outputs.changed == 'true'
         run: |
           if ! git diff --exit-code -- packages/native/index.d.ts; then
-            echo "::error file=packages/native/index.d.ts::index.d.ts is stale. Run 'pnpm --filter @napolab/texture-bridge build' and commit packages/native/index.d.ts."
+            echo "::error file=packages/native/index.d.ts::index.d.ts is stale. On macOS or Windows run 'pnpm --filter @napolab/texture-bridge build'. On Linux run: cd packages/native && CARGO=\"\$PWD/../../scripts/native-typings/cargo-check-for-typings.sh\" CARGO_TARGET_DIR=\"\$PWD/../../target\" pnpm exec napi build --platform --js false --dts index.d.ts. Then commit packages/native/index.d.ts."
             exit 1
           fi
 

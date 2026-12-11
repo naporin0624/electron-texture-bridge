@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +36,7 @@ type Sandbox = {
 const createSandbox = (): Sandbox => {
   const dir = mkdtempSync(join(tmpdir(), "cargo-check-for-typings-"));
   const bin = join(dir, "bin");
-  spawnSync("mkdir", ["-p", bin]);
+  mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "cargo"), FAKE_CARGO);
   chmodSync(join(bin, "cargo"), 0o755);
   return {
@@ -62,7 +70,8 @@ const loggedCalls = (sandbox: Sandbox): readonly string[] =>
 const placeholderExists = (sandbox: Sandbox, profile: string): boolean =>
   [".so", ".dylib"].some((ext) => existsSync(join(sandbox.target, profile, `${ARTIFACT}${ext}`)));
 
-describe("cargo-check-for-typings.sh", () => {
+// The wrapper is a bash script driven through a bash fake cargo.
+describe.skipIf(process.platform === "win32")("cargo-check-for-typings.sh", () => {
   const state: { sandbox: Sandbox | undefined } = { sandbox: undefined };
   const sandbox = (): Sandbox => {
     if (state.sandbox === undefined) throw new Error("sandbox not created");
@@ -93,6 +102,19 @@ describe("cargo-check-for-typings.sh", () => {
   it("uses the release directory when napi passes --release", () => {
     runWrapper(sandbox(), ["build", "--release"], { FAKE_WRITE_TYPEDEF: "1" });
     expect(placeholderExists(sandbox(), "release")).toBe(true);
+    expect(placeholderExists(sandbox(), "debug")).toBe(false);
+  });
+
+  it.each([
+    ["--target", ["build", "--target", "aarch64-apple-darwin"]],
+    ["--target=", ["build", "--target=aarch64-apple-darwin"]],
+    ["--profile", ["build", "--profile", "dev"]],
+    ["--profile=", ["build", "--profile=dev"]],
+  ])("rejects %s, which would move napi's artifact directory", (_flag, args) => {
+    const result = runWrapper(sandbox(), args, { FAKE_WRITE_TYPEDEF: "1" });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("unsupported");
+    expect(loggedCalls(sandbox())).toStrictEqual([]);
     expect(placeholderExists(sandbox(), "debug")).toBe(false);
   });
 

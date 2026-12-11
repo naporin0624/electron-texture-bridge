@@ -37,9 +37,18 @@ if [ -z "${TYPE_DEF_TMP_PATH:-}" ]; then
   exit 2
 fi
 
+# The placeholder goes to target/{debug,release}. --target and --profile move
+# napi's artifact directory (target/<triple>/<profile>), which this script does
+# not model, so refuse them rather than leave the placeholder in the wrong place.
 profile="debug"
 for arg in "$@"; do
-  if [ "$arg" = "--release" ]; then profile="release"; fi
+  case "$arg" in
+    --release) profile="release" ;;
+    --target | --target=* | --profile | --profile=*)
+      echo "cargo-check-for-typings: unsupported option $arg; only the default and --release artifact directories are modelled" >&2
+      exit 2
+      ;;
+  esac
 done
 
 status=0
