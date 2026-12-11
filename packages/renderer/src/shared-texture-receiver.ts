@@ -83,8 +83,11 @@ const safeReceiveSharedTexture = Result.fromThrowable(
 );
 
 const safeSubscribeSharedTexture = Result.fromThrowable(
-  (receiver: InstanceType<typeof TextureReceiver>, callback: (frame: SharedTextureFrame) => void) =>
-    receiver.onSharedTexture(callback),
+  (
+    receiver: InstanceType<typeof TextureReceiver>,
+    callback: (frame: SharedTextureFrame) => void,
+    onError: (error: Error) => void,
+  ) => receiver.onSharedTexture(callback, onError),
   (cause) => new FrameReceiveError(toError(cause).message, { cause }),
 );
 
@@ -547,7 +550,11 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
   }
 
   private _subscribePush(): Result<void, FrameReceiveError> {
-    return safeSubscribeSharedTexture(this.receiver, (frame) => this._onPushedFrame(frame));
+    return safeSubscribeSharedTexture(
+      this.receiver,
+      (frame) => this._onPushedFrame(frame),
+      (error) => void this._onPushRejected(error),
+    );
   }
 
   private _stopPush(): void {
@@ -580,6 +587,22 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
       return;
     }
     void this._dispatchFrame(frame);
+  }
+
+  /**
+   * Native push rejection callback (JS thread, #220): the addon dropped new
+   * sender frames instead of delivering them, and reports it once per state
+   * change. Handled exactly like a poll-mode receive failure — a
+   * `FrameReceiveError` (native error as `cause`) on `"error"`, counted
+   * toward the circuit breaker; a delivered frame resets that count. Ignored
+   * after stop / dispose, like a late frame.
+   *
+   * `async` so an `"error"` emit with no listener becomes a rejected promise
+   * instead of a throw into the native callback (as in `_dispatchFrame`).
+   */
+  private async _onPushRejected(error: Error): Promise<void> {
+    if (this._disposed || !this._started) return;
+    this._recordTickError(new FrameReceiveError(error.message, { cause: error }));
   }
 
   /**

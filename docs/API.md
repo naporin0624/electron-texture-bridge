@@ -369,6 +369,8 @@ interface SharedTextureReceiverBridge {
 
 `dispose()` is terminal and idempotent. After 10 consecutive `"error"` events the bridge stops itself automatically (circuit breaker) and emits one final error describing the shutdown.
 
+In push mode, frames the native receiver drops instead of delivering — the sender's pixel format cannot be imported by Electron, a multisampled Spout texture the GPU cannot resolve, or a failed GPU copy — arrive on `"error"` as a `FrameReceiveError`, like a failed `receiveSharedTexture()` in poll mode, and count toward the circuit breaker. They are reported once per state change, not once per frame: the first dropped frame, a change of reason, and the first dropped frame after frames flowed again. The native error is the `cause`; its `code` is `"UNSUPPORTED_PIXEL_FORMAT"`, `"UNRESOLVABLE_MULTISAMPLE"` or `"COPY_FAILED"`. Frames arriving again (and `"fps"`) is the recovery. A sender that keeps dropping frames for the same reason is reported once and does not trip the breaker. At the native level this is `TextureReceiver.onSharedTexture(callback, onError)`.
+
 #### `SharedTextureReceiverBridge.forwardFrames(target, options?)`
 
 Delivers the same source to more targets without another native receive. Each frame is imported once, sent to every live target (the optional primary `target` plus every forward), and the imported texture is released once after every send of that frame has settled.

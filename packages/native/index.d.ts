@@ -250,10 +250,24 @@ export declare class TextureReceiver {
    * replaces the previous callback. After `stop()` returns no callback
    * fires. While subscribed, the receiver keeps the event loop alive.
    *
+   * `onError` is told when new sender frames are being dropped natively
+   * instead of delivered, with an `Error` whose `code` says why:
+   * `"UNSUPPORTED_PIXEL_FORMAT"` (Electron cannot import the sender's
+   * format), `"UNRESOLVABLE_MULTISAMPLE"` (Windows: a multisampled texture
+   * the device cannot resolve) or `"COPY_FAILED"` (staging the frame
+   * failed on the GPU). It is called once per state change — the first
+   * dropped frame, a change of reason, and the first dropped frame after
+   * frames were delivered again — never once per frame; `callback`
+   * receiving frames again is the recovery, and a sender that keeps
+   * dropping frames for the same reason is reported only once. It runs on
+   * the JS thread in order with `callback`. Frames dropped because every
+   * ring slot is still held downstream are back-pressure, not errors, and
+   * are not reported.
+   *
    * Throws `"TextureReceiver has been stopped"` after `stop()`, and
    * `"onSharedTexture is not supported on this platform"` elsewhere.
    */
-  onSharedTexture(callback: ((frame: SharedTextureFrame) => void) | null): void
+  onSharedTexture(callback: ((frame: SharedTextureFrame) => void) | null, onError?: ((error: Error & { code: string }) => void) | null): void
   /**
    * Toggle whether `receiveSharedTexture` applies a vertical flip when
    * staging the frame for `importSharedTexture`. Defaults to `true`

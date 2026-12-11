@@ -1,9 +1,11 @@
 use super::ffi;
+use crate::push_rejection::{PushEvent, PushRejection};
 use std::ffi::CString;
 
 /// Push-path frame sink. Invoked on the receiver's native push worker thread;
-/// the `SharedTextureHandleInfo` carries an NT HANDLE the sink now owns.
-pub type FrameCallback = Box<dyn Fn(SharedTextureHandleInfo) + Send + Sync>;
+/// a `PushEvent::Frame`'s `SharedTextureHandleInfo` carries an NT HANDLE the
+/// sink now owns, a `PushEvent::Rejected` reports a frame the worker dropped.
+pub type FrameCallback = Box<dyn Fn(PushEvent<SharedTextureHandleInfo>) + Send + Sync>;
 
 pub struct Receiver {
     handle: Option<ffi::SpoutReceiverHandle>,
@@ -23,18 +25,22 @@ unsafe extern "C" fn frame_callback_trampoline(
     width: u32,
     height: u32,
     dxgi_format: u32,
+    status: i32,
 ) {
-    let info = SharedTextureHandleInfo {
-        nt_handle: nt_handle as u64,
-        width,
-        height,
-        format: dxgi_format,
+    let event = match PushRejection::from_status(status) {
+        Some(rejection) => PushEvent::Rejected(rejection),
+        None => PushEvent::Frame(SharedTextureHandleInfo {
+            nt_handle: nt_handle as u64,
+            width,
+            height,
+            format: dxgi_format,
+        }),
     };
     let callback = unsafe { &*(ctx as *const FrameCallback) };
     // Never unwind across the FFI boundary. A panicking sink may already have
     // passed the handle on, so leaking it is the safe choice over a possible
     // double CloseHandle.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(info)));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(event)));
 }
 
 /// Metadata + raw NT handle for a Spout frame received as a shared GPU texture.
@@ -148,7 +154,8 @@ impl Receiver {
         //  2 = dimensions changed (next poll will use updated size)
         // -1 = not connected (sender disconnected or never appeared)
         // -2 = the sender's texture is not 4 bytes per pixel RGBA / BGRA
-        // -3 = the sender's texture is multisampled
+        // -3 = the sender's multisampled texture cannot be resolved
+        // -4 = a GPU resource the copy needs could not be created
         match ret {
             0 => {
                 let actual_size = (width as usize) * (height as usize) * 4;
@@ -165,9 +172,10 @@ impl Receiver {
                     .into(),
             ),
             -3 => Err(
-                "Spout sender's texture is multisampled and cannot be read back as RGBA (receive it as a shared texture instead)"
+                "Spout sender's texture is multisampled in a format that cannot be resolved for RGBA readback"
                     .into(),
             ),
+            -4 => Err("Staging the Spout sender's texture for RGBA readback failed on the GPU".into()),
             _ => Ok(None),
         }
     }

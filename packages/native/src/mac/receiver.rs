@@ -1,9 +1,11 @@
 use super::ffi;
+use crate::push_rejection::{PushEvent, PushRejection};
 use std::ffi::CString;
 
-/// Push-path frame sink. Invoked on a Metal completion thread; the
-/// `SharedIoSurfaceInfo` carries one CFRetain the sink now owns.
-pub type FrameCallback = Box<dyn Fn(SharedIoSurfaceInfo) + Send + Sync>;
+/// Push-path frame sink. A `PushEvent::Frame` arrives on a Metal completion
+/// thread and its `SharedIoSurfaceInfo` carries one CFRetain the sink now
+/// owns; a `PushEvent::Rejected` reports a frame the push path dropped.
+pub type FrameCallback = Box<dyn Fn(PushEvent<SharedIoSurfaceInfo>) + Send + Sync>;
 
 pub struct Receiver {
     handle: Option<ffi::SyphonReceiverHandle>,
@@ -20,18 +22,22 @@ unsafe extern "C" fn frame_callback_trampoline(
     width: u32,
     height: u32,
     pixel_format_code: u32,
+    status: i32,
 ) {
-    let info = SharedIoSurfaceInfo {
-        iosurface_ptr: iosurface as u64,
-        width,
-        height,
-        pixel_format_code,
+    let event = match PushRejection::from_status(status) {
+        Some(rejection) => PushEvent::Rejected(rejection),
+        None => PushEvent::Frame(SharedIoSurfaceInfo {
+            iosurface_ptr: iosurface as u64,
+            width,
+            height,
+            pixel_format_code,
+        }),
     };
     let callback = unsafe { &*(ctx as *const FrameCallback) };
     // Never unwind across the FFI boundary. A panicking sink may already have
     // passed the surface on, so leaking its retain is the safe choice over a
     // possible double CFRelease.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(info)));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(event)));
 }
 
 /// Metadata + raw IOSurfaceRef pointer for a Syphon frame received as a shared

@@ -190,19 +190,34 @@ void syphon_receiver_set_flip_y(SyphonReceiverHandle handle, int flip);
 // Push receive path (staging ring + frame callback)
 // ============================================================
 
-// Invoked on a Metal command-buffer completion thread once a frame has been
-// staged (GPU→GPU) into one of the receiver's ring IOSurfaces and the staging
-// command buffer has completed. `iosurface` is an IOSurfaceRef carrying exactly
-// one CFRetain owned by the callee — balance it via Electron's imported
-// texture release or native_close_shared_iosurface. pixel_format_code uses the
-// same table as syphon_receiver_receive_shared_iosurface (0 bgra, 1 rgba,
-// 2 rgbaf16). Must not block: it runs while the receiver's callback mutex is
-// held.
+// With `status` SYPHON_PUSH_FRAME: invoked on a Metal command-buffer
+// completion thread once a frame has been staged (GPU→GPU) into one of the
+// receiver's ring IOSurfaces and the staging command buffer has completed.
+// `iosurface` is an IOSurfaceRef carrying exactly one CFRetain owned by the
+// callee — balance it via Electron's imported texture release or
+// native_close_shared_iosurface. pixel_format_code uses the same table as
+// syphon_receiver_receive_shared_iosurface (0 bgra, 1 rgba, 2 rgbaf16).
+//
+// Any other status reports a new Syphon frame the push path dropped (#220),
+// on Syphon's new-frame thread or a completion thread: `iosurface` is null
+// and width / height / pixel_format_code are 0. Sent for every dropped frame;
+// the callee dedupes repeats. Must not block: it runs while the receiver's
+// callback mutex is held.
 typedef void (*syphon_frame_callback)(void* ctx,
                                       void* iosurface,
                                       uint32_t width,
                                       uint32_t height,
-                                      uint32_t pixel_format_code);
+                                      uint32_t pixel_format_code,
+                                      int32_t status);
+
+// `status` values of syphon_frame_callback. Mirrored by PushRejection in
+// src/push_rejection.rs (2, an unresolvable multisampled texture, is
+// Spout-only).
+enum {
+    SYPHON_PUSH_FRAME = 0,
+    SYPHON_PUSH_UNSUPPORTED_PIXEL_FORMAT = 1,
+    SYPHON_PUSH_COPY_FAILED = 3,
+};
 
 // Subscribe (cb != NULL) or unsubscribe (cb == NULL) the push path. While
 // subscribed, every Syphon new-frame notification is staged into a free slot

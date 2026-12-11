@@ -258,6 +258,8 @@ interface SharedTextureReceiverBridge {
 
 `dispose()` は終端かつ冪等です。`"error"` イベントが 10 回連続すると、ブリッジは自動的に停止し（サーキットブレーカー）、シャットダウン理由を説明する最終エラーを 1 回発火します。
 
+push モードでは、native の receiver が届けずに捨てたフレームも `"error"` に `FrameReceiveError` として届き、サーキットブレーカーにも数えます。poll モードで `receiveSharedTexture()` が失敗したときと同じ扱いです。捨てる理由は、sender のピクセルフォーマットを Electron が import できない、Spout の multisample テクスチャを GPU が resolve できない、GPU でのコピーが失敗した、のいずれかです。通知はフレームごとではなく状態が変わったときだけです。最初に捨てたとき、理由が変わったとき、フレームがまた届いたあとで最初に捨てたときに 1 回ずつ届きます。native のエラーは `cause` に入り、その `code` は `"UNSUPPORTED_PIXEL_FORMAT"`、`"UNRESOLVABLE_MULTISAMPLE"`、`"COPY_FAILED"` のどれかです。フレーム（と `"fps"`）がまた届けば回復です。同じ理由でフレームを捨て続ける sender は 1 回だけ通知され、サーキットブレーカーは作動しません。native のレベルでは `TextureReceiver.onSharedTexture(callback, onError)` です。
+
 #### `SharedTextureReceiverBridge.forwardFrames(target, options?)`
 
 ネイティブ受信を増やさずに、同じソースを別の target にも配信します。各フレームは 1 回だけ import され、生きている全 target（省略可能な primary の `target` と、すべての forward）に送られます。import 済みテクスチャは、そのフレームの送信がすべて完了（成功・失敗とも）した後に 1 回だけ release されます。

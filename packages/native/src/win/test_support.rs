@@ -236,6 +236,113 @@ impl LegacySharedMipTexture {
     }
 }
 
+/// A multisampled texture shared through a legacy (non-NT) DXGI share
+/// handle, the way a sender sharing its own render target does, cleared to
+/// one colour. Initial data cannot be given for a multisampled texture, so
+/// it is filled with ClearRenderTargetView: `color` is linear RGBA, which an
+/// sRGB render target encodes on write (0.0 and 1.0 stay 0x00 and 0xff).
+/// Keeps the device and texture alive until dropped.
+#[allow(dead_code)] // unused by benches/, which include this module too
+pub struct LegacySharedMsaaTexture {
+    handle: windows::Win32::Foundation::HANDLE,
+    _texture: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    _context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    _device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+}
+
+#[allow(dead_code)]
+impl LegacySharedMsaaTexture {
+    /// Err when this device cannot create or share a texture of `format`
+    /// with `samples` samples, so the caller can say why it skipped.
+    pub fn cleared(
+        width: u32,
+        height: u32,
+        format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+        samples: u32,
+        color: [f32; 4],
+    ) -> Result<Self, String> {
+        use windows::core::Interface;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct3D::{
+            D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+        };
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11CreateDevice, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_RESOURCE_MISC_SHARED, D3D11_SDK_VERSION,
+            D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+        use windows::Win32::Graphics::Dxgi::IDXGIResource;
+
+        let mut device = None;
+        let mut context = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        }
+        .map_err(|e| format!("D3D11CreateDevice for the test texture failed: {e}"))?;
+        let device = device.ok_or("D3D11CreateDevice returned no device")?;
+        let context = context.ok_or("D3D11CreateDevice returned no immediate context")?;
+
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: samples,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: D3D11_RESOURCE_MISC_SHARED.0 as u32,
+        };
+        let mut texture = None;
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
+            .map_err(|e| format!("CreateTexture2D for the multisampled texture failed: {e}"))?;
+        let texture = texture.ok_or("CreateTexture2D returned no texture")?;
+
+        let mut view = None;
+        unsafe { device.CreateRenderTargetView(&texture, None, Some(&mut view)) }.map_err(|e| {
+            format!("CreateRenderTargetView for the multisampled texture failed: {e}")
+        })?;
+        let view = view.ok_or("CreateRenderTargetView returned no view")?;
+        unsafe {
+            context.ClearRenderTargetView(&view, &color);
+            context.Flush();
+        }
+
+        let handle = unsafe {
+            texture
+                .cast::<IDXGIResource>()
+                .and_then(|resource| resource.GetSharedHandle())
+        }
+        .map_err(|e| format!("GetSharedHandle for the multisampled texture failed: {e}"))?;
+
+        Ok(Self {
+            handle,
+            _texture: texture,
+            _context: context,
+            _device: device,
+        })
+    }
+
+    pub fn legacy_handle(&self) -> u64 {
+        self.handle.0 as u64
+    }
+}
+
 impl Drop for SharedSourceTexture {
     fn drop(&mut self) {
         let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.handle) };

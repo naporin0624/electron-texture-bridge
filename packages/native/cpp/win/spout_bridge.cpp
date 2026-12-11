@@ -694,6 +694,17 @@ struct SpoutReceiverBridge {
     unsigned int      cpuStagingHeight = 0;
     DWORD             cpuStagingFormat = 0;
 
+    // Single-sample texture a multisampled sender texture is resolved into
+    // when it cannot be resolved straight into the destination copy (#219):
+    // an sRGB texture cannot resolve into our UNORM copies, and the CPU
+    // staging texture cannot be a resolve destination at all. Created on
+    // first use, recreated when the sender's size or format changes, and
+    // released with the bridge. Guarded by ioMutex like the other copies.
+    ID3D11Texture2D*  resolveTexture = nullptr;
+    unsigned int      resolveWidth = 0;
+    unsigned int      resolveHeight = 0;
+    DXGI_FORMAT       resolveFormat = DXGI_FORMAT_UNKNOWN;
+
     // Push path worker, or null while nobody is subscribed. Only touched on
     // the JS thread (set_frame_callback / destroy).
     SpoutPushWorker*  pushWorker = nullptr;
@@ -795,15 +806,11 @@ static bool refresh_sender(SpoutReceiverBridge* bridge) {
     return true;
 }
 
-// Whether a multisampled sender texture can be resolved into one of our
-// DEFAULT-usage copies in `dstFormat`. ResolveSubresource cannot write a CPU
-// staging texture, needs the source to be typeless or of exactly that format,
-// and needs the device to support resolving the format.
-static bool sender_texture_resolvable(SpoutReceiverBridge* bridge,
-                                      DWORD dstFormat,
-                                      bool dstIsStaging) {
-    if (dstIsStaging) return false;
-    const DXGI_FORMAT format = static_cast<DXGI_FORMAT>(dstFormat);
+// Whether the multisampled sender texture can be resolved in `format` into a
+// DEFAULT-usage, single-sample texture of that format. ResolveSubresource
+// needs the source to be typeless (of the same family) or of exactly that
+// format, and the device to support resolving the format.
+static bool sender_texture_resolvable_as(SpoutReceiverBridge* bridge, DXGI_FORMAT format) {
     const DXGI_FORMAT src = bridge->textureFormat;
     const bool srcTypeless = src != DXGI_FORMAT_UNKNOWN && spout_format_group(src) == src;
     if (!(srcTypeless ? spout_format_group(format) == src : src == format)) return false;
@@ -812,30 +819,116 @@ static bool sender_texture_resolvable(SpoutReceiverBridge* bridge,
     return (support & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE) != 0;
 }
 
+// The typed format the multisampled sender texture is resolved in when it
+// goes through resolveTexture: its own format when typed (an sRGB texture
+// resolves as sRGB, #219), else the copy format picked for it, which is a
+// typed member of the same family.
+static DXGI_FORMAT intermediate_resolve_format(SpoutReceiverBridge* bridge) {
+    const DXGI_FORMAT src = bridge->textureFormat;
+    const bool srcTypeless = src != DXGI_FORMAT_UNKNOWN && spout_format_group(src) == src;
+    return srcTypeless ? static_cast<DXGI_FORMAT>(bridge->senderFormat) : src;
+}
+
+// Make resolveTexture a single-sample DEFAULT texture of the sender
+// texture's size in `format`, recreating it when the size or format changed.
+static bool ensure_resolve_texture(SpoutReceiverBridge* bridge, DXGI_FORMAT format) {
+    const unsigned int width = bridge->textureWidth;
+    const unsigned int height = bridge->textureHeight;
+    if (bridge->resolveTexture &&
+        bridge->resolveWidth == width &&
+        bridge->resolveHeight == height &&
+        bridge->resolveFormat == format) {
+        return true;
+    }
+    if (bridge->resolveTexture) {
+        bridge->resolveTexture->Release();
+        bridge->resolveTexture = nullptr;
+    }
+    bridge->resolveWidth = 0;
+    bridge->resolveHeight = 0;
+    bridge->resolveFormat = DXGI_FORMAT_UNKNOWN;
+    if (!bridge->device || width == 0 || height == 0) return false;
+
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    HRESULT hr = bridge->device->CreateTexture2D(&desc, nullptr, &bridge->resolveTexture);
+    if (FAILED(hr) || !bridge->resolveTexture) {
+        fprintf(stderr,
+                "[SpoutBridge] CreateTexture2D(resolve %ux%u fmt=%u) failed hr=0x%08lx\n",
+                width, height, static_cast<unsigned>(format), static_cast<unsigned long>(hr));
+        bridge->resolveTexture = nullptr;
+        return false;
+    }
+    bridge->resolveWidth = width;
+    bridge->resolveHeight = height;
+    bridge->resolveFormat = format;
+    return true;
+}
+
+// Outcome of copying the sender texture into one of our copies.
+enum class SenderCopy {
+    Copied,
+    // A multisampled texture in a format the device cannot resolve.
+    Unresolvable,
+    // A GPU resource the copy needs could not be created.
+    Failed,
+};
+
+// Resolve the multisampled sender texture into `dst`. Straight into `dst`
+// when it is a DEFAULT texture the source resolves into; otherwise into
+// resolveTexture and then CopyResource into `dst` (same family): that covers
+// an sRGB source with our UNORM copies (#219) and the CPU staging texture,
+// which cannot be a resolve destination. Copies nothing and returns
+// Unresolvable when the device cannot resolve the texture's format at all, or
+// Failed when resolveTexture cannot be created.
+static SenderCopy resolve_sender_texture(SpoutReceiverBridge* bridge,
+                                   ID3D11Texture2D* dst,
+                                   DWORD dstFormat,
+                                   bool dstIsStaging) {
+    ID3D11Texture2D* src = bridge->senderTexture;
+    const DXGI_FORMAT direct = static_cast<DXGI_FORMAT>(dstFormat);
+    if (!dstIsStaging && sender_texture_resolvable_as(bridge, direct)) {
+        bridge->context->ResolveSubresource(dst, 0, src, 0, direct);
+        return SenderCopy::Copied;
+    }
+    const DXGI_FORMAT via = intermediate_resolve_format(bridge);
+    if (!sender_texture_resolvable_as(bridge, via)) return SenderCopy::Unresolvable;
+    if (!ensure_resolve_texture(bridge, via)) return SenderCopy::Failed;
+    bridge->context->ResolveSubresource(bridge->resolveTexture, 0, src, 0, via);
+    bridge->context->CopyResource(dst, bridge->resolveTexture);
+    return SenderCopy::Copied;
+}
+
 // Copy the sender texture's mip 0, array slice 0 into `dst`, a texture with
 // one mip, one slice and one sample of senderWidth x senderHeight in
 // `dstFormat`. CopyResource needs identical layouts and silently copies
 // nothing otherwise, which hands back stale pixels as a new frame (#208), so:
 // - a mipmapped or array texture copies subresource 0;
-// - a multisampled one is resolved (see sender_texture_resolvable).
-// Call with the sender texture's access held. Returns false, copying nothing,
-// when the texture cannot be copied into `dst`.
-static bool copy_sender_texture(SpoutReceiverBridge* bridge,
-                                ID3D11Texture2D* dst,
-                                DWORD dstFormat,
-                                bool dstIsStaging) {
+// - a multisampled one is resolved (see resolve_sender_texture).
+// Call with the sender texture's access held. Anything but Copied means
+// nothing was copied into `dst`.
+static SenderCopy copy_sender_texture(SpoutReceiverBridge* bridge,
+                                      ID3D11Texture2D* dst,
+                                      DWORD dstFormat,
+                                      bool dstIsStaging) {
     ID3D11Texture2D* src = bridge->senderTexture;
     if (bridge->textureSampleCount > 1) {
-        if (!sender_texture_resolvable(bridge, dstFormat, dstIsStaging)) return false;
-        bridge->context->ResolveSubresource(dst, 0, src, 0, static_cast<DXGI_FORMAT>(dstFormat));
-        return true;
+        return resolve_sender_texture(bridge, dst, dstFormat, dstIsStaging);
     }
     if (bridge->textureMipLevels > 1 || bridge->textureArraySize > 1) {
         bridge->context->CopySubresourceRegion(dst, 0, 0, 0, 0, src, 0, nullptr);
-        return true;
+        return SenderCopy::Copied;
     }
     bridge->context->CopyResource(dst, src);
-    return true;
+    return SenderCopy::Copied;
 }
 
 // Create one NT-shared texture of (width, height, format) usable as a
@@ -998,15 +1091,27 @@ static bool ensure_cpu_staging(SpoutReceiverBridge* bridge,
 // (spout_receiver_receive_shared_texture + its single ntStaging) is untouched.
 // ============================================================
 
-// Invoked on the push worker thread. `nt_handle` is a fresh duplicate owned by
-// the callee (Electron's importSharedTexture or native_close_shared_handle
-// closes it). Must not block for long: the worker delivers nothing else while
-// it runs.
+// Invoked on the push worker thread. With `status` SPOUT_PUSH_FRAME,
+// `nt_handle` is a fresh duplicate owned by the callee (Electron's
+// importSharedTexture or native_close_shared_handle closes it). Any other
+// status reports a frame the worker dropped (#220): `nt_handle` is null and
+// width / height / dxgi_format are 0. The callee dedupes repeats. Must not
+// block for long: the worker delivers nothing else while it runs.
 typedef void (*spout_frame_callback)(void* ctx,
                                      void* nt_handle,
                                      uint32_t width,
                                      uint32_t height,
-                                     uint32_t dxgi_format);
+                                     uint32_t dxgi_format,
+                                     int32_t status);
+
+// `status` values of spout_frame_callback. Mirrored by PushRejection in
+// src/push_rejection.rs; 1 (unsupported pixel format) is only detected on the
+// Rust side, where the DXGI format is mapped for Electron.
+enum : int32_t {
+    SPOUT_PUSH_FRAME = 0,
+    SPOUT_PUSH_UNRESOLVABLE_MULTISAMPLE = 2,
+    SPOUT_PUSH_COPY_FAILED = 3,
+};
 
 // Pure helper: returns the first index i in [0, n) with held[i] == 0 and
 // gpu_busy[i] == 0, else -1.
@@ -1222,12 +1327,15 @@ static GpuWaitResult wait_for_staging_copy(SpoutReceiverBridge* bridge,
     }
 }
 
-// What one worker iteration staged, if anything.
+// What one worker iteration staged, if anything. `rejection` is a non-frame
+// spout_frame_callback status when the iteration had a new sender frame but
+// could not stage it.
 struct StagedFrame {
     int32_t      slot = -1;
     unsigned int width = 0;
     unsigned int height = 0;
     DWORD        format = 0;
+    int32_t      rejection = SPOUT_PUSH_FRAME;
 };
 
 // Per-worker loop state, owned by the worker thread.
@@ -1274,6 +1382,7 @@ static DWORD stage_push_frame(SpoutReceiverBridge* bridge,
 
     // A size/format change reallocates the ring and still stages this frame.
     if (!ensure_push_ring(bridge, state.ring, width, height, format)) {
+        out.rejection = SPOUT_PUSH_COPY_FAILED;
         return kPushUncountedIntervalMs;
     }
 
@@ -1292,20 +1401,24 @@ static DWORD stage_push_frame(SpoutReceiverBridge* bridge,
     if (!bridge->frameCount->CheckTextureAccess(bridge->senderTexture)) {
         return kPushIdleWaitMs;
     }
-    const bool copied =
+    const SenderCopy copied =
         copy_sender_texture(bridge, state.ring.slots[slot].texture, format, false);
-    if (copied) bridge->context->End(state.query);
+    if (copied == SenderCopy::Copied) bridge->context->End(state.query);
     bridge->context->Flush();
     bridge->frameCount->AllowTextureAccess(bridge->senderTexture);
-    if (!copied) {
+    if (copied != SenderCopy::Copied) {
+        const bool unresolvable = copied == SenderCopy::Unresolvable;
         if (should_log_failure(state.copyFailures)) {
             fprintf(stderr,
                     "[SpoutBridge] push: sender '%s' texture (%u samples, format %u) "
-                    "cannot be resolved, %llu frame(s) skipped so far\n",
+                    "%s, %llu frame(s) skipped so far\n",
                     bridge->senderName, bridge->textureSampleCount,
                     static_cast<unsigned>(bridge->textureFormat),
+                    unresolvable ? "cannot be resolved" : "could not be staged",
                     static_cast<unsigned long long>(state.copyFailures));
         }
+        out.rejection =
+            unresolvable ? SPOUT_PUSH_UNRESOLVABLE_MULTISAMPLE : SPOUT_PUSH_COPY_FAILED;
         return kPushUncountedIntervalMs;
     }
 
@@ -1338,7 +1451,15 @@ static void deliver_push_frame(SpoutPushWorker* worker,
     slot.lastHandedOut = duplicate;
     state.ring.nextStart = (static_cast<uint32_t>(staged.slot) + 1) % kSpoutRingSize;
     worker->callback(worker->callbackCtx, duplicate,
-                     staged.width, staged.height, static_cast<uint32_t>(staged.format));
+                     staged.width, staged.height, static_cast<uint32_t>(staged.format),
+                     SPOUT_PUSH_FRAME);
+}
+
+// Tell the subscriber a new sender frame was dropped (#220), unless a stop
+// is pending. Runs outside ioMutex, like deliver_push_frame.
+static void report_push_rejection(SpoutPushWorker* worker, int32_t status) {
+    if (WaitForSingleObject(worker->stopEvent, 0) == WAIT_OBJECT_0) return;
+    worker->callback(worker->callbackCtx, nullptr, 0, 0, 0, status);
 }
 
 static void run_push_worker(SpoutReceiverBridge* bridge, SpoutPushWorker* worker) {
@@ -1366,12 +1487,18 @@ static void run_push_worker(SpoutReceiverBridge* bridge, SpoutPushWorker* worker
     for (;;) {
         StagedFrame staged;
         const DWORD waitMs = stage_push_frame(bridge, state, staged);
+        if (staged.rejection != SPOUT_PUSH_FRAME) {
+            report_push_rejection(worker, staged.rejection);
+        }
         if (staged.slot >= 0) {
             const GpuWaitResult result =
                 wait_for_staging_copy(bridge, state.query, worker->stopEvent,
                                       state.gpuWaitFailures);
             if (result == GpuWaitResult::Stopped) break;
             if (result == GpuWaitResult::Done) deliver_push_frame(worker, state, staged);
+            if (result == GpuWaitResult::Failed) {
+                report_push_rejection(worker, SPOUT_PUSH_COPY_FAILED);
+            }
         }
         if (WaitForSingleObject(worker->stopEvent, waitMs) == WAIT_OBJECT_0) break;
     }
@@ -1510,6 +1637,7 @@ void spout_receiver_destroy(void* handle) {
     }
     if (bridge->ntStaging)   { bridge->ntStaging->Release();   bridge->ntStaging = nullptr; }
     if (bridge->cpuStaging)  { bridge->cpuStaging->Release();  bridge->cpuStaging = nullptr; }
+    if (bridge->resolveTexture) { bridge->resolveTexture->Release(); bridge->resolveTexture = nullptr; }
     release_sender_texture(bridge);
 
     if (bridge->frameCount) {
@@ -1540,7 +1668,8 @@ int32_t spout_receiver_has_new_frame(void* handle) {
 //   2 = dimensions changed (out_width/out_height have new dims, caller must re-allocate)
 //  -1 = not connected / no sender
 //  -2 = the sender's texture is not 4 bytes per pixel RGBA/BGRA (cannot be read back)
-//  -3 = the sender's texture is multisampled (cannot be read back)
+//  -3 = the sender's multisampled texture is in a format the device cannot resolve
+//  -4 = a GPU resource the copy needs could not be created
 int32_t spout_receiver_receive_rgba(void* handle,
                                      uint8_t* out_buffer, uint32_t buffer_size,
                                      uint32_t* out_width, uint32_t* out_height) {
@@ -1562,11 +1691,6 @@ int32_t spout_receiver_receive_rgba(void* handle,
         return -2;
     }
     const DWORD readbackFormat = static_cast<DWORD>(bridge->textureFormat);
-    // A multisampled texture can only be resolved into a DEFAULT-usage
-    // texture, not the CPU staging one (#208).
-    if (bridge->textureSampleCount > 1) {
-        return -3;
-    }
 
     // Dimensions or format changed since last CPU staging — report 2 so the
     // caller re-sizes its output buffer.
@@ -1591,10 +1715,12 @@ int32_t spout_receiver_receive_rgba(void* handle,
 
     // Acquire the sender's texture (keyed mutex or named mutex).
     if (!bridge->frameCount->CheckTextureAccess(bridge->senderTexture)) return 1;
-    const bool copied = copy_sender_texture(bridge, bridge->cpuStaging, readbackFormat, true);
+    const SenderCopy copied =
+        copy_sender_texture(bridge, bridge->cpuStaging, readbackFormat, true);
     bridge->context->Flush();
     bridge->frameCount->AllowTextureAccess(bridge->senderTexture);
-    if (!copied) return -3;
+    if (copied == SenderCopy::Unresolvable) return -3;
+    if (copied == SenderCopy::Failed) return -4;
 
     // Map + memcpy into caller buffer. CopyResource → Map is synchronous on
     // an Immediate context because the staging has CPU_ACCESS_READ.
@@ -1674,11 +1800,12 @@ int32_t spout_receiver_receive_shared_texture(void* handle,
     if (!bridge->frameCount->GetNewFrame()) return 1;
 
     if (!bridge->frameCount->CheckTextureAccess(bridge->senderTexture)) return 1;
-    const bool copied =
+    const SenderCopy copied =
         copy_sender_texture(bridge, bridge->ntStaging, bridge->senderFormat, false);
     bridge->context->Flush();
     bridge->frameCount->AllowTextureAccess(bridge->senderTexture);
-    if (!copied) return -3;
+    if (copied == SenderCopy::Unresolvable) return -3;
+    if (copied == SenderCopy::Failed) return -2;
 
     HANDLE duplicate = nullptr;
     BOOL ok_dup = DuplicateHandle(

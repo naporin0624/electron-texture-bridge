@@ -148,8 +148,13 @@ jobs:
       - name: Build core and renderer (types needed by example)
         run: pnpm build:core && pnpm build:renderer
 
+      # The MSAA resolve tests (#219) skip on a device that cannot share a
+      # multisampled texture; here a skip must fail so a green run proves
+      # they ran. --nocapture keeps their output in the log.
       - name: Native cargo tests
-        run: cargo test --manifest-path packages/native/Cargo.toml
+        env:
+          ETB_REQUIRE_MSAA_TESTS: "1"
+        run: cargo test --manifest-path packages/native/Cargo.toml -- --nocapture
 
       # Compiles and links the criterion benches (pre-push A/B) without running them.
       - name: Native bench build

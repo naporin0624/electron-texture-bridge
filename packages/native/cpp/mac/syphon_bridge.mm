@@ -1203,6 +1203,13 @@ static std::shared_ptr<RingSlot> pick_push_slot(PushState& push) {
     return push.ring[idx];
 }
 
+// Tell the subscriber a new Syphon frame was dropped (#220). Caller holds
+// push.mutex; a no-op while shutting down or unsubscribed.
+static void report_push_rejection(PushState& push, int32_t status) {
+    if (push.shuttingDown || !push.callback) return;
+    push.callback(push.callbackCtx, nullptr, 0, 0, 0, status);
+}
+
 // Runs on a Metal completion thread. Hands the staged surface to the
 // subscriber (minting the callee-owned retain) unless the command buffer
 // failed, the receiver is shutting down, or nobody is subscribed. Everything
@@ -1218,9 +1225,11 @@ static void complete_push_frame(PushState& push,
     std::lock_guard<std::mutex> lock(push.mutex);
     if (error) {
         NSLog(@"[SyphonReceiver] push stage command buffer failed: %@", error);
+        report_push_rejection(push, SYPHON_PUSH_COPY_FAILED);
     } else if (!push.shuttingDown && push.callback) {
         CFRetain(slot.surface);
-        push.callback(push.callbackCtx, (void*)slot.surface, width, height, fmtCode);
+        push.callback(push.callbackCtx, (void*)slot.surface, width, height, fmtCode,
+                      SYPHON_PUSH_FRAME);
     }
     slot.gpuBusy.store(0, std::memory_order_release);
     push.inFlight--;
@@ -1249,10 +1258,14 @@ static void stage_push_frame(SyphonReceiverBridge* bridge,
                 NSLog(@"[SyphonReceiver] push: dropping frames with unsupported pixel format %lu",
                       (unsigned long)fmt);
             }
+            report_push_rejection(*push, SYPHON_PUSH_UNSUPPORTED_PIXEL_FORMAT);
             return;
         }
 
-        if (!ensure_push_ring(bridge->device, *push, w, h, fmt)) return;
+        if (!ensure_push_ring(bridge->device, *push, w, h, fmt)) {
+            report_push_rejection(*push, SYPHON_PUSH_COPY_FAILED);
+            return;
+        }
 
         std::shared_ptr<RingSlot> slot = pick_push_slot(*push);
         if (!slot) {
@@ -1269,6 +1282,7 @@ static void stage_push_frame(SyphonReceiverBridge* bridge,
         if (!encode_stage_pass(cmdBuf, src, slot->texture,
                                bridge->flipY.load(std::memory_order_relaxed),
                                bridge->device, push->yFlip)) {
+            report_push_rejection(*push, SYPHON_PUSH_COPY_FAILED);
             return;
         }
 

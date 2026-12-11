@@ -148,7 +148,9 @@ pub fn close_shared_handle(raw_handle: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{LegacySharedMipTexture, SharedSourceTexture};
+    use super::test_support::{
+        LegacySharedMipTexture, LegacySharedMsaaTexture, SharedSourceTexture,
+    };
     use super::*;
 
     fn pick(src_w: u32, src_h: u32, max_w: u32, max_h: u32, levels: u32) -> (u32, u32, u32) {
@@ -577,6 +579,135 @@ mod tests {
             rgba_at(&pixels, width, WIDTH - 8, y),
             [10, 150, 240, 255],
             "right half must hold mip 0's pixels"
+        );
+    }
+
+    /// Publish a 4x multisampled sRGB texture cleared to opaque blue as a
+    /// Spout sender. When this device cannot create or share one, the test
+    /// is skipped (None, with the reason printed) so a local GPU without the
+    /// capability does not fail the suite — unless `ETB_REQUIRE_MSAA_TESTS=1`
+    /// (set by platform-smoke), where a skip would hide that the resolve path
+    /// never ran, so it panics with the reason instead.
+    fn publish_msaa_srgb_sender(
+        name: &str,
+        width: u32,
+        height: u32,
+    ) -> Option<(LegacySharedMsaaTexture, *mut std::ffi::c_void, CString)> {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        let source = match LegacySharedMsaaTexture::cleared(
+            width,
+            height,
+            DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+            4,
+            [0.0, 0.0, 1.0, 1.0],
+        ) {
+            Ok(source) => source,
+            Err(e) if std::env::var("ETB_REQUIRE_MSAA_TESTS").as_deref() == Ok("1") => {
+                panic!("{name}: ETB_REQUIRE_MSAA_TESTS=1 but the MSAA sender cannot be set up: {e}")
+            }
+            Err(e) => {
+                eprintln!("skipped {name}: {e}");
+                return None;
+            }
+        };
+        let c_name = CString::new(name).expect("sender name has no NUL");
+        let publication = unsafe {
+            ffi::spout_debug_publish_sender(
+                c_name.as_ptr(),
+                width,
+                height,
+                source.legacy_handle(),
+                DXGI_FORMAT_B8G8R8A8_UNORM_SRGB.0 as u32,
+            )
+        };
+        assert!(
+            !publication.is_null(),
+            "publish {name} in Spout's sender map"
+        );
+        eprintln!("{name}: published a 4x multisampled sRGB sender");
+        Some((source, publication, c_name))
+    }
+
+    // A multisampled sRGB sender cannot be resolved straight into the UNORM
+    // copies (#219) nor into the CPU staging texture. It is resolved as sRGB
+    // into an intermediate texture and then copied, so the RGBA readback
+    // returns the cleared colour instead of failing with -3.
+    #[test]
+    fn receive_rgba_resolves_a_multisampled_srgb_sender() {
+        use std::time::{Duration, Instant};
+
+        const WIDTH: u32 = 64;
+        const HEIGHT: u32 = 32;
+        let name = "etb-receive-rgba-msaa-srgb-test";
+        let Some((_source, publication, c_name)) = publish_msaa_srgb_sender(name, WIDTH, HEIGHT)
+        else {
+            return;
+        };
+        let mut receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let received = loop {
+            match receiver.receive_rgba() {
+                Ok(Some(received)) => break Ok(received),
+                Ok(None) | Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Ok(None) => break Err(format!("no frame received from {name} within 5 s")),
+                Err(e) => break Err(format!("receive_rgba from {name} kept failing: {e}")),
+            }
+        };
+        receiver.destroy();
+        unsafe { ffi::spout_debug_unpublish_sender(publication, c_name.as_ptr()) };
+        let (pixels, width, height) = received.unwrap_or_else(|e| panic!("{e}"));
+
+        assert_eq!((width, height), (WIDTH, HEIGHT));
+        assert_eq!(
+            rgba_at(&pixels, width, WIDTH / 2, HEIGHT / 2),
+            [0, 0, 255, 255],
+            "the resolved frame must hold the cleared colour"
+        );
+    }
+
+    // The GPU receive path resolves the same sender through the intermediate
+    // texture and reports it as B8G8R8A8_UNORM, like a single-sample sRGB
+    // sender (#206), instead of failing with -3.
+    #[test]
+    fn receive_shared_texture_resolves_a_multisampled_srgb_sender() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+        const WIDTH: u32 = 64;
+        const HEIGHT: u32 = 32;
+        let name = "etb-receive-shared-msaa-srgb-test";
+        let Some((_source, publication, c_name)) = publish_msaa_srgb_sender(name, WIDTH, HEIGHT)
+        else {
+            return;
+        };
+        let receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let info = loop {
+            match receiver.receive_shared_texture() {
+                Ok(Some(info)) => break Ok(info),
+                Ok(None) | Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Ok(None) => break Err(format!("no frame received from {name} within 5 s")),
+                Err(e) => {
+                    break Err(format!(
+                        "receive_shared_texture from {name} kept failing: {e}"
+                    ))
+                }
+            }
+        };
+        unsafe { ffi::spout_debug_unpublish_sender(publication, c_name.as_ptr()) };
+        let info = info.unwrap_or_else(|e| panic!("{e}"));
+        close_shared_handle(info.nt_handle).expect("close the received NT handle");
+
+        assert_eq!((info.width, info.height), (WIDTH, HEIGHT));
+        assert_eq!(
+            info.format, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+            "a multisampled sRGB sender must be reported as B8G8R8A8_UNORM"
         );
     }
 
