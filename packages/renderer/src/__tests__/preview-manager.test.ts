@@ -491,6 +491,117 @@ describe("PreviewManager preview failure reporting (#253)", () => {
     manager.dispose();
   });
 
+  it("exposes the reported failure through `failure` until a send succeeds", async () => {
+    mockSendSharedTexture.mockRejectedValueOnce(new Error("first"));
+    mockSendSharedTexture.mockRejectedValueOnce(new Error("second"));
+    mockSendSharedTexture.mockResolvedValueOnce(undefined);
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+    expect(manager.failure).toBeNull();
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    const [reported] = onError.mock.calls[0] as [Error];
+    expect(manager.failure).toBe(reported);
+
+    // The same stage again keeps the first error of the streak and is not reported.
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(manager.failure).toBe(reported);
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    expect(manager.failure).toBeNull();
+
+    manager.dispose();
+  });
+
+  it("keeps the failure across updateSize()", async () => {
+    mockImportSharedTexture.mockImplementation(() => {
+      throw new Error("import boom");
+    });
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    manager.updateSize(1280, 720);
+
+    expect(manager.failure).toBe(onError.mock.calls[0]?.[0]);
+    manager.dispose();
+  });
+
+  it("clears the failure on close() and ignores a result that settles afterwards", async () => {
+    const pending = { reject: (_error: Error): void => {} };
+    mockSendSharedTexture.mockRejectedValueOnce(new Error("first"));
+    mockSendSharedTexture.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          pending.reject = reject;
+        }),
+    );
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    expect(manager.failure).not.toBeNull();
+
+    manager.close();
+    expect(manager.failure).toBeNull();
+    pending.reject(new Error("late"));
+    await flushPromises();
+
+    expect(manager.failure).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts a re-opened window without a failure and ignores the old window's results", async () => {
+    const pending = { reject: (_error: Error): void => {} };
+    mockSendSharedTexture.mockRejectedValueOnce(new Error("first"));
+    mockSendSharedTexture.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          pending.reject = reject;
+        }),
+    );
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    expect(manager.failure).not.toBeNull();
+
+    // The user closes the window from the title bar; open() replaces it.
+    openWindowOf(manager).close();
+    manager.open();
+    expect(manager.failure).toBeNull();
+
+    pending.reject(new Error("late from the old window"));
+    await flushPromises();
+
+    expect(manager.failure).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("clears the failure on dispose()", async () => {
+    mockSendSharedTexture.mockRejectedValue(new Error("send boom"));
+    const manager = openReadyManager();
+
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+    expect(manager.failure).not.toBeNull();
+
+    manager.dispose();
+    expect(manager.failure).toBeNull();
+  });
+
   it("does not report a failure that settles after dispose", async () => {
     const pending = { reject: (_error: Error): void => {} };
     mockSendSharedTexture.mockImplementation(
