@@ -27,7 +27,8 @@
   "scripts": {
     "build": "tsdown && node scripts/esm-shim-guard.mjs",
     "test": "vitest run",
-    "typecheck": "tsgo --noEmit"
+    "typecheck": "tsgo --noEmit",
+    "mutation": "mutator"
   },
   "dependencies": {
     "@napolab/texture-bridge-core": "workspace:*",
@@ -42,6 +43,7 @@
     }
   },
   "devDependencies": {
+    "@mizchi/mutator": "^0.5.8",
     "@types/node": "^22.0.0",
     "tsdown": "^0.20.3",
     "typescript": "^5.7.0"

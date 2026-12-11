@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mockSend = vi.fn();
 const mockSendSurface = vi.fn();
 const mockStop = vi.fn();
+const mockReceiverStop = vi.fn();
 
 vi.mock("@napolab/texture-bridge", () => ({
   TextureSender: class MockTextureSender {
@@ -12,6 +13,7 @@ vi.mock("@napolab/texture-bridge", () => ({
     constructor(_name?: string, _width?: number, _height?: number) {}
   },
   TextureReceiver: class MockTextureReceiver {
+    stop = mockReceiverStop;
     constructor(_name?: string, _app?: string, _uuid?: string) {}
   },
   getPlatform: () => "mock-platform",
@@ -53,6 +55,47 @@ describe("core re-exports", () => {
     expect(result[0]).toHaveProperty("name");
     expect(result[0]).toHaveProperty("appName");
     expect(result[0]).toHaveProperty("uuid");
+  });
+});
+
+describe("Symbol.dispose", () => {
+  beforeEach(() => {
+    mockStop.mockReset();
+    mockReceiverStop.mockReset();
+  });
+
+  it("TextureSender[Symbol.dispose]() calls stop()", async () => {
+    const { TextureSender } = await import("../index");
+    const sender = new TextureSender("Test", 1920, 1080);
+
+    sender[Symbol.dispose]();
+
+    expect(mockStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("TextureReceiver[Symbol.dispose]() calls stop()", async () => {
+    const { TextureReceiver } = await import("../index");
+    const receiver = new TextureReceiver("Test", "App", "uuid");
+
+    receiver[Symbol.dispose]();
+
+    expect(mockReceiverStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("a `using` declaration stops the sender at the end of its scope", async () => {
+    const { TextureSender } = await import("../index");
+    {
+      using _sender = new TextureSender("Test", 1920, 1080);
+      expect(mockStop).not.toHaveBeenCalled();
+    }
+    expect(mockStop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("TextureSendError", () => {
+  it("has a stable name for discrimination after IPC / structured cloning", async () => {
+    const { TextureSendError } = await import("../index");
+    expect(new TextureSendError("x").name).toBe("TextureSendError");
   });
 });
 
@@ -175,6 +218,29 @@ describe("sendTextureFromPaintEvent", () => {
         codedSize: { width: 1920, height: 1080 },
         visibleRect: { x: 0, y: 0, width: 1920, height: 1080 },
         handle: {},
+      };
+
+      expect(sendTextureFromPaintEvent(sender, textureInfo)).toEqual({ reason: "no-nt-handle" });
+      expect(mockSend).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
+  });
+
+  it("returns a no-nt-handle defect on win32 when ntHandle is not a Buffer", async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+
+    try {
+      const { sendTextureFromPaintEvent, TextureSender } = await import("../index");
+      const sender = new TextureSender("Test", 1920, 1080);
+
+      const textureInfo = {
+        pixelFormat: "bgra" as const,
+        codedSize: { width: 1920, height: 1080 },
+        visibleRect: { x: 0, y: 0, width: 1920, height: 1080 },
+        // A truthy handle that is not a Buffer (e.g. lost its Buffer-ness over IPC).
+        handle: { ntHandle: "not-a-buffer" as unknown as Buffer },
       };
 
       expect(sendTextureFromPaintEvent(sender, textureInfo)).toEqual({ reason: "no-nt-handle" });
