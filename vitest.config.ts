@@ -39,7 +39,11 @@ export default defineConfig({
           name: "unit",
           root,
           environment: "node",
-          include: ["packages/bench/src/**/*.test.ts", "scripts/bench/**/*.test.mts"],
+          include: [
+            "packages/bench/src/**/*.test.ts",
+            "scripts/bench/**/*.test.mts",
+            "scripts/native-typings/**/*.test.mts",
+          ],
           benchmark: { include: ["packages/*/src/**/*.bench.ts"] },
           // Read by @napolab/texture-bridge-bench's abBench; the pre-push hook sets the env.
           provide: {
