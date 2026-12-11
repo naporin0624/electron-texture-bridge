@@ -4,10 +4,11 @@ import type { TextureInfo } from "@napolab/texture-bridge-core";
 import { importTexture, sendImportedTexture } from "@napolab/texture-bridge-core/electron";
 import { Result, ResultAsync, okAsync } from "neverthrow";
 import { TextureDeliveryError, TextureImportError } from "./errors";
-import { reducePreview, trackedWindow } from "./preview-manager-phase";
+import { reducePreview, reportedFailure, trackedWindow } from "./preview-manager-phase";
 import type {
   PreviewEffect,
   PreviewEvent,
+  PreviewFailureStage,
   PreviewPhase,
   PreviewSize,
 } from "./preview-manager-phase";
@@ -48,7 +49,7 @@ const loadPreviewPage = (win: BrowserWindow, size: PreviewSize): void => {
   });
 };
 
-type Failure = { readonly stage: "import" | "send"; readonly error: Error };
+type Failure = { readonly stage: PreviewFailureStage; readonly error: Error };
 
 /**
  * Import a frame and send it to the preview window. Produces the outcome; it
@@ -109,6 +110,15 @@ export class PreviewManager {
 
   get window(): BrowserWindow | null {
     return trackedWindow(this.#phase);
+  }
+
+  /**
+   * The failure last reported through `onError` while it persists: `null`
+   * after a successful send, and while no window is open (closed, closing,
+   * disposed). Read from the phase, so it cannot disagree with the reports.
+   */
+  get failure(): Error | null {
+    return reportedFailure(this.#phase);
   }
 
   get isOpen(): boolean {

@@ -225,6 +225,10 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     return this.lastDropReason;
   }
 
+  get previewFailure(): Error | null {
+    return this.previewManager?.failure ?? null;
+  }
+
   /** Emit `frameDropped`, deduping consecutive drops with the same reason. */
   private emitFrameDropped(defect: PaintDefect): void {
     if (defect.reason === this.lastDropReason) return;

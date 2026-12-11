@@ -80,6 +80,7 @@ interface TextureBridge {
   readonly previewWindow: BrowserWindow | null;
   readonly isDisposed: boolean;
   readonly droppedReason: PaintDefect["reason"] | null;
+  readonly previewFailure: Error | null;
 }
 ```
 
@@ -97,10 +98,17 @@ loading), read `bridge.droppedReason` — it holds the latest drop reason, or
 (the shared texture could not be imported) or a `TextureDeliveryError` (it
 could not be sent to the preview page), with the original error as `cause`.
 Preview delivery is best-effort: the Syphon/Spout output keeps going, and the
-failure never surfaces as `"error"`. It fires on *changes*, not per frame: the
-first failure, a switch between import and send failures, and the first
-failure after a frame got through again. Emitting it with no listener is
-safe, and a throwing listener is logged without stopping later reports.
+failure never surfaces as `"error"`. It fires once per failure streak, not per
+frame: the first failure, a switch between import and send failures, and the
+first failure after a frame got through again. The preview opens before
+`createTextureBridge()` resolves, so a failure can be reported before your
+listener is attached; it is not emitted again while it persists. Read
+`bridge.previewFailure` for the current state — it holds the error last
+emitted as `previewError` (the first of the streak), or `null` after a frame
+reaches the preview again, and while no preview window is open (closing or
+re-opening the preview and `dispose()` reset it). Emitting it with no
+listener is safe, and a throwing listener is logged without stopping later
+reports.
 
 `forwardStatus` reports the delivery state of each `forwardFrames`
 registration — the only channel that does, since forwarding never raises

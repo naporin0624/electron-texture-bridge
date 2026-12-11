@@ -14,8 +14,11 @@
  * phase, and open() reads it.
  *
  * `failure` is the last delivery failure reported for the tracked window
- * (#253): a failure is reported through the bridge only when it differs from
- * it, and a successful send clears it. A new window starts at `"none"`.
+ * (#253): a failure is reported through the bridge only when its stage
+ * differs from it, and a successful send clears it. It keeps the error that
+ * was reported (the first of a streak), which `reportedFailure` hands to the
+ * bridge's `previewFailure` getter. A new window starts at `"none"`; closing
+ * and closed phases have no failure.
  */
 export type PreviewSize = { readonly width: number; readonly height: number };
 
@@ -25,8 +28,12 @@ export type PreviewWindow = { readonly webContents: { readonly id: number } };
 /** Where a preview delivery failed. */
 export type PreviewFailureStage = "import" | "send";
 
-/** The last reported delivery failure of the tracked window. */
-export type PreviewFailure = "none" | PreviewFailureStage;
+/** The last reported delivery failure of the tracked window, with the error that was reported. */
+export type PreviewFailure =
+  | { readonly stage: "none" }
+  | { readonly stage: PreviewFailureStage; readonly error: Error };
+
+const NO_FAILURE: PreviewFailure = { stage: "none" };
 
 export type PreviewPhase<W extends PreviewWindow, L> =
   | { readonly kind: "closed"; readonly size: PreviewSize }
@@ -100,7 +107,7 @@ const loadingFrom = <W extends PreviewWindow, L, F>(
   event: Extract<PreviewEvent<W, L, F>, { kind: "window-created" }>,
   size: PreviewSize,
 ): PreviewStep<W, L, F> => ({
-  next: { kind: "loading", win: event.win, listener: event.listener, size, failure: "none" },
+  next: { kind: "loading", win: event.win, listener: event.listener, size, failure: NO_FAILURE },
   effects: [],
 });
 
@@ -148,9 +155,9 @@ const recordFailure = <W extends PreviewWindow, L, F>(
   phase: OpenPhase<W, L>,
   event: Extract<PreviewEvent<W, L, F>, { kind: "preview-failed" }>,
 ): PreviewStep<W, L, F> => {
-  if (event.win !== phase.win || event.stage === phase.failure) return unchanged(phase);
+  if (event.win !== phase.win || event.stage === phase.failure.stage) return unchanged(phase);
   return {
-    next: { ...phase, failure: event.stage },
+    next: { ...phase, failure: { stage: event.stage, error: event.error } },
     effects: [{ kind: "report-error", error: event.error }],
   };
 };
@@ -160,8 +167,8 @@ const clearFailure = <W extends PreviewWindow, L>(
   phase: OpenPhase<W, L>,
   win: W,
 ): PreviewPhase<W, L> => {
-  if (win !== phase.win || phase.failure === "none") return phase;
-  return { ...phase, failure: "none" };
+  if (win !== phase.win || phase.failure.stage === "none") return phase;
+  return { ...phase, failure: NO_FAILURE };
 };
 
 const reduceOpen = <W extends PreviewWindow, L, F>(
@@ -288,6 +295,41 @@ export const trackedWindow = <W extends PreviewWindow, L>(phase: PreviewPhase<W,
     case "loading":
     case "ready":
       return phase.win;
+    case "closed":
+    case "closing":
+      return null;
+    default: {
+      const _exhaustive: never = phase;
+      throw new Error(`unhandled preview phase: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
+const failureError = (failure: PreviewFailure): Error | null => {
+  switch (failure.stage) {
+    case "none":
+      return null;
+    case "import":
+    case "send":
+      return failure.error;
+    default: {
+      const _exhaustive: never = failure;
+      throw new Error(`unhandled preview failure: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
+/**
+ * The error last reported for the tracked window, or `null` when its last
+ * delivery succeeded, nothing failed yet, or no window is tracked.
+ */
+export const reportedFailure = <W extends PreviewWindow, L>(
+  phase: PreviewPhase<W, L>,
+): Error | null => {
+  switch (phase.kind) {
+    case "loading":
+    case "ready":
+      return failureError(phase.failure);
     case "closed":
     case "closing":
       return null;

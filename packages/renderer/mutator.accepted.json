@@ -147,6 +147,14 @@
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/shared-texture-receiver.ts:737:29 `unhandled slot: ${JSON.stringify(_exhaustive)}` -> ``"
   },
+  "7qk617k6fc": {
+    "reason": "exhaustive never default: PreviewPhase / PreviewFailure values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported), so no public input can carry an unknown kind (#266); unreachable for every typed value",
+    "where": "src/preview-manager-phase.ts:317:23 `unhandled preview failure: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "9b859xpnjh": {
+    "reason": "exhaustive never default: PreviewPhase / PreviewFailure values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported), so no public input can carry an unknown kind (#266); unreachable for every typed value",
+    "where": "src/preview-manager-phase.ts:338:23 `unhandled preview phase: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "9o0aimfcxs": {
     "reason": "handlePreviewFrame after dispose: dispose() clears previewEntries, so the fan-out loop has no target even without the guard",
     "where": "src/bridge.ts:522:9 this._disposed -> false"

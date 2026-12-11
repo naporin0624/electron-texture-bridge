@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { reducePreview, trackedWindow } from "../preview-manager-phase";
-import type { PreviewEvent, PreviewPhase, PreviewStep } from "../preview-manager-phase";
+import { reducePreview, reportedFailure, trackedWindow } from "../preview-manager-phase";
+import type {
+  PreviewEvent,
+  PreviewFailure,
+  PreviewPhase,
+  PreviewStep,
+} from "../preview-manager-phase";
 
 type Win = { readonly webContents: { readonly id: number } };
 type Listener = { readonly name: string };
@@ -19,10 +24,14 @@ const otherListener = { name: "l2" };
 const frame = { frame: 7 };
 const importError = new Error("import failed");
 const sendError = new Error("send failed");
+const laterImportError = new Error("import failed again");
+const noFailure: PreviewFailure = { stage: "none" };
+const importFailure: PreviewFailure = { stage: "import", error: importError };
+const sendFailure: PreviewFailure = { stage: "send", error: sendError };
 
 const closed: Phase = { kind: "closed", size };
-const loading: Phase = { kind: "loading", win, listener, size, failure: "none" };
-const ready: Phase = { kind: "ready", win, listener, size, failure: "none" };
+const loading: Phase = { kind: "loading", win, listener, size, failure: noFailure };
+const ready: Phase = { kind: "ready", win, listener, size, failure: noFailure };
 const closing: Phase = { kind: "closing", listener, size };
 
 const ev = {
@@ -42,7 +51,13 @@ const ev = {
     error,
   }),
 };
-const readyAfterImportFailure: Phase = { kind: "ready", win, listener, size, failure: "import" };
+const readyAfterImportFailure: Phase = {
+  kind: "ready",
+  win,
+  listener,
+  size,
+  failure: importFailure,
+};
 
 const stay = (phase: Phase): Step => ({ next: phase, effects: [] });
 
@@ -53,7 +68,7 @@ const createdLoading: Phase = {
   win: otherWin,
   listener: otherListener,
   size,
-  failure: "none",
+  failure: noFailure,
 };
 
 const rows: readonly Row[] = [
@@ -115,7 +130,7 @@ const rows: readonly Row[] = [
     loading,
     ev.resize(true),
     {
-      next: { kind: "loading", win, listener, size: nextSize, failure: "none" },
+      next: { kind: "loading", win, listener, size: nextSize, failure: noFailure },
       effects: [{ kind: "load-page", win, size: nextSize }],
     },
   ],
@@ -123,7 +138,7 @@ const rows: readonly Row[] = [
     "loading + update-size on a destroyed window only keeps the size",
     loading,
     ev.resize(false),
-    stay({ kind: "loading", win, listener, size: nextSize, failure: "none" }),
+    stay({ kind: "loading", win, listener, size: nextSize, failure: noFailure }),
   ],
   [
     "loading + close closes the window",
@@ -185,7 +200,7 @@ const rows: readonly Row[] = [
     ready,
     ev.resize(true),
     {
-      next: { kind: "loading", win, listener, size: nextSize, failure: "none" },
+      next: { kind: "loading", win, listener, size: nextSize, failure: noFailure },
       effects: [{ kind: "load-page", win, size: nextSize }],
     },
   ],
@@ -193,7 +208,7 @@ const rows: readonly Row[] = [
     "ready + update-size on a destroyed window only keeps the size",
     ready,
     ev.resize(false),
-    stay({ kind: "ready", win, listener, size: nextSize, failure: "none" }),
+    stay({ kind: "ready", win, listener, size: nextSize, failure: noFailure }),
   ],
   [
     "ready + close closes the window",
@@ -283,7 +298,7 @@ const rows: readonly Row[] = [
     loading,
     ev.failed(win, "send", sendError),
     {
-      next: { kind: "loading", win, listener, size, failure: "send" },
+      next: { kind: "loading", win, listener, size, failure: sendFailure },
       effects: [{ kind: "report-error", error: sendError }],
     },
   ],
@@ -303,11 +318,17 @@ const rows: readonly Row[] = [
     stay(readyAfterImportFailure),
   ],
   [
+    "ready + the same stage with another error keeps the first error",
+    readyAfterImportFailure,
+    ev.failed(win, "import", laterImportError),
+    stay(readyAfterImportFailure),
+  ],
+  [
     "ready + a different failure is reported",
     readyAfterImportFailure,
     ev.failed(win, "send", sendError),
     {
-      next: { kind: "ready", win, listener, size, failure: "send" },
+      next: { kind: "ready", win, listener, size, failure: sendFailure },
       effects: [{ kind: "report-error", error: sendError }],
     },
   ],
@@ -334,7 +355,7 @@ const rows: readonly Row[] = [
     readyAfterImportFailure,
     ev.resize(true),
     {
-      next: { kind: "loading", win, listener, size: nextSize, failure: "import" },
+      next: { kind: "loading", win, listener, size: nextSize, failure: importFailure },
       effects: [{ kind: "load-page", win, size: nextSize }],
     },
   ],
@@ -375,5 +396,18 @@ describe("trackedWindow", () => {
     expect(trackedWindow(loading)).toBe(win);
     expect(trackedWindow(ready)).toBe(win);
     expect(trackedWindow(closing)).toBeNull();
+  });
+});
+
+describe("reportedFailure", () => {
+  it("returns the reported error only while loading or ready", () => {
+    expect(reportedFailure(closed)).toBeNull();
+    expect(reportedFailure(closing)).toBeNull();
+    expect(reportedFailure(ready)).toBeNull();
+    expect(reportedFailure(loading)).toBeNull();
+    expect(reportedFailure(readyAfterImportFailure)).toBe(importError);
+    expect(reportedFailure({ kind: "loading", win, listener, size, failure: sendFailure })).toBe(
+      sendError,
+    );
   });
 });
