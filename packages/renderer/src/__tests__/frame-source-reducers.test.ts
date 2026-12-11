@@ -1,0 +1,254 @@
+import { describe, expect, it, vi } from "vitest";
+import type { WebContents } from "electron";
+
+// shared-receiver.ts only imports types from shared-texture-receiver, but
+// keep the module graph Electron- and addon-free like the other tests.
+vi.mock("electron", () => ({ sharedTexture: {} }));
+
+import { UnmatchedTransitionError } from "../frame-source/transition";
+import { SenderConnection, reduceConnection } from "../frame-source/sender-connection";
+import type { ConnectionEvent, ConnectionPhase } from "../frame-source/sender-connection";
+import { reduceReceiver } from "../frame-source/shared-receiver";
+import type { ReceiverEvent, ReceiverPhase, SharedReceiver } from "../frame-source/shared-receiver";
+import { reduceRouter } from "../frame-source/router-lifecycle";
+import type { RouterPhase } from "../frame-source/router-lifecycle";
+import type { FrameSourcePlugin } from "../frame-source/types";
+import type { SharedTextureReceiverBridge } from "../shared-texture-receiver";
+import type { FrameForward } from "../types";
+
+// Pure reducers: inert placeholder values only matter for their identity.
+const placeholder = <T>(label: string): T => {
+  const value: unknown = { label };
+  return value as T;
+};
+
+const receiver = placeholder<SharedTextureReceiverBridge>("receiver");
+const target = placeholder<WebContents>("target");
+const forward = placeholder<FrameForward>("forward");
+const lateForward = placeholder<FrameForward>("late forward");
+const shared = placeholder<SharedReceiver>("shared");
+const a = new SenderConnection(shared, {});
+const b = new SenderConnection(shared, {});
+const failure = new Error("receive failed");
+const forwardOptions = { extraArgs: [1] };
+
+describe("reduceConnection", () => {
+  const pending: ConnectionPhase = { phase: "pending" };
+  const attached: ConnectionPhase = { phase: "attached", forward };
+  const detached: ConnectionPhase = { phase: "detached" };
+
+  it.each<[string, ConnectionPhase, ConnectionEvent, ReturnType<typeof reduceConnection>]>([
+    ["attachForward", pending, { kind: "forwarded", forward }, { next: attached, effects: [] }],
+    ["severPending", pending, { kind: "sever" }, { next: detached, effects: [] }],
+    [
+      "disposeLateForward",
+      detached,
+      { kind: "forwarded", forward: lateForward },
+      { next: detached, effects: [{ kind: "dispose-forward", forward: lateForward }] },
+    ],
+    [
+      "detachOnDispose",
+      attached,
+      { kind: "dispose" },
+      { next: detached, effects: [{ kind: "dispose-forward", forward }, { kind: "leave" }] },
+    ],
+    [
+      "severAttached",
+      attached,
+      { kind: "sever" },
+      { next: detached, effects: [{ kind: "dispose-forward", forward }] },
+    ],
+    [
+      "notifyFps",
+      attached,
+      { kind: "fps", fps: 60 },
+      { next: attached, effects: [{ kind: "notify-fps", fps: 60 }] },
+    ],
+    [
+      "notifyError",
+      attached,
+      { kind: "error", error: failure },
+      { next: attached, effects: [{ kind: "notify-error", error: failure }] },
+    ],
+    ["ignoreDisposeWhenDetached", detached, { kind: "dispose" }, { next: detached, effects: [] }],
+    ["ignoreSeverWhenDetached", detached, { kind: "sever" }, { next: detached, effects: [] }],
+    ["dropFpsWhenDetached", detached, { kind: "fps", fps: 60 }, { next: detached, effects: [] }],
+    [
+      "dropErrorWhenDetached",
+      detached,
+      { kind: "error", error: failure },
+      { next: detached, effects: [] },
+    ],
+  ])("%s", (_name, state, event, step) => {
+    expect(reduceConnection(state, event)).toStrictEqual(step);
+  });
+
+  it.each<[ConnectionPhase, ConnectionEvent]>([
+    [pending, { kind: "dispose" }],
+    [pending, { kind: "fps", fps: 60 }],
+    [pending, { kind: "error", error: failure }],
+    [attached, { kind: "forwarded", forward }],
+  ])("throws UnmatchedTransitionError for %o on %o", (state, event) => {
+    expect(() => reduceConnection(state, event)).toThrow(
+      new UnmatchedTransitionError("sender connection", state.phase, event.kind),
+    );
+  });
+});
+
+describe("reduceReceiver", () => {
+  const idle: ReceiverPhase = { phase: "idle", receiver };
+  const receivingA: ReceiverPhase = { phase: "receiving", receiver, connections: new Set([a]) };
+  const receivingAB: ReceiverPhase = { phase: "receiving", receiver, connections: new Set([a, b]) };
+  const released: ReceiverPhase = { phase: "released" };
+  const attachB: ReceiverEvent = { kind: "attach", connection: b, target, options: forwardOptions };
+  const forwardB = {
+    kind: "forward",
+    receiver,
+    connection: b,
+    target,
+    options: forwardOptions,
+  } as const;
+  const teardown = [{ kind: "dispose-receiver", receiver }, { kind: "forget" }] as const;
+
+  it.each<[string, ReceiverPhase, ReceiverEvent, ReturnType<typeof reduceReceiver>]>([
+    [
+      "startOnFirstAttach",
+      idle,
+      attachB,
+      {
+        next: { phase: "receiving", receiver, connections: new Set([b]) },
+        effects: [forwardB, { kind: "start", receiver }],
+      },
+    ],
+    ["joinWhileReceiving", receivingA, attachB, { next: receivingAB, effects: [forwardB] }],
+    [
+      "refuseWhenReleased",
+      released,
+      attachB,
+      { next: released, effects: [{ kind: "sever-connection", connection: b }] },
+    ],
+    ["ignoreDetachWhenIdle", idle, { kind: "detach", connection: a }, { next: idle, effects: [] }],
+    [
+      "leaveWhileReceiving (others remain)",
+      receivingAB,
+      { kind: "detach", connection: b },
+      { next: receivingA, effects: [] },
+    ],
+    [
+      "leaveWhileReceiving (last one out)",
+      receivingA,
+      { kind: "detach", connection: a },
+      { next: released, effects: [...teardown] },
+    ],
+    [
+      "ignoreDetachWhenReleased",
+      released,
+      { kind: "detach", connection: a },
+      { next: released, effects: [] },
+    ],
+    ["releaseIdle", idle, { kind: "release" }, { next: released, effects: [...teardown] }],
+    [
+      "releaseReceiving",
+      receivingAB,
+      { kind: "release" },
+      {
+        next: released,
+        effects: [
+          { kind: "sever-connection", connection: a },
+          { kind: "sever-connection", connection: b },
+          ...teardown,
+        ],
+      },
+    ],
+    ["ignoreReleaseWhenReleased", released, { kind: "release" }, { next: released, effects: [] }],
+    [
+      "broadcastFps",
+      receivingAB,
+      { kind: "fps", fps: 30 },
+      {
+        next: receivingAB,
+        effects: [
+          { kind: "deliver-fps", connection: a, fps: 30 },
+          { kind: "deliver-fps", connection: b, fps: 30 },
+        ],
+      },
+    ],
+    [
+      "broadcastError",
+      receivingAB,
+      { kind: "error", error: failure },
+      {
+        next: receivingAB,
+        effects: [
+          { kind: "deliver-error", connection: a, error: failure },
+          { kind: "deliver-error", connection: b, error: failure },
+        ],
+      },
+    ],
+    ["ignoreFpsWhenIdle", idle, { kind: "fps", fps: 30 }, { next: idle, effects: [] }],
+    ["ignoreErrorWhenIdle", idle, { kind: "error", error: failure }, { next: idle, effects: [] }],
+    ["ignoreFpsWhenReleased", released, { kind: "fps", fps: 30 }, { next: released, effects: [] }],
+    [
+      "ignoreErrorWhenReleased",
+      released,
+      { kind: "error", error: failure },
+      { next: released, effects: [] },
+    ],
+  ])("%s", (_name, state, event, step) => {
+    expect(reduceReceiver(state, event)).toStrictEqual(step);
+  });
+
+  it("builds a new connection set instead of mutating the old one", () => {
+    const before = new Set([a]);
+    const state: ReceiverPhase = { phase: "receiving", receiver, connections: before };
+    const joined = reduceReceiver(state, attachB);
+    const left = reduceReceiver(
+      { phase: "receiving", receiver, connections: new Set([a, b]) },
+      {
+        kind: "detach",
+        connection: b,
+      },
+    );
+    expect(before).toStrictEqual(new Set([a]));
+    expect(joined.next).not.toBe(state);
+    expect(left.next).toStrictEqual(receivingA);
+  });
+
+  it("keeps the other connections when one that is not attached detaches", () => {
+    expect(reduceReceiver(receivingA, { kind: "detach", connection: b })).toStrictEqual({
+      next: receivingA,
+      effects: [],
+    });
+  });
+});
+
+describe("reduceRouter", () => {
+  const first = placeholder<FrameSourcePlugin>("first");
+  const second = placeholder<FrameSourcePlugin>("second");
+  const disposed: RouterPhase = { phase: "disposed" };
+
+  it("disposeOpen disposes every plugin in reverse registration order", () => {
+    expect(
+      reduceRouter({ phase: "open", plugins: [first, second] }, { kind: "dispose" }),
+    ).toStrictEqual({
+      next: disposed,
+      effects: [
+        { kind: "dispose-plugin", plugin: second },
+        { kind: "dispose-plugin", plugin: first },
+      ],
+    });
+  });
+
+  it("disposeOpen does not reorder the open state's plugin list", () => {
+    const plugins = [first, second];
+    reduceRouter({ phase: "open", plugins }, { kind: "dispose" });
+    expect(plugins).toStrictEqual([first, second]);
+  });
+
+  it("ignoreDisposeWhenDisposed changes nothing", () => {
+    expect(reduceRouter(disposed, { kind: "dispose" })).toStrictEqual({
+      next: disposed,
+      effects: [],
+    });
+  });
+});

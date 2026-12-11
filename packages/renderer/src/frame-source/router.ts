@@ -5,6 +5,8 @@ import { toError } from "../to-error";
 import type { FrameForward } from "../types";
 import { createRunner } from "./runner";
 import type { Plugin } from "./runner";
+import { reduceRouter } from "./router-lifecycle";
+import type { RouterEffect, RouterEvent, RouterPhase } from "./router-lifecycle";
 import type {
   FrameSourceConnectOptions,
   FrameSourceEntry,
@@ -84,17 +86,21 @@ const listPlugin = (
     .map((items) => toEntries(plugin, items))
     .unwrapOr([]);
 
-/** The router's lifecycle: `open` until the first `dispose()`, then `disposed` for good. */
-type RouterState = { readonly kind: "open" } | { readonly kind: "disposed" };
+/**
+ * Run one effect; a throwing plugin becomes `err`, so the rest still run.
+ * `RouterEffect` has a single variant, so there is nothing to branch on.
+ */
+const runRouterEffect = (effect: RouterEffect): Result<void, Error> => safeDispose(effect.plugin);
 
 class FrameSourceRouterImpl implements FrameSourceRouter {
   private readonly plugins: readonly FrameSourcePlugin[];
   private readonly runner: (ref: string) => Result<ResolvedFrameSource, string>;
   private readonly onListError: FrameSourceRouterOptions["onListError"];
-  private state: RouterState = { kind: "open" };
+  private state: RouterPhase;
 
   constructor(plugins: readonly FrameSourcePlugin[], options: FrameSourceRouterOptions) {
     this.plugins = plugins;
+    this.state = { phase: "open", plugins };
     this.runner = createRunner(sortBySpecificity(plugins).map(toProcessor));
     this.onListError = options.onListError;
   }
@@ -113,18 +119,14 @@ class FrameSourceRouterImpl implements FrameSourceRouter {
   }
 
   dispose(): void {
-    switch (this.state.kind) {
-      case "open":
-        this.state = { kind: "disposed" };
-        throwFirstError([...this.plugins].reverse().map((plugin) => safeDispose(plugin)));
-        return;
-      case "disposed":
-        return;
-      default: {
-        const _exhaustive: never = this.state;
-        throw new Error(`unhandled router state: ${JSON.stringify(_exhaustive)}`);
-      }
-    }
+    this.dispatch({ kind: "dispose" });
+  }
+
+  /** The only place that assigns the state; every effect runs, then the first error is rethrown. */
+  private dispatch(event: RouterEvent): void {
+    const { next, effects } = reduceRouter(this.state, event);
+    this.state = next;
+    throwFirstError(effects.map(runRouterEffect));
   }
 }
 

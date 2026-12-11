@@ -1,13 +1,17 @@
 import { err } from "neverthrow";
 import type { Result } from "neverthrow";
 
-/** Internal processor plugin: `err(input)` when it does not handle `input`. Never part of the public API. */
-export interface Plugin<T> {
-  run(input: string): Result<T, string>;
+/**
+ * Internal processor plugin: `err(input)` when it does not handle `input`.
+ * `I` is the input (a ref string for the router, a `(state, event)` pair for
+ * a transition table). Never part of the public API.
+ */
+export interface Plugin<T, I = string> {
+  run(input: I): Result<T, I>;
 }
 
 /** First match wins: the first plugin returning `ok` decides; `err(input)` when none does. */
-const run = <T>(input: string, plugins: readonly Plugin<T>[]): Result<T, string> => {
+const run = <T, I>(input: I, plugins: readonly Plugin<T, I>[]): Result<T, I> => {
   const [head, ...tail] = plugins;
   if (head === undefined) return err(input);
   const result = head.run(input);
@@ -16,6 +20,6 @@ const run = <T>(input: string, plugins: readonly Plugin<T>[]): Result<T, string>
 };
 
 export const createRunner =
-  <T>(plugins: readonly Plugin<T>[]) =>
-  (input: string): Result<T, string> =>
-    run<T>(input, plugins);
+  <T, I = string>(plugins: readonly Plugin<T, I>[]) =>
+  (input: I): Result<T, I> =>
+    run<T, I>(input, plugins);

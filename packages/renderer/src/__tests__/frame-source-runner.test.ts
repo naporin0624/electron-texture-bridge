@@ -34,3 +34,19 @@ describe("createRunner", () => {
     expect(second.run).not.toHaveBeenCalled();
   });
 });
+
+describe("createRunner with a non-string input", () => {
+  type Pair = { readonly left: number; readonly right: number };
+  const sumWhenEqual: Plugin<number, Pair> = {
+    run: (input) => (input.left === input.right ? ok(input.left + input.right) : err(input)),
+  };
+
+  it("hands the matching plugin's value back", () => {
+    expect(createRunner([sumWhenEqual])({ left: 2, right: 2 })._unsafeUnwrap()).toBe(4);
+  });
+
+  it("returns the very input object when nothing matches", () => {
+    const input = { left: 1, right: 2 };
+    expect(createRunner([sumWhenEqual])(input)._unsafeUnwrapErr()).toBe(input);
+  });
+});

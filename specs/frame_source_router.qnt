@@ -1,4 +1,4 @@
-// Model of packages/renderer/src/frame-source/router.ts:
+// Model of packages/renderer/src/frame-source/router.ts and router-lifecycle.ts:
 // createFrameSourceRouter's prefix checks, connect()'s longest-prefix
 // routing (sortBySpecificity + the first-match createRunner), and the
 // router lifecycle reducer:
@@ -101,7 +101,7 @@ module frame_source_router {
   pure def hasBadPrefix(l: List[Plugin]): bool =
     l.indices().exists(i => l[i].prefix == EMPTY or l.indices().exists(j => j < i and l[j].prefix == l[i].prefix))
 
-  // ---- router lifecycle transitions (router.ts ROUTER_TRANSITIONS) ----
+  // ---- router lifecycle transitions (router-lifecycle.ts ROUTER_TRANSITIONS) ----
 
   pure def disposeOpen(plugins: List[Plugin]): RouterStep =
     { next: Disposed, effects: reverse(plugins).foldl(List(), (acc, p) => acc.append(DisposePlugin(p.id))) }

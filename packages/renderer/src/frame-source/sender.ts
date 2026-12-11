@@ -7,6 +7,8 @@ import type {
   SharedTextureReceiverOptions,
 } from "../shared-texture-receiver";
 import type { FrameForward } from "../types";
+import { SenderConnection } from "./sender-connection";
+import { SharedReceiver } from "./shared-receiver";
 import type { FrameSourceConnectOptions, FrameSourcePlugin, FrameSourcePluginItem } from "./types";
 
 /** Injectable dependencies of {@link createSenderFrameSourceWith}. */
@@ -78,249 +80,6 @@ const toPluginItem = (sender: SenderInfo): FrameSourcePluginItem => ({
   label: sender.appName ? `${sender.name} (${sender.appName})` : sender.name,
 });
 
-/**
- * A connection's lifecycle. `attached` holds its `forwardFrames`
- * registration; `detached` (disposed, or its receiver released) holds
- * nothing and receives nothing.
- */
-type ConnectionState =
-  | { readonly kind: "attached"; readonly forward: FrameForward }
-  | { readonly kind: "detached" };
-
-/**
- * A shared receiver's lifecycle: `idle` (created, not started, no
- * connection yet) → `receiving` (started on its first attach) → `released`
- * (its last connection detached, or the plugin was disposed). A released
- * receiver is disposed and holds nothing.
- */
-type ReceiverState =
-  | { readonly phase: "idle"; readonly receiver: SharedTextureReceiverBridge }
-  | {
-      readonly phase: "receiving";
-      readonly receiver: SharedTextureReceiverBridge;
-      readonly connections: Set<SenderConnection>;
-    }
-  | { readonly phase: "released" };
-
-/** One `connect()`: a `forwardFrames` registration on a shared receiver. */
-class SenderConnection implements FrameForward {
-  private readonly shared: SharedReceiver;
-  private readonly options: FrameSourceConnectOptions;
-  private state: ConnectionState;
-
-  constructor(shared: SharedReceiver, state: ConnectionState, options: FrameSourceConnectOptions) {
-    this.shared = shared;
-    this.state = state;
-    this.options = options;
-  }
-
-  get active(): boolean {
-    switch (this.state.kind) {
-      case "attached":
-        return this.state.forward.active;
-      case "detached":
-        return false;
-      default: {
-        const _exhaustive: never = this.state;
-        throw new Error(`unhandled connection state: ${JSON.stringify(_exhaustive)}`);
-      }
-    }
-  }
-
-  /** Detach and tell the shared receiver; the last one out releases it. Idempotent. */
-  dispose(): void {
-    if (!this.sever()) return;
-    this.shared.detach(this);
-  }
-
-  /** Drop the forward without telling the receiver. `true` when it was still attached. */
-  sever(): boolean {
-    switch (this.state.kind) {
-      case "attached": {
-        const { forward } = this.state;
-        this.state = { kind: "detached" };
-        forward.dispose();
-        return true;
-      }
-      case "detached":
-        return false;
-      default: {
-        const _exhaustive: never = this.state;
-        throw new Error(`unhandled connection state: ${JSON.stringify(_exhaustive)}`);
-      }
-    }
-  }
-
-  deliverFps(fps: number): void {
-    switch (this.state.kind) {
-      case "attached":
-        this.options.onFps?.(fps);
-        return;
-      case "detached":
-        return;
-      default: {
-        const _exhaustive: never = this.state;
-        throw new Error(`unhandled connection state: ${JSON.stringify(_exhaustive)}`);
-      }
-    }
-  }
-
-  deliverError(error: Error): void {
-    switch (this.state.kind) {
-      case "attached":
-        this.options.onError?.(error);
-        return;
-      case "detached":
-        return;
-      default: {
-        const _exhaustive: never = this.state;
-        throw new Error(`unhandled connection state: ${JSON.stringify(_exhaustive)}`);
-      }
-    }
-  }
-}
-
-/**
- * One receiver per (senderName, flipY choice), shared by every connection
- * to that source, so a frame is received and imported once however many
- * targets show it. `onReleased` lets the plugin drop this entry from its
- * registry — by identity, so a released entry never removes a newer one.
- */
-class SharedReceiver {
-  readonly key: string;
-  private readonly onReleased: (shared: SharedReceiver) => void;
-  private state: ReceiverState;
-
-  constructor(
-    key: string,
-    receiver: SharedTextureReceiverBridge,
-    onReleased: (shared: SharedReceiver) => void,
-  ) {
-    this.key = key;
-    this.onReleased = onReleased;
-    this.state = { phase: "idle", receiver };
-    receiver.on("fps", (fps) => this.deliverFps(fps));
-    receiver.on("error", (error) => this.deliverError(error));
-  }
-
-  /**
-   * Add a connection. The first one starts the receiver (idle → receiving)
-   * after its forward is attached, so an early error has a connection to
-   * land on. A released receiver hands back a detached, inactive handle.
-   */
-  attach(target: WebContents, options: FrameSourceConnectOptions): SenderConnection {
-    switch (this.state.phase) {
-      case "idle": {
-        const { receiver } = this.state;
-        const connection = this.connectTo(receiver, target, options);
-        this.state = { phase: "receiving", receiver, connections: new Set([connection]) };
-        receiver.start();
-        return connection;
-      }
-      case "receiving": {
-        const connection = this.connectTo(this.state.receiver, target, options);
-        this.state.connections.add(connection);
-        return connection;
-      }
-      case "released":
-        return new SenderConnection(this, { kind: "detached" }, options);
-      default: {
-        const _exhaustive: never = this.state;
-        throw new Error(`unhandled receiver state: ${JSON.stringify(_exhaustive)}`);
-      }
-    }
-  }
-
-  /** Remove a connection; the last one out releases the receiver. */
-  detach(connection: SenderConnection): void {
-    switch (this.state.phase) {
-      case "receiving":
-        this.state.connections.delete(connection);
-        if (this.state.connections.size > 0) return;
-        this.release();
-        return;
-      case "idle":
-      case "released":
-        return;
-      default: {
-        const _exhaustive: never = this.state;
-        throw new Error(`unhandled receiver state: ${JSON.stringify(_exhaustive)}`);
-      }
-    }
-  }
-
-  /** Detach every connection and dispose the receiver (→ released). Idempotent. */
-  release(): void {
-    switch (this.state.phase) {
-      case "idle": {
-        const { receiver } = this.state;
-        this.state = { phase: "released" };
-        receiver.dispose();
-        this.onReleased(this);
-        return;
-      }
-      case "receiving": {
-        const { receiver, connections } = this.state;
-        this.state = { phase: "released" };
-        for (const connection of connections) {
-          connection.sever();
-        }
-        receiver.dispose();
-        this.onReleased(this);
-        return;
-      }
-      case "released":
-        return;
-      default: {
-        const _exhaustive: never = this.state;
-        throw new Error(`unhandled receiver state: ${JSON.stringify(_exhaustive)}`);
-      }
-    }
-  }
-
-  /**
-   * Snapshot first: a callback may dispose a connection mid-broadcast. A
-   * connection detached by an earlier callback is skipped (it is detached).
-   */
-  private deliverFps(fps: number): void {
-    for (const connection of this.liveConnections()) {
-      connection.deliverFps(fps);
-    }
-  }
-
-  private deliverError(error: Error): void {
-    for (const connection of this.liveConnections()) {
-      connection.deliverError(error);
-    }
-  }
-
-  private liveConnections(): readonly SenderConnection[] {
-    switch (this.state.phase) {
-      case "receiving":
-        return Array.from(this.state.connections);
-      case "idle":
-      case "released":
-        return [];
-      default: {
-        const _exhaustive: never = this.state;
-        throw new Error(`unhandled receiver state: ${JSON.stringify(_exhaustive)}`);
-      }
-    }
-  }
-
-  private connectTo(
-    receiver: SharedTextureReceiverBridge,
-    target: WebContents,
-    options: FrameSourceConnectOptions,
-  ): SenderConnection {
-    const forward = receiver.forwardFrames(target, {
-      extraArgs: options.extraArgs,
-      onStatus: options.onStatus,
-    });
-    return new SenderConnection(this, { kind: "attached", forward }, options);
-  }
-}
-
 class SenderFrameSource implements FrameSourcePlugin {
   readonly prefix = "sender:";
   readonly group = "sender";
@@ -338,7 +97,15 @@ class SenderFrameSource implements FrameSourcePlugin {
   }
 
   connect(id: string, target: WebContents, options: FrameSourceConnectOptions): FrameForward {
-    return this.acquire(id, toFlipYChoice(options.flipY)).attach(target, options);
+    const shared = this.acquire(id, toFlipYChoice(options.flipY));
+    const connection = new SenderConnection(shared, options);
+    shared.dispatch({
+      kind: "attach",
+      connection,
+      target,
+      options: { extraArgs: options.extraArgs, onStatus: options.onStatus },
+    });
+    return connection;
   }
 
   /**
@@ -350,7 +117,7 @@ class SenderFrameSource implements FrameSourcePlugin {
     const entries = Array.from(this.receivers.values());
     this.receivers.clear();
     for (const shared of entries) {
-      shared.release();
+      shared.dispatch({ kind: "release" });
     }
   }
 
