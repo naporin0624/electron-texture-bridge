@@ -15,7 +15,9 @@
 //   native = tap          | the sink the C side invokes (`preview_callback`)
 //   rustTap = tap         | `preview_tap: Some(PreviewTap)` on the JS side
 //   detached contains tap | `PreviewTap.detached` was set (`detach()`)
-//   queue                 | the TSFN's JS-thread queue (Node, unbounded)
+//   queue                 | the TSFN JS-thread queues (Node, unbounded)
+//   env                   | the Node env: Up, Closing (teardown started, the
+//                         | TSFNs closing), Finalized (`thread_finalize_cb` ran)
 //   gate                  | `PreviewGate` (PREVIEW_QUEUE_SIZE = 2 per tap)
 //
 // Each public call (`setPreview`, `stop`) and each TSFN dispatch runs on the
@@ -27,11 +29,40 @@
 // On Windows the sink runs synchronously inside `send` / `pollPreview` on
 // the JS thread, which is a subset of these interleavings.
 //
+// The real code has one TSFN (and one JS-thread queue) per tap; the model
+// keeps a single FIFO of `{ tap, frame }` items. Every invariant is per item
+// or per tap, so dispatch order across taps does not affect any of them.
+//
 // `set_preview(callback)` creates a new tap, asks the platform to swap the
-// sink, and then detaches the old tap. A platform failure either clears the
-// sink itself (macOS -2) or refuses without touching it (Windows); the code
-// then calls `set_preview(0, 0, None)` so that the old tap is never detached
-// while the native side still invokes it, and detaches the new tap.
+// sink, and then detaches the old tap. A platform failure is one of:
+//   "cleared"  macOS -2 (the Metal preview pipeline cannot be built): the C
+//              side has already dropped the sink. Windows has no such path.
+//   "refused"  -1 on both platforms, returned only for a null handle or a
+//              zero size with a callback. lib.rs rejects a zero size before
+//              the FFI call and `inner` is never null, so this branch is
+//              defensive and unreachable today. It is modelled as an
+//              over-approximation, and `bugFailKeepsOldSink` bites only here.
+// The code then calls `set_preview(0, 0, None)` so that the old tap is never
+// detached while the native side still invokes it, and detaches the new tap.
+//
+// A failed `tsfn.call` (napi-rs 2.16.17 `ThreadsafeFunction::call`, Fatal):
+// with the Node queue unbounded, NonBlocking mode and the sink holding its
+// own handle, the call fails only during env teardown.
+//   env Closing    `napi_call_threadsafe_function` returns napi_closing. The
+//                  payload was already boxed with `Box::into_raw` and is NOT
+//                  reclaimed: it leaks (`leaked`). The sink returns the slot.
+//   env Finalized  `thread_finalize_cb` set napi-rs's `aborted` flag, so
+//                  `call` drops the payload (freed) and returns Closing
+//                  without calling napi. The sink returns the slot.
+// Items still queued at teardown reach napi-rs 2's `call_js_cb` with a null
+// env, which returns before reclaiming the payload: they leak too. The model
+// stops dispatching once teardown starts and moves them to `leaked` at
+// `envFinalize`. Once teardown starts no JS-thread call runs; a GC finalizer
+// (`gcDrop`) still can.
+// This teardown-only leak is in napi-rs 2, not in this crate. No issue is
+// filed: it happens only while the process or worker is exiting, so the
+// memory goes with it. `everyFrameFreedOnce` excludes leaked frames
+// explicitly, and the witness `noTeardownLeak` shows the branch is reached.
 //
 // A detached tap's TSFN is released, not aborted: queued items are still
 // dispatched (and their payloads freed) but skip the user callback. An
@@ -44,8 +75,14 @@
 // dropped WITHOUT `detach()`. Frames already queued then still reach the
 // user callback after the object is gone (`deliveredAfterDrop`). The
 // documented contract only covers `setPreview` replacing a callback and
-// `stop()`, so this is an observation, not an invariant; R9b decides
-// whether `Drop` should detach.
+// `stop()`, so `neverDeliveredAfterDrop` is an observation outside the
+// contract, decided in R9b (#259): it is violated on `correct` by design.
+//
+// `FREE_BOX_AFTER_DESTROY` is applied to `gcDrop` only. `stop()`'s
+// `inner.take()` runs the same `Sender::drop` (destroy, then the
+// `preview_callback` field), so one path is enough to make
+// `bugFreeBoxBeforeDestroy` bite; the bug path needs the extra `Dropping`
+// phase for the window between the free and the destroy.
 //
 //   invariant                     | correct | bug module
 //   ------------------------------+---------+------------------------------------
@@ -55,6 +92,8 @@
 //   detachOnlyAfterNativeStopped  | holds   | bugDetachBeforeDestroy, bugFailKeepsOldSink (design rule, see below)
 //   noUseAfterFree                | holds   | bugFreeBoxBeforeDestroy
 //   noNativeUseAfterStop          | holds   | bugStopKeepsInner
+//   neverDeliveredAfterDrop       | violated by design (observation, outside the contract)
+//   noTeardownLeak                | violated by design (reachability witness)
 //
 // `detachOnlyAfterNativeStopped` encodes the rule in `PreviewTap::detach`'s
 // doc comment ("must run only after the native side no longer invokes the
@@ -68,7 +107,8 @@
 //       --invariant=$inv --max-steps=12 --max-samples=30000 --seed=1; done
 //
 // Violated (expect "[violation] Found an issue"):
-//   pnpm exec quint run specs/texture_sender_preview.qnt --main=correct --invariant=neverDeliveredAfterDrop --max-steps=12 --max-samples=30000 --seed=1   (witness, violated by design)
+//   pnpm exec quint run specs/texture_sender_preview.qnt --main=correct --invariant=neverDeliveredAfterDrop --max-steps=12 --max-samples=30000 --seed=1   (observation, violated by design)
+//   pnpm exec quint run specs/texture_sender_preview.qnt --main=correct --invariant=noTeardownLeak --max-steps=12 --max-samples=30000 --seed=1   (reachability witness, violated by design)
 //   pnpm exec quint run specs/texture_sender_preview.qnt --main=bugNoDetachedFlag --invariant=noCallbackAfterDetach --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/texture_sender_preview.qnt --main=bugAbortOnDetach --invariant=everyFrameFreedOnce --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/texture_sender_preview.qnt --main=bugKeepOldOnReplace --invariant=atMostOneAttached --max-steps=12 --max-samples=30000 --seed=1
@@ -101,6 +141,7 @@ module texture_sender_preview {
   pure val GATE_SIZE = 2
 
   type Phase = Live | Stopped | Dropping | Dropped
+  type Env = EnvUp | EnvClosing | EnvFinalized
   type Item = { tap: int, frame: int }
 
   type State = {
@@ -116,6 +157,8 @@ module texture_sender_preview {
     nextTap: int,
     nextFrame: int,
     freed: int -> int,      // payload frees per frame
+    env: Env,
+    leaked: Set[int],       // payloads napi-rs 2 leaks during env teardown
     // ghosts
     staleDelivered: bool,
     deliveredAfterDrop: bool,
@@ -156,10 +199,17 @@ module texture_sender_preview {
   pure def installNative(st: State, tap: int): State =
     { ...clearNative(st), native: tap }
 
+  // The JS object is still reachable and the env still runs JS: a
+  // precondition of every JS-thread call, not a guard in the code.
+  pure def jsCallable(st: State): bool =
+    st.env == EnvUp and (st.phase == Live or st.phase == Stopped)
+
   // ---- JS-thread public calls ----
 
+  // Guard: `self.inner.as_mut()` (`inner.is_some()`).
   action setPreviewOn = all {
-    s.phase == Live,
+    jsCallable(s),
+    s.nativeAlive,
     s.nextTap <= MAX_TAPS,
     nondet outcome = Set("ok", "cleared", "refused").oneOf()
     val tap = s.nextTap
@@ -176,7 +226,8 @@ module texture_sender_preview {
       { ...detachedOld, rustTap: tap }
     } else {
       // "cleared": macOS -2, the C side already dropped the sink.
-      // "refused": Windows, the old sink is still installed.
+      // "refused": -1, unreachable today (see the header); the old sink
+      // is still installed.
       val afterPlatform = if (outcome == "cleared") clearNative(created) else created
       val cleared = if (CLEAR_ON_FAIL) clearNative(afterPlatform) else afterPlatform
       // The new tap's box was never installed: freed with `next`.
@@ -186,12 +237,16 @@ module texture_sender_preview {
     },
   }
 
+  // Guard: `self.inner.as_mut()` (`inner.is_some()`).
   action setPreviewOff = all {
-    s.phase == Live,
+    jsCallable(s),
+    s.nativeAlive,
     s' = { ...detach(clearNative(s), s.rustTap), rustTap: NONE },
   }
 
+  // stop() has no guard; a repeated call is a no-op and is not modelled.
   action stop = all {
+    jsCallable(s),
     s.phase == Live,
     s' = {
       val taken = if (STOP_TAKES_INNER) { ...s, nativeAlive: false } else s
@@ -206,12 +261,15 @@ module texture_sender_preview {
 
   // A public call that reaches the native sender (`send` / `pollPreview`).
   action send = all {
+    jsCallable(s),
     s.nativeAlive,
     s' = { ...s, nativeUsedAfterStop: s.nativeUsedAfterStop or s.phase != Live },
   }
 
   // GC finalizes the object without `stop()`. `preview_tap` is dropped
   // without `detach()`.
+  // A finalizer, not a JS call: Node also runs pending finalizers during env
+  // teardown, so the env is not part of the guard.
   action gcDrop = all {
     s.phase == Live or s.phase == Stopped,
     s' = if (FREE_BOX_AFTER_DESTROY) {
@@ -240,18 +298,19 @@ module texture_sender_preview {
       // Gate full: the frame is dropped before it is copied.
       s' = s
     } else {
-      nondet callOk = Set(true, false).oneOf()
+      // try_acquire takes a slot; a failed call returns it (net unchanged).
       val f = s.nextFrame
       val alloc = { ...s, nextFrame: f + 1, freed: s.freed.put(f, 0) }
-      if (callOk) {
-        s' = {
+      s' = match s.env {
+        | EnvUp => {
           ...alloc,
           queue: alloc.queue.append({ tap: tap, frame: f }),
           gate: alloc.gate.put(tap, alloc.gate.get(tap) + 1),
         }
-      } else {
-        // A failed call drops the payload and returns the slot.
-        s' = freeFrame(alloc, f)
+        // napi_closing after `Box::into_raw`: the payload leaks.
+        | EnvClosing => { ...alloc, leaked: alloc.leaked.union(Set(f)) }
+        // `aborted` already set: napi-rs drops the payload before calling.
+        | EnvFinalized => freeFrame(alloc, f)
       }
     },
   }
@@ -259,6 +318,7 @@ module texture_sender_preview {
   // ---- JS thread: one TSFN dispatch ----
 
   action dispatch = all {
+    s.env == EnvUp,
     s.queue.length() > 0,
     val it = s.queue.head()
     val popped = {
@@ -276,6 +336,25 @@ module texture_sender_preview {
     },
   }
 
+  // ---- Node env teardown ----
+
+  action envClose = all {
+    s.env == EnvUp,
+    s' = { ...s, env: EnvClosing },
+  }
+
+  // Node drains the remaining items into napi-rs 2's call_js_cb with a null
+  // env, which returns before reclaiming the payload: every queued frame leaks.
+  action envFinalize = all {
+    s.env == EnvClosing,
+    s' = {
+      ...s,
+      env: EnvFinalized,
+      leaked: s.leaked.union(s.queue.foldl(Set(), (acc, it) => acc.union(Set(it.frame)))),
+      queue: List(),
+    },
+  }
+
   action init = s' = {
     phase: Live,
     nativeAlive: true,
@@ -289,6 +368,8 @@ module texture_sender_preview {
     nextTap: 1,
     nextFrame: 1,
     freed: Map(),
+    env: EnvUp,
+    leaked: Set(),
     staleDelivered: false,
     deliveredAfterDrop: false,
     detachWhileNativeLive: false,
@@ -296,7 +377,7 @@ module texture_sender_preview {
     nativeUsedAfterStop: false,
   }
 
-  action step = any { setPreviewOn, setPreviewOff, stop, send, gcDrop, finishDrop, nativeDeliver, dispatch }
+  action step = any { setPreviewOn, setPreviewOff, stop, send, gcDrop, finishDrop, nativeDeliver, dispatch, envClose, envFinalize }
 
   // ---- invariants ----
 
@@ -304,10 +385,14 @@ module texture_sender_preview {
   val noCallbackAfterDetach = not(s.staleDelivered)
 
   // Every payload is freed exactly once: at most once ever, and exactly once
-  // once it is no longer queued.
+  // once it is no longer queued. Out of scope: payloads napi-rs 2 leaks
+  // during env teardown (`leaked`, see the header); they are never freed.
   val everyFrameFreedOnce = s.freed.keys().forall(f => and {
     s.freed.get(f) <= 1,
-    s.queue.select(it => it.frame == f).length() == 0 implies s.freed.get(f) == 1,
+    and {
+      s.queue.select(it => it.frame == f).length() == 0,
+      not(s.leaked.contains(f)),
+    } implies s.freed.get(f) == 1,
   })
 
   // At most one tap is attached at a time.
@@ -325,10 +410,14 @@ module texture_sender_preview {
   // No public call reaches the native sender after stop().
   val noNativeUseAfterStop = not(s.nativeUsedAfterStop)
 
-  // Reachability witness, violated on `correct` by design (not a bug): a GC
-  // drop without stop() still delivers already-queued frames to the user
-  // callback (see the header). Kept so the observation stays checked.
+  // Observation outside the contract, decided in R9b (#259). Violated on
+  // `correct` by design (not a bug): a GC drop without stop() still delivers
+  // already-queued frames to the user callback (see the header).
   val neverDeliveredAfterDrop = not(s.deliveredAfterDrop)
+
+  // Reachability witness, violated on `correct` by design: the search reaches
+  // the env-teardown leak that `everyFrameFreedOnce` excludes.
+  val noTeardownLeak = s.leaked.size() == 0
 }
 
 module correct {
