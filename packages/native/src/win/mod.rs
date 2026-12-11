@@ -183,9 +183,9 @@ mod tests {
         assert_eq!(pick(1920, 1080, 0, 0, 11), (0, 1920, 1080));
     }
 
-    /// A B8G8R8A8 texture shared through an NT handle, standing in for
-    /// Electron's paint texture. Keeps the device, texture and handle alive
-    /// until dropped.
+    /// A texture shared through an NT handle, standing in for Electron's
+    /// paint texture (B8G8R8A8) or for a sender in some other format. Keeps
+    /// the device, texture and handle alive until dropped.
     struct SharedSourceTexture {
         handle: windows::Win32::Foundation::HANDLE,
         _texture: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
@@ -196,6 +196,24 @@ mod tests {
     impl SharedSourceTexture {
         /// `pixels` is `width x height` tightly packed B, G, R, A bytes.
         fn bgra(pixels: &[u8], width: u32, height: u32) -> Self {
+            Self::with_format(
+                pixels,
+                width,
+                height,
+                windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+                4,
+            )
+        }
+
+        /// `pixels` is `width x height` tightly packed texels of
+        /// `bytes_per_pixel` bytes each, in `format`.
+        fn with_format(
+            pixels: &[u8],
+            width: u32,
+            height: u32,
+            format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+            bytes_per_pixel: u32,
+        ) -> Self {
             use windows::core::Interface;
             use windows::Win32::Foundation::HMODULE;
             use windows::Win32::Graphics::Direct3D::{
@@ -207,14 +225,12 @@ mod tests {
                 D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA,
                 D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
             };
-            use windows::Win32::Graphics::Dxgi::Common::{
-                DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
-            };
+            use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
             use windows::Win32::Graphics::Dxgi::{
                 IDXGIResource1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE,
             };
 
-            assert_eq!(pixels.len(), (width * height * 4) as usize);
+            assert_eq!(pixels.len(), (width * height * bytes_per_pixel) as usize);
             let mut device = None;
             let mut context = None;
             unsafe {
@@ -239,7 +255,7 @@ mod tests {
                 Height: height,
                 MipLevels: 1,
                 ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Format: format,
                 SampleDesc: DXGI_SAMPLE_DESC {
                     Count: 1,
                     Quality: 0,
@@ -252,7 +268,7 @@ mod tests {
             };
             let initial = D3D11_SUBRESOURCE_DATA {
                 pSysMem: pixels.as_ptr().cast(),
-                SysMemPitch: width * 4,
+                SysMemPitch: width * bytes_per_pixel,
                 SysMemSlicePitch: 0,
             };
             let mut texture = None;
@@ -365,6 +381,57 @@ mod tests {
             rgba_at(&pixels, width, WIDTH - 8, y),
             [10, 150, 240, 255],
             "right half must be RGBA"
+        );
+    }
+
+    // `receive_rgba` copies 4 bytes per pixel per row. A sender whose texture
+    // is narrower (here R8_UNORM, 1 byte per pixel) must make it fail instead
+    // of reading past the mapped staging rows and returning garbage (#156).
+    #[test]
+    fn receive_rgba_rejects_a_sender_that_is_not_4_bytes_per_pixel() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8_UNORM;
+
+        const WIDTH: u32 = 64;
+        const HEIGHT: u32 = 32;
+        let pixels = vec![0x7f; (WIDTH * HEIGHT) as usize];
+        let source = SharedSourceTexture::with_format(
+            &pixels,
+            WIDTH,
+            HEIGHT,
+            DXGI_FORMAT_R8_UNORM,
+            1,
+        );
+
+        let name = "etb-receive-rgba-format-test";
+        let sender = Sender::new(name, WIDTH, HEIGHT).expect("create Spout sender");
+        let mut receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        // Until the sender is in Spout's sender map the receiver errors with
+        // "not connected"; wait for it to see the sender (width() is set from
+        // the sender map), then the error must be the format one. It must
+        // never hand back a frame.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let error = loop {
+            sender.send(source.raw_handle()).expect("send R8 texture via Spout");
+            let result = receiver.receive_rgba();
+            if let Ok(Some((_, w, h))) = result {
+                panic!("received a {w}x{h} frame from an R8_UNORM sender");
+            }
+            if let Err(e) = result {
+                if receiver.width() == WIDTH {
+                    break e;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Spout receiver never saw {name} within 5 s"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(
+            error.contains("format"),
+            "expected the unsupported-format error, got: {error}"
         );
     }
 

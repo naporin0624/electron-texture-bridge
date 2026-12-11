@@ -147,6 +147,7 @@ impl Receiver {
         //  1 = no new frame (poll again)
         //  2 = dimensions changed (next poll will use updated size)
         // -1 = not connected (sender disconnected or never appeared)
+        // -2 = the sender's texture is not 4 bytes per pixel RGBA / BGRA
         match ret {
             0 => {
                 let actual_size = (width as usize) * (height as usize) * 4;
@@ -156,6 +157,10 @@ impl Receiver {
             1 | 2 => Ok(None),
             -1 => Err(
                 "Shared texture receiver is not connected (sender disconnected or never appeared)"
+                    .into(),
+            ),
+            -2 => Err(
+                "Spout sender's texture format cannot be read back as RGBA (only 8-bit RGBA / BGRA formats are supported)"
                     .into(),
             ),
             _ => Ok(None),
