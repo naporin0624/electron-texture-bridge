@@ -702,7 +702,7 @@ fn close_pending_handle(handle: u64) {
 /// that finds the cell closed releases its own handle.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use receiver_phase::{
-    admit_pending, close_pending, open_pending, reduce, retire, shut_down, take_pending,
+    admit_pending, close_pending, open_pending, reduce, retire, shut_down_receiver, take_pending,
     PushSource, ReceiverEffect, ReceiverEvent, ReceiverPhase, Retirable, SharedPending,
 };
 
@@ -795,7 +795,9 @@ impl Retirable for PushSubscription {
     }
 }
 
-/// Safety net only: the receiver's teardown effects call `shut_down` in order.
+/// Safety net only: the receiver's teardown effects call
+/// `receiver_phase::shut_down_receiver` (which calls `Retirable::shut_down`)
+/// in order; this `Drop` only covers a subscription that never reached them.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Drop for PushSubscription {
     fn drop(&mut self) {
@@ -803,9 +805,10 @@ impl Drop for PushSubscription {
     }
 }
 
-/// `set_frame_callback(None)` returns only once the sink is no longer running
-/// (the C side takes the callback mutex / joins the push worker): the barrier
-/// `receiver_phase::retire` orders the TSFN abort after.
+/// Stop native push delivery: `set_frame_callback(None)` returns only once
+/// the sink is no longer running (the C side takes the callback mutex / joins
+/// the push worker): the barrier `receiver_phase::retire` orders the TSFN
+/// abort after.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl PushSource for NativeReceiver {
     fn clear_callback(&mut self) {
@@ -882,7 +885,7 @@ impl TextureReceiver {
                 receiver,
                 subscription,
             } => {
-                shut_down(receiver, subscription);
+                shut_down_receiver(receiver, subscription);
                 Ok(())
             }
             ReceiverEffect::RejectStopped => {
@@ -1207,7 +1210,7 @@ mod tests {
     // (src/receiver_phase.rs, table-tested there):
     // - `stop()` dispatches `Stop` → `Stopped`, whose `Shutdown` effect retires
     //   the subscription and then destroys the native receiver (the order is
-    //   `receiver_phase::shut_down`, tested there with recording doubles)
+    //   `receiver_phase::shut_down_receiver`, tested there with recording doubles)
     // - `onSharedTexture` reaching `Stopped` gets `RejectStopped` → error after stop
     // - Read-only methods call `self.phase.receiver().map_or(default, ...)` → safe defaults
     // `TextureSender` still uses the Option<Inner> pattern (`stop()` takes it).

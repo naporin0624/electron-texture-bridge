@@ -193,7 +193,7 @@ pub fn retire<R: PushSource, S: Retirable>(receiver: &mut R, mut subscription: S
 }
 
 /// `Shutdown`: retire the subscription (if any), then destroy the receiver.
-pub fn shut_down<R: PushSource, S: Retirable>(mut receiver: R, subscription: Option<S>) {
+pub fn shut_down_receiver<R: PushSource, S: Retirable>(mut receiver: R, subscription: Option<S>) {
     if let Some(subscription) = subscription {
         retire(&mut receiver, subscription);
     }
@@ -423,6 +423,7 @@ mod tests {
             .iter()
             .map(|(phase, event, _, _)| (phase_name(phase), event_name(event)))
             .collect();
+        assert_eq!(rows.len(), 3 * 4, "no duplicate rows");
         assert_eq!(pairs.len(), 3 * 4, "one row per (phase, event) pair");
         for (phase, event, want_phase, want_effects) in rows {
             assert_eq!(step(phase, event), (want_phase, want_effects));
@@ -499,7 +500,7 @@ mod tests {
     #[test]
     fn shutdown_retires_the_subscription_before_destroying_the_receiver() {
         let log = Log::default();
-        shut_down(
+        shut_down_receiver(
             FakeReceiver(log.clone()),
             Some(FakeSubscription(log.clone())),
         );
@@ -512,7 +513,7 @@ mod tests {
     #[test]
     fn shutdown_without_a_subscription_only_destroys() {
         let log = Log::default();
-        shut_down::<_, FakeSubscription>(FakeReceiver(log.clone()), None);
+        shut_down_receiver::<_, FakeSubscription>(FakeReceiver(log.clone()), None);
         assert_eq!(*log.borrow(), vec!["destroy"]);
     }
 
@@ -549,6 +550,7 @@ mod tests {
         const ITERATIONS: usize = 500;
         const HANDLES: usize = 64;
 
+        let mut interleaved = 0;
         for iteration in 0..ITERATIONS {
             let cell = open_pending();
             let closes: Arc<Vec<AtomicU32>> =
@@ -562,9 +564,11 @@ mod tests {
                 let (cell, closes, barrier) =
                     (Arc::clone(&cell), Arc::clone(&closes), Arc::clone(&barrier));
                 std::thread::spawn(move || {
+                    let mut refused = 0;
                     barrier.wait();
                     for handle in 0..HANDLES as u64 {
                         if !admit_pending(&cell, handle) {
+                            refused += 1;
                             close(&closes, handle);
                             continue;
                         }
@@ -573,6 +577,7 @@ mod tests {
                             close(&closes, handle);
                         }
                     }
+                    refused
                 })
             };
 
@@ -581,10 +586,17 @@ mod tests {
             for _ in 0..(iteration % 32) * 8 {
                 std::hint::spin_loop();
             }
-            for handle in close_pending(&cell) {
+            let drained = close_pending(&cell);
+            let drained_any = !drained.is_empty();
+            for handle in drained {
                 close(&closes, handle);
             }
-            pusher.join().unwrap();
+            let refused: usize = pusher.join().unwrap();
+            // The close landed mid-sequence: it drained handles the pusher had
+            // admitted, and the pusher then met the closed cell.
+            if drained_any && refused > 0 {
+                interleaved += 1;
+            }
 
             for (handle, count) in closes.iter().enumerate() {
                 assert_eq!(
@@ -594,5 +606,10 @@ mod tests {
                 );
             }
         }
+        eprintln!("race test interleaved {interleaved}/{ITERATIONS}");
+        assert!(
+            interleaved > 0,
+            "the close never interleaved with the pushes; widen the spin range"
+        );
     }
 }
