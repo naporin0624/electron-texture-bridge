@@ -39,6 +39,7 @@ Quint と mutator を使った spec 駆動で開発を進めること。
 - TDD の網羅性を見る時は mutator を使うこと
     - vitest で TDD したあと、変更したパッケージで mutator を実行し、生き残った mutant をテストで潰す
     - monorepo なので root ではなくパッケージで実行する（例: `pnpm --filter ./packages/renderer exec mutator --since origin/main`）。config は `packages/renderer/mutator.config.ts` のようにパッケージごとにある
+    - renderer で mutator を実行する前に core をビルドする（`pnpm --filter ./packages/core build`）。ビルドしないと mutator の型検査が core の型を解決できず、型の合わない mutant が CompileError にならずに生き残りとして出る
     - 等価な mutant は `mutator accept <key> --reason "..."` で記録する
     - 手順は `mutator` / `mutation-test-loop` skill に従う。これらの skill は `mutator init-skill` のコピーなので直接編集しない。mutator を更新したら root の `.claude/skills` に取り直す（`pnpm --filter ./packages/core exec mutator init-skill --force --dir ../../.claude/skills`）
 
