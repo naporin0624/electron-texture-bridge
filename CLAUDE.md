@@ -26,6 +26,8 @@
 - 関数は単一責任で実装すること
 - 同時に命令が複数来た時は Task で優先順位をつけて subagent に実装を任せること
 - session 中に見つけた、今のタスクの範囲外の問題や本題から逸れた話題は、その場で手を付けずまず issue にすること。大きいものは親 issue を作って sub-issue でまとめること。issue に着手するときは確認せずに fork session を起動して進めること（手順は `filing-issues` skill）
+    - fork は subagent を起動できないので review agent を回せない。fork には「PR を作って CI を通すところまで。merge も auto-merge もしない」と指示する
+    - fork が PR を作ったら、親 session が review agent に review させ、ready なら親 session が merge と後片付け（worktree・branch の削除）をする
 
 ## spec-driven development (Quint + mutator)
 
