@@ -12,7 +12,7 @@ So none of these may sit behind **any non-test cfg** — not only `target_os`, b
 - an `#[cfg(…)]` on the item itself;
 - an enclosing `#[cfg(…)]` / `#![cfg(…)]` `mod` or `impl`;
 - `#[cfg_attr(…, napi)]`;
-- a `mod x;` loaded through `#[cfg_attr(…, path = "…")]` (the file is only used when the predicate holds).
+- a `mod x;` with `#[cfg_attr(…, path = "…")]`: both that file and the fallback (`x.rs`, `x/mod.rs` or `#[path]`) are only used on some cfgs.
 
 ## Why
 
@@ -55,6 +55,6 @@ Test-only cfgs (`test`, `not(test)`, `all(test, …)`) are allowed too, because 
 It fails closed when it cannot see the code:
 - a `mod x;` whose file it cannot resolve;
 - a file it cannot lex (unterminated string, char or comment) or whose `(` / `[` / `{` do not balance;
-- a macro invocation or definition at item level whose tokens mention `napi` (`cfg_if! { … #[napi] … }`, `my_macro! { #[napi] … }`). The checker does not expand macros, so it cannot tell whether what they generate is cfg-gated. Write `#[napi]` items directly instead.
+- a macro invocation or definition at item level whose tokens mention `napi`, in any delimiter form (`cfg_if! { … #[napi] … }`, `my_macro!(#[napi] pub fn f() {});`, `my_macro![…];`, `macro_rules! gen { … }`). The checker does not expand macros, so it cannot tell whether what they generate is cfg-gated. Write `#[napi]` items directly instead.
 
 It does not look inside function bodies, so a macro there that defines a `#[napi]` item is not seen; don't do that.
