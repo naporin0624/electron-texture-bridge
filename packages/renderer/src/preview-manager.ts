@@ -3,6 +3,13 @@ import path from "path";
 import type { TextureInfo } from "@napolab/texture-bridge-core";
 import { sendImportedTexture } from "@napolab/texture-bridge-core/electron";
 import { Result, ResultAsync, okAsync } from "neverthrow";
+import { reducePreview, trackedWindow } from "./preview-manager-phase";
+import type {
+  PreviewEffect,
+  PreviewEvent,
+  PreviewPhase,
+  PreviewSize,
+} from "./preview-manager-phase";
 import { toError } from "./to-error";
 import type { PreviewOptions } from "./types";
 
@@ -24,49 +31,125 @@ const safeImportSharedTexture = Result.fromThrowable(
   toError,
 );
 
+type PreviewReadyListener = (event: Electron.IpcMainEvent) => void;
+type Frame = { readonly textureInfo: TextureInfo };
+type Phase = PreviewPhase<BrowserWindow, PreviewReadyListener>;
+type Event = PreviewEvent<BrowserWindow, PreviewReadyListener, Frame>;
+type Effect = PreviewEffect<BrowserWindow, PreviewReadyListener, Frame>;
+
+const loadPreviewPage = (win: BrowserWindow, size: PreviewSize): void => {
+  win.loadFile(assetPath("preview.html"), {
+    query: { w: `${size.width}`, h: `${size.height}` },
+  });
+};
+
+/**
+ * Preview delivery is best-effort by design: both failure channels are
+ * intentionally discarded at this edge (the main bridge already reports real
+ * pipeline errors); sendImportedTexture funnels sync throws and rejections
+ * alike into the ResultAsync error channel.
+ */
+const sendPreviewFrame = (win: BrowserWindow, frame: Frame): void => {
+  void safeImportSharedTexture(frame.textureInfo)
+    .asyncAndThen((imported) => {
+      if (!imported) return okAsync(undefined);
+      return ResultAsync.fromPromise(
+        sendImportedTexture(win.webContents.mainFrame, imported),
+        toError,
+      );
+    })
+    .match(
+      () => undefined,
+      () => undefined,
+    );
+};
+
+/**
+ * Public methods only turn into events; `#dispatch` is the only place that
+ * assigns the phase and runs effects (see preview-manager-phase.ts and
+ * specs/preview_manager.qnt).
+ */
 export class PreviewManager {
-  private win: BrowserWindow | null = null;
-  private ready = false;
-  private width: number;
-  private height: number;
-  private title: string;
-  private previewReadyListener: ((event: Electron.IpcMainEvent) => void) | null = null;
+  readonly #title: string;
+  #phase: Phase;
 
   constructor(width: number, height: number, options?: PreviewOptions) {
-    this.width = width;
-    this.height = height;
-    this.title = options?.title ?? "Preview (GPU Zero-Copy)";
+    this.#title = options?.title ?? "Preview (GPU Zero-Copy)";
+    this.#phase = { kind: "closed", size: { width, height } };
   }
 
   get window(): BrowserWindow | null {
-    return this.win;
+    return trackedWindow(this.#phase);
   }
 
   get isOpen(): boolean {
-    return this.win !== null && !this.win.isDestroyed();
-  }
-
-  private handlePreviewReady(event: Electron.IpcMainEvent): void {
-    if (!this.win || this.win.isDestroyed()) return;
-    if (event.sender.id !== this.win.webContents.id) return;
-    this.ready = true;
-  }
-
-  private removePreviewReadyListener(): void {
-    if (!this.previewReadyListener) return;
-    ipcMain.removeListener("preview-ready", this.previewReadyListener);
-    this.previewReadyListener = null;
+    const win = trackedWindow(this.#phase);
+    return win !== null && !win.isDestroyed();
   }
 
   open(): void {
-    if (this.isOpen) return;
+    this.#dispatch({ kind: "open", alive: this.isOpen });
+  }
 
-    this.ready = false;
+  sendFrame(texture: Frame): void {
+    this.#dispatch({ kind: "send", frame: texture, alive: this.isOpen });
+  }
 
+  updateSize(width: number, height: number): void {
+    this.#dispatch({ kind: "update-size", size: { width, height }, alive: this.isOpen });
+  }
+
+  close(): void {
+    this.#dispatch({ kind: "close", alive: this.isOpen });
+  }
+
+  dispose(): void {
+    this.#dispatch({ kind: "dispose", alive: this.isOpen });
+  }
+
+  #dispatch(event: Event): void {
+    const { next, effects } = reducePreview(this.#phase, event);
+    this.#phase = next;
+    for (const effect of effects) {
+      this.#run(effect);
+    }
+  }
+
+  #run(effect: Effect): void {
+    switch (effect.kind) {
+      case "create-window":
+        this.#createWindow(effect.size);
+        return;
+      case "load-page":
+        loadPreviewPage(effect.win, effect.size);
+        return;
+      case "send-frame":
+        sendPreviewFrame(effect.win, effect.frame);
+        return;
+      case "close-window":
+        effect.win.close();
+        return;
+      case "remove-listener":
+        ipcMain.removeListener("preview-ready", effect.listener);
+        return;
+      default: {
+        const _exhaustive: never = effect;
+        throw new Error(`unhandled preview effect: ${JSON.stringify(_exhaustive)}`);
+      }
+    }
+  }
+
+  /**
+   * Creates the window, registers its own "preview-ready" listener, loads the
+   * page, and hands the window and listener back as a follow-up event. The
+   * "closed" handler is bound to this window and listener: it arrives on a
+   * later tick, possibly after open() already replaced the window (#114).
+   */
+  #createWindow(size: PreviewSize): void {
     const win = new BrowserWindow({
-      width: Math.round(this.width / 2),
-      height: Math.round(this.height / 2),
-      title: this.title,
+      width: Math.round(size.width / 2),
+      height: Math.round(size.height / 2),
+      title: this.#title,
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
@@ -74,77 +157,14 @@ export class PreviewManager {
         preload: assetPath("preview-preload.js"),
       },
     });
-    this.win = win;
-
-    const listener = (event: Electron.IpcMainEvent): void => {
-      this.handlePreviewReady(event);
+    const listener: PreviewReadyListener = (event) => {
+      this.#dispatch({ kind: "preview-ready", senderId: event.sender.id, alive: this.isOpen });
     };
-    this.previewReadyListener = listener;
+    this.#dispatch({ kind: "window-created", win, listener });
     ipcMain.on("preview-ready", listener);
-
-    win.loadFile(assetPath("preview.html"), {
-      query: { w: `${this.width}`, h: `${this.height}` },
-    });
-
-    // "closed" arrives on a later tick than close(), possibly after open()
-    // already replaced this.win; only clear state still owned by this window.
+    loadPreviewPage(win, size);
     win.on("closed", () => {
-      this.handleWindowClosed(win, listener);
+      this.#dispatch({ kind: "window-closed", win, listener });
     });
-  }
-
-  private handleWindowClosed(
-    win: BrowserWindow,
-    listener: (event: Electron.IpcMainEvent) => void,
-  ): void {
-    ipcMain.removeListener("preview-ready", listener);
-    if (this.previewReadyListener === listener) this.previewReadyListener = null;
-    if (this.win !== win) return;
-    this.win = null;
-    this.ready = false;
-  }
-
-  sendFrame(texture: { textureInfo: TextureInfo }): void {
-    const win = this.win;
-    if (!win || win.isDestroyed() || !this.ready) return;
-
-    // Preview delivery is best-effort by design: both failure channels are
-    // intentionally discarded at this edge (the main bridge already reports
-    // real pipeline errors); sendImportedTexture funnels sync throws and
-    // rejections alike into the ResultAsync error channel.
-    void safeImportSharedTexture(texture.textureInfo)
-      .asyncAndThen((imported) => {
-        if (!imported) return okAsync(undefined);
-        return ResultAsync.fromPromise(
-          sendImportedTexture(win.webContents.mainFrame, imported),
-          toError,
-        );
-      })
-      .match(
-        () => undefined,
-        () => undefined,
-      );
-  }
-
-  updateSize(width: number, height: number): void {
-    this.width = width;
-    this.height = height;
-    const win = this.win;
-    if (!win || win.isDestroyed()) return;
-    win.loadFile(assetPath("preview.html"), {
-      query: { w: `${width}`, h: `${height}` },
-    });
-  }
-
-  close(): void {
-    if (!this.win || this.win.isDestroyed()) return;
-    this.win.close();
-    this.win = null;
-    this.ready = false;
-  }
-
-  dispose(): void {
-    this.removePreviewReadyListener();
-    this.close();
   }
 }
