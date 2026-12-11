@@ -290,6 +290,24 @@ static bool spout_format_is_bgra(DWORD format) {
            format == DXGI_FORMAT_B8G8R8A8_TYPELESS;
 }
 
+// True for the formats the RGBA readback can copy row by row: 4 bytes per
+// pixel, 8-bit R, G, B, A in either order. A wider set than
+// preview_format_supported (which also needs mip generation), but the same
+// rule: never trust a texel size we have not checked.
+static bool spout_readback_format_supported(DXGI_FORMAT format) {
+    switch (format) {
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // BGRA to RGBA, one row (matches syphon_convert_bgra_to_rgba on macOS).
 static void spout_convert_bgra_to_rgba(const uint8_t* src, uint8_t* dst, uint32_t pixel_count) {
     for (uint32_t i = 0; i < pixel_count; i++) {
@@ -1371,6 +1389,7 @@ int32_t spout_receiver_has_new_frame(void* handle) {
 //   1 = no new frame (poll again later)
 //   2 = dimensions changed (out_width/out_height have new dims, caller must re-allocate)
 //  -1 = not connected / no sender
+//  -2 = the sender's texture is not 4 bytes per pixel RGBA/BGRA (cannot be read back)
 int32_t spout_receiver_receive_rgba(void* handle,
                                      uint8_t* out_buffer, uint32_t buffer_size,
                                      uint32_t* out_width, uint32_t* out_height) {
@@ -1383,16 +1402,28 @@ int32_t spout_receiver_receive_rgba(void* handle,
         return -1;
     }
 
+    // The format in Spout's sender map is only what the sender declares.
+    // Read back in the opened texture's real format, and only when it is 4
+    // bytes per pixel: the row copy below reads senderWidth * 4 bytes per row,
+    // which over-reads the mapped staging texture for narrower formats (#156).
+    D3D11_TEXTURE2D_DESC realDesc = {};
+    bridge->senderTexture->GetDesc(&realDesc);
+    if (!spout_readback_format_supported(realDesc.Format)) {
+        return -2;
+    }
+    const DWORD readbackFormat = static_cast<DWORD>(realDesc.Format);
+
     // Dimensions or format changed since last CPU staging — report 2 so the
     // caller re-sizes its output buffer.
-    const uint32_t requiredSize = bridge->senderWidth * bridge->senderHeight * 4;
+    const uint64_t requiredSize =
+        static_cast<uint64_t>(bridge->senderWidth) * bridge->senderHeight * 4;
     const bool bufferOk = out_buffer && buffer_size >= requiredSize;
     if (bridge->cpuStagingWidth  != bridge->senderWidth  ||
         bridge->cpuStagingHeight != bridge->senderHeight ||
-        bridge->cpuStagingFormat != bridge->senderFormat ||
+        bridge->cpuStagingFormat != readbackFormat ||
         !bufferOk) {
         if (!ensure_cpu_staging(bridge, bridge->senderWidth, bridge->senderHeight,
-                                bridge->senderFormat)) {
+                                readbackFormat)) {
             return -1;
         }
         *out_width = bridge->senderWidth;
@@ -1419,11 +1450,15 @@ int32_t spout_receiver_receive_rgba(void* handle,
     // syphon_receiver_receive_rgba). Spout senders are usually BGRA, Electron's
     // compositor output always, so swap R and B for the BGRA formats.
     const uint32_t rowBytes = bridge->senderWidth * 4;
+    if (mapped.RowPitch < rowBytes) {
+        bridge->context->Unmap(bridge->cpuStaging, 0);
+        return -2;
+    }
     const uint8_t* src = static_cast<const uint8_t*>(mapped.pData);
-    const bool needSwap = spout_format_is_bgra(bridge->senderFormat);
+    const bool needSwap = spout_format_is_bgra(readbackFormat);
     for (unsigned int row = 0; row < bridge->senderHeight; ++row) {
-        const uint8_t* srcRow = src + row * mapped.RowPitch;
-        uint8_t* dstRow = out_buffer + row * rowBytes;
+        const uint8_t* srcRow = src + static_cast<size_t>(row) * mapped.RowPitch;
+        uint8_t* dstRow = out_buffer + static_cast<size_t>(row) * rowBytes;
         if (needSwap) {
             spout_convert_bgra_to_rgba(srcRow, dstRow, bridge->senderWidth);
         } else {
