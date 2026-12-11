@@ -224,6 +224,27 @@ jobs:
       - name: Build native addon
         run: pnpm build:native
 
+      # The addon must carry its own Common-Controls v6 manifest at resource
+      # ID 2 (#306): Spout imports comctl32 v6 ordinals, and only a DLL's
+      # embedded ID 2 manifest is used to resolve its static imports.
+      - name: Check embedded addon manifest
+        shell: pwsh
+        run: |
+          $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $mt) { throw "mt.exe was not found in the Windows SDK" }
+          $out = Join-Path $env:RUNNER_TEMP "addon.manifest"
+          & $mt.FullName -nologo "-inputresource:packages\native\index.win32-x64-msvc.node;#2" "-out:$out"
+          if ($LASTEXITCODE -ne 0) { throw "index.win32-x64-msvc.node has no manifest at resource ID 2" }
+          Get-Content $out
+          if (-not (Select-String -Path $out -Pattern "Microsoft.Windows.Common-Controls" -Quiet)) {
+            throw "the embedded manifest does not depend on Common-Controls v6"
+          }
+
+      # Electron's exe manifest already activates Common-Controls v6, so the
+      # example run cannot catch #306. Plain node.exe does not.
+      - name: Load addon in plain Node
+        run: node -e "const m = require('./packages/native'); if (typeof m.TextureSender !== 'function') throw new Error('TextureSender missing'); console.log(Object.keys(m).join(', '))"
+
       # Loads the addon built above. REQUIRE_NATIVE_ADDON makes a missing
       # build fail instead of skipping the suite.
       - name: Native addon tests
