@@ -5,6 +5,8 @@ mod push_rejection;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod receiver_phase;
 mod rgba_layout;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod sender_phase;
 mod types;
 // Only the Windows receiver maps DXGI formats; benches/ measure it everywhere.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -33,19 +35,30 @@ use push_rejection::{PushEvent, PushRejection, RejectionGate};
 
 #[napi]
 pub struct TextureSender {
-    #[cfg(target_os = "windows")]
-    inner: Option<win::Sender>,
-    #[cfg(target_os = "macos")]
-    inner: Option<mac::Sender>,
+    /// The native sender and its preview tap, or `Stopped`
+    /// (`sender_phase.rs`). Changed only by `dispatch`.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    phase: SenderState,
 
     width: u32,
     height: u32,
-
-    /// JS side of the preview tap. Detached (and released) once the native
-    /// side stopped invoking it (`set_preview` replace / `null`, `stop()`).
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    preview_tap: Option<PreviewTap>,
 }
+
+#[cfg(target_os = "windows")]
+type NativeSender = win::Sender;
+#[cfg(target_os = "macos")]
+type NativeSender = mac::Sender;
+
+/// `setPreview`'s callback with the env that builds its tap.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+type PreviewRequest = (Env, JsFunction);
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+type SenderState = sender_phase::SenderPhase<NativeSender, PreviewTap>;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+type SenderEv = sender_phase::SenderEvent<PreviewRequest, PreviewTap, types::PreviewCallback>;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+type SenderFx =
+    sender_phase::SenderEffect<NativeSender, PreviewTap, PreviewRequest, types::PreviewCallback>;
 
 /// Downscaled preview frame delivered by `TextureSender.setPreview`.
 ///
@@ -73,33 +86,56 @@ type PreviewTsfn = napi::threadsafe_function::ThreadsafeFunction<
     napi::threadsafe_function::ErrorStrategy::Fatal,
 >;
 
-/// One installed preview callback: its ThreadsafeFunction plus the flag that
-/// turns deliveries still queued for it into no-ops once it is detached.
+/// One installed preview callback: its ThreadsafeFunction plus the `TapCell`
+/// that turns deliveries still queued for it into no-ops once it is detached.
 ///
 /// Why not `abort`: an aborted TSFN never dispatches its queue; Node hands each
 /// leftover item to `call_js_cb` with a null env (`EmptyQueueAndDelete`), and
 /// napi-rs 2's `call_js_cb` returns early on a null env without freeing the
 /// boxed payload — one whole preview buffer leaked per queued frame. Released
 /// (not aborted) TSFNs dispatch every queued item normally, so each payload is
-/// freed; `detached` makes the stale ones skip the user callback.
+/// freed; a `Detached` cell makes the stale ones skip the user callback.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 struct PreviewTap {
     /// Held for its `Drop`, which releases the TSFN once the sink's clone is
     /// gone too.
     #[allow(dead_code)]
     tsfn: PreviewTsfn,
-    detached: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    cell: sender_phase::SharedTapCell,
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-impl PreviewTap {
+impl sender_phase::Detachable for PreviewTap {
     /// Stop delivering to this tap's callback. Must run only after the native
-    /// side no longer invokes the tap's sink. Dropping the last handle releases
-    /// the TSFN (the sink holds the other one): queued items are still
-    /// dispatched — and freed — but skip the user callback.
+    /// side no longer invokes the tap's sink (the reducer emits `Detach` only
+    /// then). Dropping the last handle releases the TSFN (the sink holds the
+    /// other one): queued items are still dispatched — and freed — but skip
+    /// the user callback.
     fn detach(self) {
-        self.detached
-            .store(true, std::sync::atomic::Ordering::Release);
+        sender_phase::detach_cell(&self.cell);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl sender_phase::PreviewNative<types::PreviewCallback> for NativeSender {
+    fn install_preview(
+        &mut self,
+        max_width: u32,
+        max_height: u32,
+        sink: types::PreviewCallback,
+    ) -> std::result::Result<(), String> {
+        self.set_preview(max_width, max_height, Some(sink))
+    }
+
+    fn clear_preview(&mut self) -> std::result::Result<(), String> {
+        self.set_preview(0, 0, None)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl sender_phase::Destroyable for NativeSender {
+    fn destroy(self) {
+        NativeSender::destroy(self);
     }
 }
 
@@ -170,15 +206,15 @@ fn create_preview_sink(
     // allocated or queued instead.
     let gate = std::sync::Arc::new(preview_gate::PreviewGate::new(PREVIEW_QUEUE_SIZE));
     let js_gate = gate.clone();
-    let detached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let js_detached = detached.clone();
+    let cell = sender_phase::attached_cell();
+    let js_cell = cell.clone();
     let dispatch = bind_preview_dispatch(env, callback)?;
     let mut tsfn: PreviewTsfn = dispatch.create_threadsafe_function(
         0,
         move |ctx: napi::threadsafe_function::ThreadSafeCallContext<PreviewPayload>| {
             // Every dispatched item returns its slot, stale or not.
             js_gate.release();
-            if js_detached.load(std::sync::atomic::Ordering::Acquire) {
+            if !sender_phase::is_attached(&js_cell) {
                 // Freed here (dropped with `ctx`); the dispatcher sees no
                 // frame and skips the callback.
                 return Ok(vec![]);
@@ -212,7 +248,7 @@ fn create_preview_sink(
             gate.release();
         }
     });
-    Ok((PreviewTap { tsfn, detached }, sink))
+    Ok((PreviewTap { tsfn, cell }, sink))
 }
 
 #[napi]
@@ -231,11 +267,12 @@ impl TextureSender {
         let inner = mac::Sender::new(&name).map_err(|e| Error::from_reason(e))?;
 
         Ok(Self {
-            inner: Some(inner),
+            phase: sender_phase::SenderPhase::Live {
+                sender: inner,
+                tap: sender_phase::TapSlot::Off,
+            },
             width,
             height,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            preview_tap: None,
         })
     }
 
@@ -286,42 +323,15 @@ impl TextureSender {
     ) -> Result<()> {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            let inner = self
-                .inner
-                .as_mut()
-                .ok_or_else(|| Error::from_reason("TextureSender has been stopped"))?;
-            let Some(func) = callback else {
-                inner
-                    .set_preview(0, 0, None)
-                    .map_err(|e| Error::from_reason(e))?;
-                detach_preview(&mut self.preview_tap);
-                return Ok(());
+            let event = match callback {
+                None => sender_phase::SenderEvent::Disable,
+                Some(func) => sender_phase::SenderEvent::Enable {
+                    max_width,
+                    max_height,
+                    callback: (env, func),
+                },
             };
-            if max_width == 0 || max_height == 0 {
-                return Err(Error::from_reason(
-                    "setPreview: maxWidth and maxHeight must be positive",
-                ));
-            }
-            let (tap, sink) = create_preview_sink(&env, &func)?;
-            let result = inner.set_preview(max_width, max_height, Some(sink));
-            if result.is_err() {
-                // Leave the tap off rather than half-replaced: the platform
-                // setters may refuse without touching the installed sink.
-                let _ = inner.set_preview(0, 0, None);
-            }
-            // Either way the native side no longer invokes the previous sink
-            // (replaced, or detached just above).
-            detach_preview(&mut self.preview_tap);
-            match result {
-                Ok(()) => {
-                    self.preview_tap = Some(tap);
-                    Ok(())
-                }
-                Err(e) => {
-                    tap.detach();
-                    Err(Error::from_reason(e))
-                }
-            }
+            self.dispatch(event)
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -349,8 +359,8 @@ impl TextureSender {
     pub fn poll_preview(&mut self) -> bool {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            self.inner
-                .as_ref()
+            self.phase
+                .sender()
                 .is_some_and(|inner| inner.poll_preview())
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -369,8 +379,8 @@ impl TextureSender {
     #[napi]
     pub fn send(&mut self, handle: i64, width: u32, height: u32) -> Result<()> {
         let inner = self
-            .inner
-            .as_mut()
+            .phase
+            .sender_mut()
             .ok_or_else(|| Error::from_reason("TextureSender has been stopped"))?;
         self.width = width;
         self.height = height;
@@ -404,8 +414,8 @@ impl TextureSender {
         height: u32,
     ) -> Result<()> {
         let inner = self
-            .inner
-            .as_mut()
+            .phase
+            .sender_mut()
             .ok_or_else(|| Error::from_reason("TextureSender has been stopped"))?;
         self.width = width;
         self.height = height;
@@ -439,13 +449,12 @@ impl TextureSender {
     /// Repeated calls are safe and idempotent.
     #[napi]
     pub fn stop(&mut self) -> Result<()> {
-        // Drop the inner sender immediately, releasing native resources.
-        // Subsequent calls are idempotent (inner is already None). Dropping
-        // it drains in-flight sends and frees the preview sink, so the tap
-        // can be detached below.
-        self.inner.take();
+        // `Stop` moves to `Stopped`; its `Shutdown` effect destroys the native
+        // sender (draining in-flight sends, freeing the preview sink) and then
+        // detaches the tap. A repeated call reaches `Stopped` and does nothing.
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        detach_preview(&mut self.preview_tap);
+        return self.dispatch(sender_phase::SenderEvent::Stop);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         Ok(())
     }
 
@@ -469,8 +478,8 @@ impl TextureSender {
         bytes_per_row: Option<u32>,
     ) -> Result<()> {
         let inner = self
-            .inner
-            .as_mut()
+            .phase
+            .sender_mut()
             .ok_or_else(|| Error::from_reason("TextureSender has been stopped"))?;
         let stride = rgba_layout::checked_rgba_stride(data.len(), width, height, bytes_per_row)
             .map_err(Error::from_reason)?;
@@ -486,7 +495,7 @@ impl TextureSender {
     /// Returns true if native resources have been released via `stop()`.
     #[cfg(test)]
     pub fn is_stopped(&self) -> bool {
-        self.inner.is_none()
+        self.phase.sender().is_none()
     }
 
     /// Get the current platform name.
@@ -501,11 +510,82 @@ impl TextureSender {
     }
 }
 
-/// Detach the installed preview tap, if any (see `PreviewTap::detach`).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn detach_preview(tap: &mut Option<PreviewTap>) {
-    if let Some(tap) = tap.take() {
-        tap.detach();
+impl TextureSender {
+    /// The only place the phase changes: reduce, store the next phase, then
+    /// run the effects in order (a follow-up effect dispatches again).
+    fn dispatch(&mut self, event: SenderEv) -> Result<()> {
+        let phase = std::mem::replace(&mut self.phase, sender_phase::SenderPhase::Stopped);
+        let (next, effects) = sender_phase::reduce(phase, event);
+        self.phase = next;
+        effects
+            .into_iter()
+            .try_for_each(|effect| self.run_effect(effect))
+    }
+
+    fn run_effect(&mut self, effect: SenderFx) -> Result<()> {
+        use sender_phase::{Detachable, SenderEffect as Fx, SenderEvent as Ev};
+        match effect {
+            Fx::Create {
+                max_width,
+                max_height,
+                callback: (env, func),
+            } => {
+                let (tap, sink) = create_preview_sink(&env, &func)?;
+                self.dispatch(Ev::Created {
+                    max_width,
+                    max_height,
+                    tap,
+                    sink,
+                })
+            }
+            Fx::Install {
+                max_width,
+                max_height,
+                tap,
+                sink,
+            } => {
+                let sender = self
+                    .phase
+                    .sender_mut()
+                    .expect("reducer: Install keeps the sender Live");
+                match sender_phase::install_tap(sender, max_width, max_height, sink) {
+                    Ok(()) => self.dispatch(Ev::Installed(tap)),
+                    Err(reason) => self.dispatch(Ev::Refused { tap, reason }),
+                }
+            }
+            Fx::Clear => {
+                self.phase
+                    .sender_mut()
+                    .expect("reducer: Clear keeps the sender Live")
+                    .set_preview(0, 0, None)
+                    .map_err(Error::from_reason)?;
+                self.dispatch(Ev::Cleared)
+            }
+            Fx::Detach(tap) => {
+                tap.detach();
+                Ok(())
+            }
+            Fx::Shutdown { sender, tap } => {
+                sender_phase::shut_down_sender(sender, tap);
+                Ok(())
+            }
+            Fx::Fail(reason) => Err(Error::from_reason(reason)),
+            Fx::RejectInvalidSize => Err(Error::from_reason(
+                "setPreview: maxWidth and maxHeight must be positive",
+            )),
+            Fx::RejectStopped => Err(Error::from_reason("TextureSender has been stopped")),
+        }
+    }
+}
+
+/// A sender collected by GC without `stop()` runs the same teardown: the
+/// native sender is destroyed, then the tap is detached, so frames already
+/// queued for it never reach the callback afterwards.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl Drop for TextureSender {
+    fn drop(&mut self) {
+        let _ = self.dispatch(sender_phase::SenderEvent::Stop);
     }
 }
 
@@ -1371,7 +1451,11 @@ mod tests {
     //   `receiver_phase::shut_down_receiver`, tested there with recording doubles)
     // - `onSharedTexture` reaching `Stopped` gets `RejectStopped` → error after stop
     // - Read-only methods call `self.phase.receiver().map_or(default, ...)` → safe defaults
-    // `TextureSender` still uses the Option<Inner> pattern (`stop()` takes it).
+    //
+    // `TextureSender`'s contract is enforced the same way by `SenderPhase`
+    // (src/sender_phase.rs): `stop()` and `Drop` dispatch `Stop`, whose
+    // `Shutdown` effect destroys the native sender and then detaches the tap
+    // (`sender_phase::shut_down_sender`).
 
     // ---- parse_senders_json tests ----
 

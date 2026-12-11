@@ -11,7 +11,7 @@ pub struct Sender {
     /// Boxed so its address (the C callback context) stays stable. Freed only
     /// after the C side guarantees the callback is no longer running: on
     /// replacement (the C setter swaps under the preview mutex) and after
-    /// `syphon_bridge_destroy` in `Drop` (fields drop after `drop()` runs).
+    /// `syphon_bridge_destroy`, which `Drop` runs before freeing it.
     preview_callback: Option<Box<PreviewCallback>>,
 }
 
@@ -151,11 +151,26 @@ impl Sender {
     }
 }
 
+impl Sender {
+    /// Release the sender: destroy the native handle, then free the preview
+    /// sink box (see `Drop`). The same as dropping it; the name makes the
+    /// teardown visible where it runs.
+    pub fn destroy(self) {
+        drop(self);
+    }
+}
+
 impl Drop for Sender {
+    /// Ordered teardown, written out instead of left to field drop order:
+    /// 1. `syphon_bridge_destroy` waits for in-flight sends and clears the
+    ///    preview callback under the preview mutex, so once it returns the
+    ///    trampoline is not running and cannot start;
+    /// 2. only then is the boxed callback freed.
     fn drop(&mut self) {
         unsafe {
             ffi::syphon_bridge_destroy(self.handle);
         }
+        self.preview_callback = None;
     }
 }
 
