@@ -102,12 +102,19 @@ jobs:
       - name: Build native addon
         run: pnpm build:native
 
-      # `napi build --dts` rewrote index.d.ts from the Rust doc comments. No
+      # Loads the addon built above. REQUIRE_NATIVE_ADDON makes a missing
+      # build fail instead of skipping the suite.
+      - name: Native addon tests
+        run: pnpm exec vitest run --project native
+        env:
+          REQUIRE_NATIVE_ADDON: "1"
+
+      # `napi build --dts` rewrote native.d.ts from the Rust doc comments. No
       # #[napi] export is OS-gated, so the macOS output is the committed file.
       - name: Check native typings are up to date
         run: |
-          if ! git diff --exit-code -- packages/native/index.d.ts; then
-            echo "::error file=packages/native/index.d.ts::index.d.ts is stale. Run pnpm build:native on macOS and commit packages/native/index.d.ts."
+          if ! git diff --exit-code -- packages/native/native.d.ts; then
+            echo "::error file=packages/native/native.d.ts::native.d.ts is stale. Run pnpm build:native on macOS and commit packages/native/native.d.ts."
             exit 1
           fi
 
@@ -216,6 +223,13 @@ jobs:
 
       - name: Build native addon
         run: pnpm build:native
+
+      # Loads the addon built above. REQUIRE_NATIVE_ADDON makes a missing
+      # build fail instead of skipping the suite.
+      - name: Native addon tests
+        run: pnpm exec vitest run --project native
+        env:
+          REQUIRE_NATIVE_ADDON: "1"
 
       - name: Example typecheck
         run: pnpm --filter @napolab/texture-bridge-example typecheck

@@ -51,7 +51,7 @@ jobs:
 
       - run: cargo fmt --check --manifest-path packages/native/Cargo.toml
 
-  # Fails when packages/native/index.d.ts is not what the current Rust sources
+  # Fails when packages/native/native.d.ts is not what the current Rust sources
   # generate (#223), so a doc or signature change cannot ship stale typings.
   # napi-rs writes the type definitions while the #[napi] macros expand, so
   # `cargo check` on ubuntu is enough; the wrapper explains why the crate's
@@ -81,7 +81,7 @@ jobs:
           fi
           changed=$(git diff --name-only "origin/$BASE_REF...HEAD" -- \
             packages/native/src packages/native/build.rs packages/native/Cargo.toml \
-            packages/native/package.json packages/native/index.d.ts \
+            packages/native/package.json packages/native/index.d.ts packages/native/native.d.ts \
             Cargo.toml Cargo.lock rust-toolchain.toml pnpm-lock.yaml scripts/native-typings .github/workflows/ci.yml)
           if [ -n "$changed" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -120,13 +120,13 @@ jobs:
         run: |
           CARGO="$GITHUB_WORKSPACE/scripts/native-typings/cargo-check-for-typings.sh" \
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
-            pnpm exec napi build --platform --js false --dts index.d.ts
+            pnpm exec napi build --platform --js false --dts native.d.ts
 
       - name: Check the committed typings are current
         if: steps.paths.outputs.changed == 'true'
         run: |
-          if ! git diff --exit-code -- packages/native/index.d.ts; then
-            echo "::error file=packages/native/index.d.ts::index.d.ts is stale. On macOS or Windows run 'pnpm --filter @napolab/texture-bridge build'. On Linux run: cd packages/native && CARGO=\"\$PWD/../../scripts/native-typings/cargo-check-for-typings.sh\" CARGO_TARGET_DIR=\"\$PWD/../../target\" pnpm exec napi build --platform --js false --dts index.d.ts. Then commit packages/native/index.d.ts."
+          if ! git diff --exit-code -- packages/native/native.d.ts; then
+            echo "::error file=packages/native/native.d.ts::native.d.ts is stale. On macOS or Windows run 'pnpm --filter @napolab/texture-bridge build'. On Linux run: cd packages/native && CARGO=\"\$PWD/../../scripts/native-typings/cargo-check-for-typings.sh\" CARGO_TARGET_DIR=\"\$PWD/../../target\" pnpm exec napi build --platform --js false --dts native.d.ts. Then commit packages/native/native.d.ts. (index.d.ts is hand-written and is not generated.)"
             exit 1
           fi
 

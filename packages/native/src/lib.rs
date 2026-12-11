@@ -589,6 +589,72 @@ impl Drop for TextureSender {
     }
 }
 
+// ============================================================
+// Symbol.dispose
+//
+//   { using sender = new TextureSender("MyVJ", 1920, 1080) } // stop() at scope end
+//
+// napi-rs 2 names methods with strings only, so `[Symbol.dispose]` cannot be
+// a #[napi] method. This hook runs once when the addon loads, after the
+// classes are registered, and gives both prototypes a `[Symbol.dispose]`
+// that calls `this.stop()`. Runtimes without `Symbol.dispose` are skipped.
+// The typings live in the hand-written index.d.ts (#261).
+// ============================================================
+
+// The hook is a load-time constructor that calls into Node-API, which a
+// `cargo test` binary does not link against, so test builds leave it out.
+#[cfg(not(test))]
+mod symbol_dispose {
+    use napi::{CallContext, Env, JsFunction, JsObject, JsUnknown, Result, ValueType};
+
+    /// Classes whose `stop()` doubles as `[Symbol.dispose]()`.
+    const DISPOSABLE_CLASSES: [&str; 2] = ["TextureSender", "TextureReceiver"];
+
+    #[napi_derive::module_exports]
+    fn install_symbol_dispose(exports: JsObject, env: Env) -> Result<()> {
+        let Some(dispose) = symbol_dispose(&env)? else {
+            return Ok(());
+        };
+        DISPOSABLE_CLASSES
+            .iter()
+            .try_for_each(|class| define_dispose(&env, &exports, class, &dispose))
+    }
+
+    /// The runtime's `Symbol.dispose`, or `None` when it does not define one.
+    fn symbol_dispose(env: &Env) -> Result<Option<JsUnknown>> {
+        let symbol: JsFunction = env.get_global()?.get_named_property("Symbol")?;
+        let dispose: JsUnknown = symbol
+            .coerce_to_object()?
+            .get_named_property_unchecked("dispose")?;
+        match dispose.get_type()? {
+            ValueType::Symbol => Ok(Some(dispose)),
+            _ => Ok(None),
+        }
+    }
+
+    fn define_dispose(
+        env: &Env,
+        exports: &JsObject,
+        class: &str,
+        dispose: &JsUnknown,
+    ) -> Result<()> {
+        let constructor: JsFunction = exports.get_named_property(class)?;
+        let mut prototype: JsObject = constructor
+            .coerce_to_object()?
+            .get_named_property("prototype")?;
+        let method = env.create_function_from_closure("[Symbol.dispose]", call_stop)?;
+        prototype.set_property(dispose, method)
+    }
+
+    /// `[Symbol.dispose]()`: forwards to `this.stop()`.
+    fn call_stop(ctx: CallContext) -> Result<()> {
+        let this: JsObject = ctx.this()?;
+        let stop: JsFunction = this.get_named_property("stop")?;
+        stop.call_without_args(Some(&this))?;
+        Ok(())
+    }
+}
+
 /// Returns the current platform's texture sharing protocol name.
 #[napi]
 pub fn get_platform() -> String {
