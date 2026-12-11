@@ -25,7 +25,7 @@ the mocks the existing test file already has.
 | `specs/shared_texture_receiver.qnt` | push-mode fan-out: slots, `pending`, held `_pending`, `SharedImport` refs | #115 |
 | `specs/texture_bridge_resize.qnt` | `TextureBridge.resize()` rollback and the preview tap | #116 |
 | `specs/frame_source_sender.qnt` | sender plugin: shared receiver (`Idle` / `Receiving` / `Stopped` / `Released`) and connection (`Pending` / `Attached` / `Detached`) reducers, flipY-keyed registry, re-entrant callbacks, a throwing `forwardFrames`, the circuit breaker stopping the receiver (`receiverStopsItself`); bug modules per invariant | the admit-before-forward regression of the first reducer draft (caught before merge); a stopped receiver never restarting on reconnect (`bugNoRestartAfterStop`, review) |
-| `specs/frame_source_router.qnt` | router prefix checks, longest-prefix routing, `Open` / `Disposed` dispose reducer with throwing plugins; bug modules per invariant | — |
+| `specs/frame_source_router.qnt` | router prefix checks, longest-prefix routing, `Open` / `Disposed` reducer (dispose with throwing plugins, connect refused after dispose); bug modules per invariant | connect still routing after dispose (`bugConnectAfterDispose`, review) |
 
 While an issue is open, its invariant **fails on purpose**: the spec models
 the current code. When you fix the issue, change the matching action in the

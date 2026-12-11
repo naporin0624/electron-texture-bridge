@@ -4,9 +4,13 @@
 // router lifecycle reducer:
 //
 //   RouterPhase = Open(plugins) | Disposed
-//   RouterEvent = Dispose
-//   RouterEffect = DisposePlugin(id)
-//   edges: disposeOpen, ignoreDisposeWhenDisposed (one `pure def` each)
+//   RouterEvent = Dispose | Connect
+//   RouterEffect = DisposePlugin(id) | RefuseConnect
+//   edges: disposeOpen, ignoreDisposeWhenDisposed, allowConnectWhileOpen,
+//          refuseConnectWhenDisposed (one `pure def` each)
+//
+// connect() dispatches Connect first; RefuseConnect makes the driver throw
+// FrameSourceRouterDisposedError before any routing.
 //
 // Quint has no string operations, so a prefix / ref is a list of tokens:
 // "a:b:" is ["a", "b"] and "a:b:x" is ["a", "b", "x"]; the empty prefix is
@@ -21,9 +25,11 @@
 //   unmatchedRejected              | holds   | bugUnmatchedToFirst
 //   duplicateOrEmptyPrefixRejected | holds   | bugNoPrefixCheck
 //   disposeAttemptsEveryPlugin     | holds   | bugStopOnThrow
+//   noConnectAfterDispose          | holds   | bugConnectAfterDispose
 //
 // Holds (expect "[ok] No violation found"):
-//   for inv in longestPrefixWins unmatchedRejected duplicateOrEmptyPrefixRejected disposeAttemptsEveryPlugin; do
+//   for inv in longestPrefixWins unmatchedRejected duplicateOrEmptyPrefixRejected disposeAttemptsEveryPlugin \
+//     noConnectAfterDispose; do
 //     pnpm exec quint run specs/frame_source_router.qnt --main=correct \
 //       --invariant=$inv --max-steps=12 --max-samples=30000 --seed=1; done
 //
@@ -32,6 +38,7 @@
 //   pnpm exec quint run specs/frame_source_router.qnt --main=bugUnmatchedToFirst --invariant=unmatchedRejected --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_router.qnt --main=bugNoPrefixCheck --invariant=duplicateOrEmptyPrefixRejected --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_router.qnt --main=bugStopOnThrow --invariant=disposeAttemptsEveryPlugin --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/frame_source_router.qnt --main=bugConnectAfterDispose --invariant=noConnectAfterDispose --max-steps=12 --max-samples=30000 --seed=1
 module frame_source_router {
   // The runner is built from the plugins in registration order instead of sortBySpecificity. Correct: false.
   const REGISTRATION_ORDER: bool
@@ -41,6 +48,9 @@ module frame_source_router {
   const CHECK_PREFIXES: bool
   // The dispose driver stops at the first plugin that throws. Correct: false.
   const STOP_ON_THROW: bool
+  // A disposed router still routes connect() instead of throwing
+  // FrameSourceRouterDisposedError. Correct: false.
+  const CONNECT_AFTER_DISPOSE: bool
 
   pure val NONE = -1
 
@@ -59,17 +69,18 @@ module frame_source_router {
   pure val REFS: Set[Prefix] = Set(["a", "x"], ["a", "b", "x"], ["b", "x"], ["c", "x"], ["a"], ["b", "a", "x"])
 
   type RouterPhase = Open(List[Plugin]) | Disposed
-  type RouterEvent = | Dispose
-  type RouterEffect = DisposePlugin(int)
+  type RouterEvent = Dispose | Connect
+  type RouterEffect = DisposePlugin(int) | RefuseConnect
   type RouterStep = { next: RouterPhase, effects: List[RouterEffect] }
 
-  type Connect = NoConnect | Routed({ plugin: int, ref: Prefix, id: Prefix }) | Rejected(Prefix)
+  // the last connect() since the last dispose(); RefusedDisposed = threw FrameSourceRouterDisposedError
+  type ConnectResult = NoConnect | Routed({ plugin: int, ref: Prefix, id: Prefix }) | Rejected(Prefix) | RefusedDisposed
 
   type State = {
     built: bool, // createFrameSourceRouter returned (false: it threw, or not called yet)
     given: List[Plugin], // what createFrameSourceRouter was called with
     phase: RouterPhase,
-    lastConnect: Connect,
+    lastConnect: ConnectResult,
     // ---- ghost ----
     attempts: int -> int, // plugin.dispose() calls per plugin
     throwing: Set[int], // plugins whose dispose() threw during the last router.dispose()
@@ -108,10 +119,21 @@ module frame_source_router {
 
   pure def ignoreDisposeWhenDisposed: RouterStep = { next: Disposed, effects: List() }
 
+  pure def allowConnectWhileOpen(plugins: List[Plugin]): RouterStep = { next: Open(plugins), effects: List() }
+
+  pure def refuseConnectWhenDisposed: RouterStep =
+    { next: Disposed, effects: if (CONNECT_AFTER_DISPOSE) List() else [RefuseConnect] }
+
   pure def reduceRouter(p: RouterPhase, e: RouterEvent): RouterStep =
     match p {
-      | Open(plugins) => match e { | Dispose => disposeOpen(plugins) }
-      | Disposed => match e { | Dispose => ignoreDisposeWhenDisposed }
+      | Open(plugins) => match e {
+        | Dispose => disposeOpen(plugins)
+        | Connect => allowConnectWhileOpen(plugins)
+      }
+      | Disposed => match e {
+        | Dispose => ignoreDisposeWhenDisposed
+        | Connect => refuseConnectWhenDisposed
+      }
     }
 
   // The driver: run each DisposePlugin, collect results, rethrow the first error.
@@ -133,6 +155,7 @@ module frame_source_router {
           stopped: STOP_ON_THROW and threw,
         }
       }
+      | RefuseConnect => drive // only a Connect step has it
     }
 
   // ---- actions ----
@@ -151,16 +174,20 @@ module frame_source_router {
     }
   }
 
-  // router.connect(ref, target)
+  // router.connect(ref, target): dispatch Connect (a RefuseConnect effect
+  // throws), then route.
   action connect = all {
     s.built,
     nondet ref = REFS.oneOf()
+    val step = reduceRouter(s.phase, Connect)
     val order = if (REGISTRATION_ORDER) s.given else sortBySpecificity(s.given)
     val matched = firstMatch(order, ref)
     val routedTo = if (matched == NONE and UNMATCHED_TO_FIRST) s.given[0].id else matched
     s' = {
       ...s,
-      lastConnect: if (routedTo == NONE) Rejected(ref)
+      phase: step.next,
+      lastConnect: if (step.effects.indices().exists(i => step.effects[i] == RefuseConnect)) RefusedDisposed
+        else if (routedTo == NONE) Rejected(ref)
         else Routed({ plugin: routedTo, ref: ref, id: ref.slice(prefixOf(s.given, routedTo).length(), ref.length()) }),
     },
   }
@@ -170,7 +197,7 @@ module frame_source_router {
     s.built,
     nondet throws = s.given.indices().powerset().oneOf()
     val step = reduceRouter(s.phase, Dispose)
-    val start = { st: { ...s, phase: step.next, rethrown: NONE, throwing: Set() }, stopped: false }
+    val start = { st: { ...s, phase: step.next, rethrown: NONE, throwing: Set(), lastConnect: NoConnect }, stopped: false }
     s' = step.effects.foldl(start, (drive, effect) => runEffect(drive, effect, throws)).st,
   }
 
@@ -193,6 +220,7 @@ module frame_source_router {
     | Rejected(ref) => s.given.indices().forall(i => not(startsWith(ref, s.given[i].prefix)))
     | Routed(r) => startsWith(r.ref, prefixOf(s.given, r.plugin)) and prefixOf(s.given, r.plugin).concat(r.id) == r.ref
     | NoConnect => true
+    | RefusedDisposed => true
   }
 
   // A router only exists for unique, non-empty prefixes, and such lists are never refused.
@@ -207,24 +235,35 @@ module frame_source_router {
     }
     | Open(_) => s.given.indices().forall(i => s.attempts.get(i) == 0)
   }
+
+  // A disposed router routes nothing: connect() throws
+  // FrameSourceRouterDisposedError, and an open router never does.
+  val noConnectAfterDispose = match s.phase {
+    | Disposed => s.lastConnect == NoConnect or s.lastConnect == RefusedDisposed
+    | Open(_) => s.lastConnect != RefusedDisposed
+  }
 }
 
 module correct {
-  import frame_source_router(REGISTRATION_ORDER = false, UNMATCHED_TO_FIRST = false, CHECK_PREFIXES = true, STOP_ON_THROW = false).*
+  import frame_source_router(REGISTRATION_ORDER = false, UNMATCHED_TO_FIRST = false, CHECK_PREFIXES = true, STOP_ON_THROW = false, CONNECT_AFTER_DISPOSE = false).*
 }
 
 module bugRegistrationOrder {
-  import frame_source_router(REGISTRATION_ORDER = true, UNMATCHED_TO_FIRST = false, CHECK_PREFIXES = true, STOP_ON_THROW = false).*
+  import frame_source_router(REGISTRATION_ORDER = true, UNMATCHED_TO_FIRST = false, CHECK_PREFIXES = true, STOP_ON_THROW = false, CONNECT_AFTER_DISPOSE = false).*
 }
 
 module bugUnmatchedToFirst {
-  import frame_source_router(REGISTRATION_ORDER = false, UNMATCHED_TO_FIRST = true, CHECK_PREFIXES = true, STOP_ON_THROW = false).*
+  import frame_source_router(REGISTRATION_ORDER = false, UNMATCHED_TO_FIRST = true, CHECK_PREFIXES = true, STOP_ON_THROW = false, CONNECT_AFTER_DISPOSE = false).*
 }
 
 module bugNoPrefixCheck {
-  import frame_source_router(REGISTRATION_ORDER = false, UNMATCHED_TO_FIRST = false, CHECK_PREFIXES = false, STOP_ON_THROW = false).*
+  import frame_source_router(REGISTRATION_ORDER = false, UNMATCHED_TO_FIRST = false, CHECK_PREFIXES = false, STOP_ON_THROW = false, CONNECT_AFTER_DISPOSE = false).*
 }
 
 module bugStopOnThrow {
-  import frame_source_router(REGISTRATION_ORDER = false, UNMATCHED_TO_FIRST = false, CHECK_PREFIXES = true, STOP_ON_THROW = true).*
+  import frame_source_router(REGISTRATION_ORDER = false, UNMATCHED_TO_FIRST = false, CHECK_PREFIXES = true, STOP_ON_THROW = true, CONNECT_AFTER_DISPOSE = false).*
+}
+
+module bugConnectAfterDispose {
+  import frame_source_router(REGISTRATION_ORDER = false, UNMATCHED_TO_FIRST = false, CHECK_PREFIXES = true, STOP_ON_THROW = false, CONNECT_AFTER_DISPOSE = true).*
 }
