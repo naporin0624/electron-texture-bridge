@@ -44,6 +44,7 @@
   },
   "devDependencies": {
     "@mizchi/mutator": "^0.5.8",
+    "@napolab/texture-bridge-bench": "workspace:*",
     "@types/node": "^22.0.0",
     "tsdown": "^0.20.3",
     "typescript": "^5.7.0"

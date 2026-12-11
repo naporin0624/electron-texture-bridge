@@ -1,1 +1,3 @@
+# renderer/example resolve core and renderer through their dist types, so build first.
+pnpm -s build:core && pnpm -s build:renderer && pnpm typecheck || exit 1
 pnpm lint-staged
