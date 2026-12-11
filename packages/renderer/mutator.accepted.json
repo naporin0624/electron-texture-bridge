@@ -5,11 +5,11 @@
   },
   "14vrthovh0f": {
     "reason": "stop() (also run by dispose()) drops the held frame and every slot queue, and nothing can be queued while stopped or disposed, so _deliverNext — which _deliverTo's finally calls even after dispose (#171) — has nothing to send without this guard",
-    "where": "src/shared-texture-receiver.ts:645:9 this._disposed || !this._started -> (this._disposed && !this._started)"
+    "where": "src/shared-texture-receiver.ts:655:9 this._disposed || !this._started -> (this._disposed && !this._started)"
   },
   "19bwyf6577f": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
-    "where": "src/shared-texture-receiver.ts:729:58 \"forwardFrames onStatus\" -> \"\""
+    "where": "src/shared-texture-receiver.ts:741:58 \"forwardFrames onStatus\" -> \"\""
   },
   "1b6wxje04sn": {
     "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
@@ -21,11 +21,11 @@
   },
   "1eiz3v12oqx": {
     "reason": "stop() (also run by dispose()) drops the held frame and every slot queue, and nothing can be queued while stopped or disposed, so _deliverNext — which _deliverTo's finally calls even after dispose (#171) — has nothing to send without this guard",
-    "where": "src/shared-texture-receiver.ts:645:9 this._disposed || !this._started -> false"
+    "where": "src/shared-texture-receiver.ts:655:9 this._disposed || !this._started -> false"
   },
   "1m7ackfmut5": {
     "reason": "the poll interval discards the _tick promise, so awaiting the dispatch is unobservable; when the dispatch rejects, both variants produce exactly one unhandled rejection",
-    "where": "src/shared-texture-receiver.ts:782:5 await this._dispatchFrame(frame) -> this._dispatchFrame(frame)"
+    "where": "src/shared-texture-receiver.ts:824:5 await this._dispatchFrame(frame) -> this._dispatchFrame(frame)"
   },
   "1mg6hjgartj": {
     "reason": "timer.unref?.() -> timer.unref(): Node timers always have unref; the unref call itself is asserted by bridge-lifecycle.test.ts",
@@ -69,7 +69,7 @@
   },
   "dd90cqyxdm": {
     "reason": "_tick runs only from the poll interval, which dispose() clears through stop(), so no tick starts after dispose",
-    "where": "src/shared-texture-receiver.ts:769:9 this._disposed -> false"
+    "where": "src/shared-texture-receiver.ts:811:9 this._disposed -> false"
   },
   "ejnccavuyd": {
     "reason": "equivalent only under this premise: every settled send reaches _deliverNext, because _deliverTo releases the import and consumes the outcome inside a try whose finally calls _deliverNext, so a throwing release() (#171) or listener (#165) cannot skip the hand-off. Under that premise no path leaves a started receiver's idle target holding a queued frame — stop() and _removeSlot drop queues, and _deliverNext drops it before a held frame fans out (Quint invariant noStrandedQueue in specs/shared_texture_receiver.qnt). Kept as defense: if a future change breaks the premise, a stranded frame still cannot be sent after a newer one (#115)",
@@ -77,10 +77,10 @@
   },
   "hbaldtozxp": {
     "reason": "the default pollIntervalMs (16) passes the same validation, so always validating gives the same result",
-    "where": "src/shared-texture-receiver.ts:909:7 options.pollIntervalMs !== undefined -> true"
+    "where": "src/shared-texture-receiver.ts:951:7 options.pollIntervalMs !== undefined -> true"
   },
   "lkwepnops5": {
     "reason": "_deliverTo returns on _disposed as soon as the send settles, before the result is consumed, so mapping a post-dispose rejection to skipped is unobservable",
-    "where": "src/shared-texture-receiver.ts:848:9 this._disposed -> false"
+    "where": "src/shared-texture-receiver.ts:890:9 this._disposed -> false"
   }
 }
