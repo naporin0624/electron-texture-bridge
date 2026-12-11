@@ -174,6 +174,56 @@ describe("sendTextureFromPaintEvent", () => {
     }
   });
 
+  it("passes the NT handle value to send() on win32", async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+
+    try {
+      const { sendTextureFromPaintEvent, TextureSender } = await import("../index");
+      const sender = new TextureSender("Test", 1920, 1080);
+      const ntHandle = Buffer.alloc(8);
+      ntHandle.writeBigInt64LE(0x1a2b3cn, 0);
+
+      sendTextureFromPaintEvent(sender, {
+        pixelFormat: "bgra" as const,
+        codedSize: { width: 1920, height: 1080 },
+        visibleRect: { x: 0, y: 0, width: 1920, height: 1080 },
+        handle: { ntHandle },
+      });
+
+      expect(mockSend).toHaveBeenCalledWith(0x1a2b3c, 1920, 1080);
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
+  });
+
+  it("throws a TextureSendError caused by NtHandleRangeError for an NT handle beyond the safe integer range", async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+
+    try {
+      const { sendTextureFromPaintEvent, NtHandleRangeError, TextureSendError, TextureSender } =
+        await import("../index");
+      const sender = new TextureSender("Test", 1920, 1080);
+      const ntHandle = Buffer.alloc(8);
+      ntHandle.writeBigInt64LE(BigInt(Number.MAX_SAFE_INTEGER) + 1n, 0);
+
+      const send = () =>
+        sendTextureFromPaintEvent(sender, {
+          pixelFormat: "bgra" as const,
+          codedSize: { width: 1920, height: 1080 },
+          visibleRect: { x: 0, y: 0, width: 1920, height: 1080 },
+          handle: { ntHandle },
+        });
+
+      expect(send).toThrow(TextureSendError);
+      expect(send).toThrow(expect.objectContaining({ cause: expect.any(NtHandleRangeError) }));
+      expect(mockSend).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
+  });
+
   it("returns a no-io-surface defect on darwin when the handle lacks ioSurface", async () => {
     const originalPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "darwin" });

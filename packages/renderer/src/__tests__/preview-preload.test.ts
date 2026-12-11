@@ -82,7 +82,11 @@ const makeEnv = (options: { readyState?: string; search?: string } = {}) => {
   const receiver = { consume: vi.fn(), dispose: vi.fn() };
   const sharedTexture = { kind: "sharedTexture" };
   const electron = { ipcRenderer: { send: vi.fn() }, sharedTexture };
-  const client = { bindSharedTextureReceiver: vi.fn(() => receiver) };
+  const registry = { kind: "registry" };
+  const client = {
+    bindSharedTextureReceiver: vi.fn(() => receiver),
+    createSharedTextureBindingRegistry: vi.fn(() => registry),
+  };
   const clock = { now: 0 };
   return {
     fake,
@@ -94,6 +98,7 @@ const makeEnv = (options: { readyState?: string; search?: string } = {}) => {
     sharedTexture,
     electron,
     client,
+    registry,
     clock,
     search: options.search ?? "",
   };
@@ -148,8 +153,10 @@ describe("preview-preload.js", () => {
       const env = makeEnv({ readyState: "loading" });
       await loadPreload(env);
 
+      expect(env.client.createSharedTextureBindingRegistry).toHaveBeenCalledOnce();
       expect(env.client.bindSharedTextureReceiver).toHaveBeenCalledExactlyOnceWith(
         env.sharedTexture,
+        { registry: env.registry },
       );
       expect(env.doc.getElementById).not.toHaveBeenCalled();
     });

@@ -40,7 +40,7 @@ export class ReceiverStoppedError extends Error {
   }
 }
 
-/** `bindSharedTextureReceiver` was called on a target that already has a live binding. */
+/** `bindSharedTextureReceiver` was called on a target that already has a live binding in the same registry. */
 export class SharedTextureReceiverAlreadyBoundError extends Error {
   override name = "SharedTextureReceiverAlreadyBoundError";
   constructor() {

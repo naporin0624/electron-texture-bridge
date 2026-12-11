@@ -2,7 +2,7 @@
 // contextIsolation: false (like packages/example multiviewer), so it can require the built
 // client from packages/renderer/dist/client.
 //
-// One bindSharedTextureReceiver(sharedTexture).consume() registration routes by slot (args[0]) — like multiviewer.ts — so
+// One bindSharedTextureReceiver(sharedTexture, { registry }).consume() registration routes by slot (args[0]) — like multiviewer.ts — so
 // each delivered texture creates exactly one VideoFrame. Stamps are batched and flushed to
 // main every 500 ms (and on "bench-flush") to keep stamp IPC off the measured path.
 //
@@ -199,7 +199,8 @@ const onFrame = async (frame, r, did) => {
   }
 };
 
-const receiver = client.bindSharedTextureReceiver(sharedTexture);
+const registry = client.createSharedTextureBindingRegistry();
+const receiver = client.bindSharedTextureReceiver(sharedTexture, { registry });
 receiver.consume({
   onFrame,
   onError: (e) => {
