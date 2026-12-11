@@ -1,0 +1,70 @@
+---
+name: checking-lifecycles-with-quint
+description: Use when adding or changing lifecycle / async-ordering code in packages/renderer or packages/core (open/close/dispose, forwardFrames registration, frame fan-out, held/pending frames, resize rollback, Electron events that fire on a later tick), or when writing, running or reading a Quint spec under specs/*.qnt.
+---
+
+# Checking lifecycles with Quint
+
+## Overview
+
+`specs/*.qnt` model the state machines the unit tests cannot cover. Those
+tests do not try every ordering of events. `quint run` does: it random-walks
+every interleaving of the actions you declare and stops at the first state
+that breaks an invariant.
+
+A counterexample only shows how the model behaves. **It is a bug only after it
+reproduces against the implementation**, usually as a vitest case built on
+the mocks the existing test file already has.
+
+| Spec | Models | Issue it found |
+|---|---|---|
+| `specs/preview_manager.qnt` | `PreviewManager` open / close / dispose and the async `"closed"` event | #114 |
+| `specs/shared_texture_receiver.qnt` | push-mode fan-out: slots, `pending`, held `_pending`, `SharedImport` refs | #115 |
+| `specs/texture_bridge_resize.qnt` | `TextureBridge.resize()` rollback and the preview tap | #116 |
+
+While an issue is open, its invariant **fails on purpose**: the spec models
+the current code. When you fix the issue, change the matching action in the
+spec so it follows the new code, and check that the invariant passes.
+
+## Commands
+
+```sh
+pnpm run spec:typecheck                       # every spec; cheap, run before committing
+pnpm exec quint run specs/<file>.qnt --invariant=<name> \
+  --max-steps=12 --max-samples=30000 --seed=1 # random simulation (no Java needed)
+pnpm exec quint run ... --mbt                 # also print the action taken at each step
+```
+
+- To get a short trace, lower `--max-steps` until the violation is just barely still found.
+- `quint verify` needs Apalache (Java). It is not installed here; `run` has been enough.
+
+## Modeling recipe
+
+1. **Mirror the code, not the intent.** Use one action per public method or
+   external event, and copy its guard clauses. Model each field the method
+   reads or writes. A model of what the code *should* do finds nothing.
+2. **Model the environment's timing explicitly.** If Electron delivers something
+   on a later tick (`BrowserWindow` `"closed"`, `"destroyed"`, a promise from
+   `sendSharedTexture` settling), make it a separate action with its own state
+   (`Closing`, `inFlight`). Most of the bugs found so far live in that gap.
+3. **Let failures be nondeterministic.** Use `nondet ok = Set(true, false).oneOf()` for
+   every constructor or native call that can throw (`TextureSender`, `setPreview`).
+4. **Put state in one record** (`var s: State`) when a method calls into
+   another one (dispatch → fan-out → deliverNext). Then write the helpers as
+   `pure def f(st: State, ...): State` and use `{ ...st, field: v }`.
+5. **Write invariants as user-visible promises:** frames arrive in order,
+   nothing is sent after dispose, no listener outlives its window, a live
+   bridge owns a live sender.
+6. **Confirm** every counterexample with a throwaway vitest case. Then delete
+   the test or turn it into the regression test of the fix. If it does not
+   reproduce, fix the model; do not file an issue.
+
+## Quint gotchas met in this repo
+
+| Symptom | Fix |
+|---|---|
+| `Name 'has' not found` on a map | `m.keys().contains(k)` |
+| `Built-in name 'next' is redefined` | `next` is reserved; rename (`queued`) |
+| Need to update one map entry | `m.set(k, v)` (key exists), `m.put(k, v)` (new key), `m.setBy(k, f)` |
+| Loop over a set with state | `set.fold(st, (acc, x) => step(acc, x))` |
+| Iteration order matters in the code | `fold` over a `Set` has no order; only model loops whose effects commute |
