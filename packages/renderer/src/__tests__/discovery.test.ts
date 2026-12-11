@@ -9,6 +9,15 @@ const mockListSenders = vi.mocked(listSenders);
 
 import { SenderDiscovery } from "../discovery";
 
+/** Record every added / removed / updated emission, in order. */
+const recordEvents = (target: SenderDiscovery): Array<[string, unknown]> => {
+  const events: Array<[string, unknown]> = [];
+  for (const name of ["added", "removed", "updated"] as const) {
+    target.on(name, (senders) => events.push([name, senders]));
+  }
+  return events;
+};
+
 describe("SenderDiscovery", () => {
   let discovery: SenderDiscovery;
 
@@ -145,5 +154,149 @@ describe("SenderDiscovery", () => {
     vi.advanceTimersByTime(300);
     // Should have been called only once (before dispose)
     expect(addedHandler).toHaveBeenCalledTimes(1);
+  });
+
+  describe("diffing", () => {
+    const A = { name: "A", appName: "App", uuid: "uuid-a" };
+    const B = { name: "B", appName: "App", uuid: "uuid-b" };
+
+    it("[A] -> [A, B] -> [B] emits only the real additions and removals", () => {
+      const events = recordEvents(discovery);
+      discovery.start(100);
+
+      mockListSenders.mockReturnValue([A]);
+      vi.advanceTimersByTime(100);
+      mockListSenders.mockReturnValue([A, B]);
+      vi.advanceTimersByTime(100);
+      mockListSenders.mockReturnValue([B]);
+      vi.advanceTimersByTime(100);
+
+      expect(events).toEqual([
+        ["added", [A]],
+        ["updated", [A]],
+        ["added", [B]],
+        ["updated", [A, B]],
+        ["removed", [A]],
+        ["updated", [B]],
+      ]);
+    });
+
+    it("a tick with no change emits nothing", () => {
+      mockListSenders.mockReturnValue([A, B]);
+      discovery.start(100);
+      vi.advanceTimersByTime(100);
+
+      const events = recordEvents(discovery);
+      vi.advanceTimersByTime(300);
+
+      expect(events).toEqual([]);
+    });
+
+    it("the same UUID with a different name is the same sender", () => {
+      mockListSenders.mockReturnValue([A]);
+      discovery.start(100);
+      vi.advanceTimersByTime(100);
+
+      const events = recordEvents(discovery);
+      mockListSenders.mockReturnValue([{ ...A, name: "A renamed" }]);
+      vi.advanceTimersByTime(100);
+
+      expect(events).toEqual([]);
+    });
+
+    it("a different UUID with the same name is a different sender", () => {
+      mockListSenders.mockReturnValue([A]);
+      discovery.start(100);
+      vi.advanceTimersByTime(100);
+
+      const events = recordEvents(discovery);
+      const replacement = { ...A, uuid: "uuid-a2" };
+      mockListSenders.mockReturnValue([replacement]);
+      vi.advanceTimersByTime(100);
+
+      expect(events).toEqual([
+        ["added", [replacement]],
+        ["removed", [A]],
+        ["updated", [replacement]],
+      ]);
+    });
+
+    it("without UUIDs, name + appName decide identity", () => {
+      const plain = { name: "VJ", appName: "Resolume" };
+      mockListSenders.mockReturnValue([plain]);
+      discovery.start(100);
+      vi.advanceTimersByTime(100);
+
+      const events = recordEvents(discovery);
+      mockListSenders.mockReturnValue([{ name: "VJ", appName: "Resolume" }]);
+      vi.advanceTimersByTime(100);
+      expect(events).toEqual([]);
+
+      const otherApp = { name: "VJ", appName: "MadMapper" };
+      mockListSenders.mockReturnValue([otherApp]);
+      vi.advanceTimersByTime(100);
+      expect(events).toEqual([
+        ["added", [otherApp]],
+        ["removed", [plain]],
+        ["updated", [otherApp]],
+      ]);
+    });
+
+    it("a UUID on only one side falls back to name + appName", () => {
+      const withoutUUID = { name: "A", appName: "App" };
+      mockListSenders.mockReturnValue([withoutUUID]);
+      discovery.start(100);
+      vi.advanceTimersByTime(100);
+
+      const events = recordEvents(discovery);
+      mockListSenders.mockReturnValue([A]);
+      vi.advanceTimersByTime(100);
+
+      expect(events).toEqual([]);
+    });
+  });
+
+  describe("lifecycle", () => {
+    it("start() twice keeps a single interval", () => {
+      discovery.start(100);
+      discovery.start(100);
+      vi.advanceTimersByTime(100);
+
+      expect(mockListSenders).toHaveBeenCalledTimes(1);
+    });
+
+    it("dispose() stops polling and removes every listener", () => {
+      discovery.on("added", vi.fn());
+      discovery.on("error", vi.fn());
+      discovery.start(100);
+
+      discovery.dispose();
+      vi.advanceTimersByTime(300);
+
+      expect(mockListSenders).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(discovery.listenerCount("added")).toBe(0);
+      expect(discovery.listenerCount("error")).toBe(0);
+      expect(discovery.isDisposed).toBe(true);
+    });
+
+    it("start() after dispose() does not poll", () => {
+      discovery.dispose();
+      discovery.start(100);
+      vi.advanceTimersByTime(300);
+
+      expect(mockListSenders).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("listeners added after dispose() are kept by a second dispose()", () => {
+      discovery.dispose();
+      const late = vi.fn();
+      discovery.on("added", late);
+
+      discovery.dispose();
+
+      expect(discovery.listenerCount("added")).toBe(1);
+    });
   });
 });
