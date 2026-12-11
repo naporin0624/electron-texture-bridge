@@ -422,7 +422,7 @@ const bootstrap = async (): Promise<void> => {
   ipcMain.handle("multi-list-sources", () => router.list());
 
   ipcMain.handle("multi-connect", (_event, slot: number, ref: string, flipY: boolean) => {
-    // `slot` and `ref` arrive over IPC from the renderer — untyped at the
+    // `slot`, `ref` and `flipY` arrive over IPC from the renderer — untyped at the
     // wire, so a stray/forged value must fail loudly here rather than
     // silently corrupting `slots` (e.g. a NaN/negative/out-of-range slot
     // key that `disposeSlot`/`sendSlotStatus` would never look up again).
@@ -431,6 +431,9 @@ const bootstrap = async (): Promise<void> => {
     }
     if (typeof ref !== "string") {
       throw new Error("invalid source ref");
+    }
+    if (typeof flipY !== "boolean") {
+      throw new Error("invalid flipY");
     }
     disposeSlot(slot);
 
