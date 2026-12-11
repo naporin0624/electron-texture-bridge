@@ -561,6 +561,52 @@ mod tests {
         );
     }
 
+    /// A callback that only holds `token`, so `Arc::strong_count` shows
+    /// whether the receiver still owns it.
+    fn counting_callback(token: &std::sync::Arc<()>) -> receiver::FrameCallback {
+        let token = std::sync::Arc::clone(token);
+        Box::new(move |_| {
+            let _ = &token;
+        })
+    }
+
+    #[test]
+    fn receiver_frees_its_callback_on_replace_and_destroy() {
+        let sender = Sender::new("etb-receiver-slot-test").expect("create Syphon sender");
+        let mut receiver = receiver_for(&sender);
+        let first = std::sync::Arc::new(());
+        let second = std::sync::Arc::new(());
+
+        receiver.set_frame_callback(Some(counting_callback(&first)));
+        assert_eq!(std::sync::Arc::strong_count(&first), 2);
+
+        receiver.set_frame_callback(Some(counting_callback(&second)));
+        assert_eq!(
+            std::sync::Arc::strong_count(&first),
+            1,
+            "replaced callback freed"
+        );
+        assert_eq!(std::sync::Arc::strong_count(&second), 2);
+
+        receiver.destroy();
+        assert_eq!(
+            std::sync::Arc::strong_count(&second),
+            1,
+            "destroy frees the callback"
+        );
+        assert!(!receiver.is_valid());
+        assert_eq!((receiver.width(), receiver.height()), (0, 0));
+
+        receiver.destroy();
+        let late = std::sync::Arc::new(());
+        receiver.set_frame_callback(Some(counting_callback(&late)));
+        assert_eq!(
+            std::sync::Arc::strong_count(&late),
+            1,
+            "no-op after destroy"
+        );
+    }
+
     #[test]
     fn convert_bgra_to_rgba_swaps_red_and_blue() {
         let src = [50, 100, 200, 255, 240, 150, 10, 128];
