@@ -74,20 +74,26 @@ const makeTextureInfo = (): TextureInfo => ({
   handle: {},
 });
 
+type PreviewReadyListener = (event: { sender: { id: number } }) => void;
+
+/** The `preview-ready` listener most recently registered on ipcMain. */
+const lastPreviewReadyListener = (): PreviewReadyListener => {
+  const call = mockIpcMainOn.mock.calls.at(-1) as [string, PreviewReadyListener] | undefined;
+  if (!call) throw new Error("expected a preview-ready listener to be registered");
+  return call[1];
+};
+
+const openWindowOf = (manager: PreviewManager): Electron.BrowserWindow => {
+  const win = manager.window;
+  if (!win) throw new Error("expected window to be open");
+  return win;
+};
+
 /** Open the manager and simulate the renderer's `preview-ready` IPC ack. */
 const openReadyManager = (): PreviewManager => {
   const manager = new PreviewManager(1920, 1080);
   manager.open();
-
-  const win = manager.window;
-  if (!win) throw new Error("expected window to be open");
-
-  const call = mockIpcMainOn.mock.calls.at(-1) as
-    | [string, (event: { sender: { id: number } }) => void]
-    | undefined;
-  if (!call) throw new Error("expected a preview-ready listener to be registered");
-  call[1]({ sender: { id: win.webContents.id } });
-
+  lastPreviewReadyListener()({ sender: { id: openWindowOf(manager).webContents.id } });
   return manager;
 };
 
@@ -279,5 +285,111 @@ describe("PreviewManager close() then open() (#114)", () => {
     manager.dispose();
 
     expect(second.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("PreviewManager open() and the preview-ready ack (#127)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockImportSharedTexture.mockReturnValue({ release: vi.fn() });
+    mockSendSharedTexture.mockResolvedValue(undefined);
+  });
+
+  it("listens for the preview's ack on the preview-ready channel", () => {
+    const manager = new PreviewManager(1920, 1080);
+    manager.open();
+
+    // The preload side of this channel is pinned in preview-assets.test.ts.
+    expect(mockIpcMainOn).toHaveBeenCalledWith("preview-ready", expect.any(Function));
+
+    manager.dispose();
+  });
+
+  it("opens a half-size window titled with the default title", () => {
+    const manager = new PreviewManager(1920, 1080);
+    manager.open();
+
+    expect(mockBrowserWindowCtor).toHaveBeenCalledWith(
+      expect.objectContaining({ width: 960, height: 540, title: "Preview (GPU Zero-Copy)" }),
+    );
+
+    manager.dispose();
+  });
+
+  it("opens one window however many times open() is called", () => {
+    const manager = new PreviewManager(1920, 1080);
+    manager.open();
+    manager.open();
+
+    expect(mockBrowserWindowCtor).toHaveBeenCalledTimes(1);
+    expect(mockIpcMainOn).toHaveBeenCalledTimes(1);
+
+    manager.dispose();
+  });
+
+  it("ignores a preview-ready ack from another WebContents", async () => {
+    const manager = new PreviewManager(1920, 1080);
+    manager.open();
+    const win = openWindowOf(manager);
+
+    lastPreviewReadyListener()({ sender: { id: win.webContents.id + 100 } });
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+
+    expect(mockSendSharedTexture).not.toHaveBeenCalled();
+    manager.dispose();
+  });
+
+  it("waits for the new window's ack after the previous window was destroyed", async () => {
+    const manager = new PreviewManager(1920, 1080);
+    manager.open();
+    const first = openWindowOf(manager);
+    lastPreviewReadyListener()({ sender: { id: first.webContents.id } });
+    first.close(); // destroyed by the user; "closed" has not arrived yet
+
+    manager.open();
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    await flushPromises();
+
+    expect(mockBrowserWindowCtor).toHaveBeenCalledTimes(2);
+    expect(mockSendSharedTexture).not.toHaveBeenCalled();
+    manager.dispose();
+  });
+});
+
+describe("PreviewManager teardown (#127)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("dispose() removes the preview-ready listener and closes the window", () => {
+    const manager = new PreviewManager(1920, 1080);
+    manager.open();
+    const win = openWindowOf(manager);
+    const listener = lastPreviewReadyListener();
+
+    manager.dispose();
+
+    expect(mockIpcMainRemoveListener).toHaveBeenCalledWith("preview-ready", listener);
+    expect(win.close).toHaveBeenCalledTimes(1);
+    expect(manager.isOpen).toBe(false);
+    expect(manager.window).toBeNull();
+  });
+
+  it("forgets the window and its listener when the user closes it", () => {
+    const manager = new PreviewManager(1920, 1080);
+    manager.open();
+    const win = openWindowOf(manager);
+    const listener = lastPreviewReadyListener();
+
+    win.close();
+    fireClosed(win);
+
+    expect(manager.window).toBeNull();
+    expect(mockIpcMainRemoveListener).toHaveBeenCalledWith("preview-ready", listener);
+
+    manager.dispose();
+    // Already removed with its window: dispose() has nothing left to remove.
+    expect(mockIpcMainRemoveListener).toHaveBeenCalledTimes(1);
   });
 });
