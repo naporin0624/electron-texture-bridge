@@ -791,8 +791,11 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
    *
    * A listener of the shutdown error may call `start()` before that emit
    * returns (the frame source plugins restart a stopped receiver when a
-   * connection rejoins, #176). So nothing may touch receiver state after the
-   * shutdown emit: anything done there would undo or race the restart.
+   * connection rejoins, #176). So this function must not touch receiver
+   * state after the shutdown emit: anything done there would undo or race the
+   * restart. When it runs for a failed primary send (inside `_deliverTo`), that
+   * caller's `finally` still calls `_deliverNext(slot)` afterwards; that is
+   * safe because `stop()` already dropped every queue, so nothing is sent.
    */
   private _recordTickError(error: Error): void {
     const tripped = this._countTickError();

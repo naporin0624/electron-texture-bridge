@@ -46,11 +46,14 @@
 //   nothingLiveAfterPluginDispose| holds   | bugNoSeverOnRelease
 //   noReceiverLeak (forward throws)| holds  | bugAdmitBeforeForward
 //   noReceiverLeak (first forward throws)| holds | bugKeepIdleAfterFailedForward
-//   reattachRestarts / noReceiverLeak (re-entrant reconnect during the stop broadcast)
+//   reattachRestarts (re-entrant reconnect during the stop broadcast)
+//                                | holds   | bugEffectsBeforeAssign
+//   noReceiverLeak (onError disposes the last connection mid-broadcast)
 //                                | holds   | bugEffectsBeforeAssign
 //   noUnmatchedPair              | holds   | (none: totality check)
 //   drained                      | holds   | (none: MAX_WORK sanity)
-//   neverReentered               | VIOLATED on correct: reachability witness for the re-entrant reconnect
+//   neverRestartedByReentry      | VIOLATED on correct (by design, not a bug): reachability witness
+//                                |         | that a re-entrant reconnect is restarted by restartOnAttach
 //
 // Holds (expect "[ok] No violation found"):
 //   for inv in noReceiverLeak oneReceiverPerKey noStartWhileRunning reattachRestarts \
@@ -71,7 +74,7 @@
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugKeepIdleAfterFailedForward --invariant=noReceiverLeak --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugEffectsBeforeAssign --invariant=reattachRestarts --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugEffectsBeforeAssign --invariant=noReceiverLeak --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/frame_source_sender.qnt --main=correct --invariant=neverReentered --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/frame_source_sender.qnt --main=correct --invariant=neverRestartedByReentry --max-steps=12 --max-samples=30000 --seed=1
 module frame_source_sender {
   // joinWhileReceiving also starts the receiver. Correct: false.
   const START_ON_EVERY_ATTACH: bool
@@ -97,10 +100,14 @@ module frame_source_sender {
   // False leaves the idle entry (and its receiver) behind. Correct: true.
   const RELEASE_IDLE_ON_FAILED_FORWARD: bool
   // SharedReceiver.dispatch broadcasts the stop (stopWhileReceiving's
-  // deliver-error effects) before it assigns Stopped. An onError callback
-  // that re-enters plugin.connect for the same key then reduces against
-  // Receiving: it joins without a restart, and the late assignment drops it
-  // from the connection set. Correct: false (assign first, then run effects).
+  // deliver-error effects) before it assigns Stopped. Two paths break:
+  // - reattachRestarts: an onError callback that re-enters plugin.connect for
+  //   the same key reduces against Receiving, joins without a restart, and the
+  //   late assignment drops it from the connection set.
+  // - noReceiverLeak (no re-entry needed): an onError callback that disposes
+  //   the last connection releases the receiver mid-broadcast, then the late
+  //   assignment overwrites Released with Stopped and the receiver leaks.
+  // Correct: false (assign first, then run effects).
   const EFFECTS_BEFORE_ASSIGN: bool
 
   pure val NONE = -1
@@ -355,6 +362,8 @@ module frame_source_sender {
     notifiedUnattached: bool,
     unmatched: bool,
     reentered: bool, // an onError callback re-entered plugin.connect during a stop broadcast
+    reentrantConnection: int, // the connection that re-entrant connect created (NONE until then)
+    restartedReentrant: bool, // restartOnAttach admitted that connection: the re-entrant path restarted a stopped receiver
     receiverWatermark: int, // receivers below it existed at the last plugin dispose
     connectionWatermark: int,
   }
@@ -371,7 +380,12 @@ module frame_source_sender {
   // In the EFFECTS_BEFORE_ASSIGN bug the stop's assignment runs after its effects.
   pure def dispatchReceiver(st: State, rid: int, e: ReceiverEvent): State = {
     val step = reduceReceiver(st.receivers.get(rid).phase, e)
-    val flagged = { ...st, unmatched: st.unmatched or step.edge == "unmatched" }
+    val admitsReentrant = match e { | Admit(c) => c == st.reentrantConnection | _ => false }
+    val flagged = {
+      ...st,
+      unmatched: st.unmatched or step.edge == "unmatched",
+      restartedReentrant: st.restartedReentrant or (step.edge == "restartOnAttach" and admitsReentrant),
+    }
     val effects = step.effects.foldl(List(), (acc, eff) => acc.append(RunReceiverEffect({ rid: rid, effect: eff })))
     if (EFFECTS_BEFORE_ASSIGN and step.edge == "stopWhileReceiving") push(flagged, effects.append(AssignReceiver({ rid: rid, phase: step.next })))
     else push({ ...flagged, receivers: flagged.receivers.setBy(rid, r => { ...r, phase: step.next }) }, effects)
@@ -441,7 +455,7 @@ module frame_source_sender {
       if (seen.victim == NONE) seen
       else push({ ...seen, victim: NONE }, [ToConnection({ cid: seen.victim, event: Dispose })])
     if (not(disposed.reconnect) or disposed.nextConnection >= MAX_CONNECTIONS) { ...disposed, reconnect: false }
-    else beginConnect({ ...disposed, reconnect: false, reentered: true }, disposed.reconnectChoice)
+    else beginConnect({ ...disposed, reconnect: false, reentered: true, reentrantConnection: disposed.nextConnection }, disposed.reconnectChoice)
   }
 
   // SenderConnection's runEffect
@@ -498,6 +512,8 @@ module frame_source_sender {
       notifiedUnattached: false,
       unmatched: false,
       reentered: false,
+      reentrantConnection: NONE,
+      restartedReentrant: false,
       receiverWatermark: 0,
       connectionWatermark: 0,
     },
@@ -671,9 +687,12 @@ module frame_source_sender {
   // MAX_WORK is enough to finish every public call.
   val drained = s.stack.length() == 0
 
-  // Reachability witness, expected to be VIOLATED on `correct`: the search
-  // does reach a re-entrant reconnect from the stop broadcast's onError.
-  val neverReentered = not(s.reentered)
+  // Reachability witness, expected to be VIOLATED on `correct` (not a bug):
+  // the search reaches a re-entrant reconnect from the stop broadcast's
+  // onError AND restartOnAttach admits that very connection, restarting the
+  // stopped receiver. A violation proves the path reattachRestarts guards is
+  // explored; "[ok]" here would mean the search never got there.
+  val neverRestartedByReentry = not(s.restartedReentrant)
 }
 
 module correct {
