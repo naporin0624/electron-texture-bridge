@@ -80,7 +80,12 @@ vi.mock("@napolab/texture-bridge-core", () => ({
 }));
 
 import { createSharedTextureReceiver } from "../shared-texture-receiver";
-import { FrameReceiveError, TextureDeliveryError, TextureImportError } from "../errors";
+import {
+  FrameReceiveError,
+  ReceiverStoppedError,
+  TextureDeliveryError,
+  TextureImportError,
+} from "../errors";
 
 type TargetStub = {
   readonly webContents: Electron.WebContents;
@@ -574,8 +579,50 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     }
 
     // Each failed send still surfaces (EventEmitter rethrows with no listener),
-    // and the tenth one stops the receiver.
+    // and the tenth one stops the receiver. The stop notice has no listener
+    // either, so it surfaces as its own rejection after the ten (#172).
+    expect(rejections.reasons).toHaveLength(11);
+    expect(rejections.reasons.filter((r) => r instanceof TextureDeliveryError)).toHaveLength(10);
+    expect(rejections.reasons.filter((r) => r instanceof ReceiverStoppedError)).toHaveLength(1);
+    expect(unsubscribeCount()).toBe(1);
+    bridge.dispose();
+  });
+
+  it("announces the breaker stop even when the triggering 'error' listener throws", async () => {
+    const primary = makeTarget();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: primary.webContents,
+    });
+    const stopped = vi.fn();
+    bridge.on("error", (error) => {
+      if (error instanceof ReceiverStoppedError) {
+        stopped(error);
+        return;
+      }
+      throw error;
+    });
+    bridge.start();
+    const push = capturedCallback();
+
+    const rejections = captureUnhandledRejections();
+    try {
+      for (const index of Array.from({ length: 10 }, (_, i) => i)) {
+        push(makeFrame(index + 1));
+        await flushPromises();
+        sendAt(sendsTo(primary), index).reject(new Error(`send failed ${index}`));
+        await flushPromises();
+      }
+      await nextMacrotask();
+    } finally {
+      rejections.restore();
+    }
+
+    // The triggering error still surfaces; the stop notice is not lost (#172).
+    expect(stopped).toHaveBeenCalledOnce();
     expect(rejections.reasons).toHaveLength(10);
+    expect(rejections.reasons.every((r) => r instanceof TextureDeliveryError)).toBe(true);
     expect(unsubscribeCount()).toBe(1);
     bridge.dispose();
   });

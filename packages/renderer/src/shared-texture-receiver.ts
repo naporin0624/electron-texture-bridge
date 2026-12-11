@@ -749,11 +749,39 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
    * trip either way (#168). Does NOT call `dispose()` — releasing native
    * resources is the caller's responsibility. Counts receive / prepare
    * errors and primary-target send errors; forward failures never land here.
+   *
+   * If emitting the triggering error throws (a listener throws, or there is
+   * no `"error"` listener), the shutdown error is still announced before the
+   * original throw propagates, so the stop is never silent (#172).
    */
   private _recordTickError(error: Error): void {
     const tripped = this._countTickError();
-    this.emit("error", error);
-    if (tripped) this.emit("error", new ReceiverStoppedError(MAX_CONSECUTIVE_TICK_ERRORS));
+    if (!tripped) {
+      this.emit("error", error);
+      return;
+    }
+    try {
+      this.emit("error", error);
+    } catch (triggerThrow) {
+      this._announceStopAfterThrow();
+      throw triggerThrow;
+    }
+    this.emit("error", new ReceiverStoppedError(MAX_CONSECUTIVE_TICK_ERRORS));
+  }
+
+  /**
+   * Announce the breaker stop while the triggering error's throw is about to
+   * propagate. The triggering throw stays the one this call surfaces; if the
+   * announcement throws too (e.g. still no `"error"` listener), that throw
+   * surfaces separately as an unhandled rejection instead of replacing it —
+   * neither is swallowed (the #165 decision: listener throws are not caught).
+   */
+  private _announceStopAfterThrow(): void {
+    try {
+      this.emit("error", new ReceiverStoppedError(MAX_CONSECUTIVE_TICK_ERRORS));
+    } catch (announceThrow) {
+      void Promise.reject(announceThrow);
+    }
   }
 
   /**
