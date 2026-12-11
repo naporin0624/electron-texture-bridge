@@ -58,6 +58,15 @@ const setup = () => {
   return { target, bound, deliver };
 };
 
+/** A promise the test resolves by hand, to hold an async consumer open. */
+const deferred = (): { promise: Promise<void>; resolve: () => void } => {
+  const gate: { open: () => void } = { open: () => undefined };
+  const promise = new Promise<void>((resolve) => {
+    gate.open = resolve;
+  });
+  return { promise, resolve: () => gate.open() };
+};
+
 type SharedTextureConsumerFrameLike = {
   textureId: string;
   videoFrame: VideoFrame;
@@ -258,25 +267,62 @@ describe("bindSharedTextureReceiver — consume", () => {
     regB.dispose();
   });
 
+  // Fake timers + runAllTimersAsync drain every microtask and timer, so a
+  // release scheduled early (if the pool stopped awaiting its consumers)
+  // would fire here. A single real `flush()` is not enough: its timer is
+  // queued before the release timer would be.
+
   it("releases only after every consumer's async onFrame has settled", async () => {
-    const { bound, deliver } = setup();
-    const releaseGate: (() => void)[] = [];
-    const gate = new Promise<void>((resolve) => {
-      releaseGate.push(resolve);
-    });
-    const reg = bound.consume({ onFrame: () => gate });
+    vi.useFakeTimers();
+    try {
+      const { bound, deliver } = setup();
+      const slow = deferred();
+      const reg = bound.consume({ onFrame: () => slow.promise });
 
-    const imported = makeMockImported();
-    const delivered = deliver(makeMockData(imported));
-    await flush();
-    expect(imported.release).not.toHaveBeenCalled();
+      const imported = makeMockImported();
+      const delivered = deliver(makeMockData(imported));
+      await vi.runAllTimersAsync();
+      expect(imported.release).not.toHaveBeenCalled();
 
-    for (const open of releaseGate) open();
-    await delivered;
-    await flush();
-    expect(imported.release).toHaveBeenCalledTimes(1);
+      slow.resolve();
+      await delivered;
+      await vi.runAllTimersAsync();
+      expect(imported.release).toHaveBeenCalledTimes(1);
 
-    reg.dispose();
+      reg.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for the slowest of several async consumers before releasing", async () => {
+    vi.useFakeTimers();
+    try {
+      const { bound, deliver } = setup();
+      const first = deferred();
+      const second = deferred();
+      const regA = bound.consume({ onFrame: () => first.promise });
+      const regB = bound.consume({ onFrame: () => second.promise });
+
+      const imported = makeMockImported();
+      const delivered = deliver(makeMockData(imported));
+      await vi.runAllTimersAsync();
+      expect(imported.release).not.toHaveBeenCalled();
+
+      first.resolve();
+      await vi.runAllTimersAsync();
+      expect(imported.release).not.toHaveBeenCalled();
+
+      second.resolve();
+      await delivered;
+      await vi.runAllTimersAsync();
+      expect(imported.release).toHaveBeenCalledTimes(1);
+
+      regA.dispose();
+      regB.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("consumers on different bindings do not see each other's frames", async () => {
