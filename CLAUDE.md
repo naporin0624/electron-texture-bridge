@@ -7,8 +7,12 @@
 - 実装をする前にライブラリについて知らないことがある時は context7, web で調査してから進めること。
 - vitest を利用した TDD で実装すること
 - husky で commit 時に lint, typecheck を実行すること
-- 勝手に commit しないこと
-- 実装は小さいタスクに分けて実装すること。実装が終わったら difit を起動して私に review 依頼すること
+- 実装は小さいタスクに分けて実装すること
+- 実装が終わったら difit は起動せず、次の流れで進めてよい
+    1. e2e で動作を確かめる（electron app を起動したら必ず process kill すること）
+    2. review agent に review させる
+    3. review agent の判定が ready なら、PR 作成・CI 通過確認のうえ merge まで自動で進めてよい
+    4. ready でなければ指摘を直して 1 からやり直す。判断に迷う指摘や要件の変更が絡むものは私に確認すること
 - review で繰り返し受けた内容は rules, skills にすることで永続化して
     - review の内容はまず memory に記憶して繰り返し指摘されるものは skills にすること
 - electron app を起動したら必ず process kill すること
@@ -20,6 +24,7 @@
 - あなたは実装計画、ステークホルダーである私に対して要件のブレがなくなるまで AskUserQuestion で質問することに努め、実装は subagent に任せること
 - 関数は単一責任で実装すること
 - 同時に命令が複数来た時は Task で優先順位をつけて subagent に実装を任せること
+- session 中に見つけた議題や本題から逸れた話題は、その場で手を付けず、fork session を起動して進めるかを AskUserQuestion で私に聞くこと
 
 ## ref repository
 

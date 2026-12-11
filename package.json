@@ -11,7 +11,8 @@
     "test": "pnpm -r --filter '!@napolab/texture-bridge' --filter '!@napolab/texture-bridge-example' run test",
     "mutation": "pnpm -r --filter '!@napolab/texture-bridge' --filter '!@napolab/texture-bridge-example' run mutation",
     "typecheck": "pnpm -r --filter '!@napolab/texture-bridge' run typecheck",
-    "prepare": "husky"
+    "prepare": "husky",
+    "spec:typecheck": "for f in specs/*.qnt; do quint typecheck \"$f\" || exit 1; done"
   },
   "lint-staged": {
     "packages/*/src/**/*.{ts,tsx}": [
@@ -28,6 +29,7 @@
   },
   "license": "MIT",
   "devDependencies": {
+    "@informalsystems/quint": "^0.35.0",
     "@typescript/native-preview": "7.0.0-dev.20260207.1",
     "husky": "^9.1.7",
     "lint-staged": "^16.2.7",

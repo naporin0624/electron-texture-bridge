@@ -63,7 +63,7 @@ export class PreviewManager {
 
     this.ready = false;
 
-    this.win = new BrowserWindow({
+    const win = new BrowserWindow({
       width: Math.round(this.width / 2),
       height: Math.round(this.height / 2),
       title: this.title,
@@ -74,6 +74,7 @@ export class PreviewManager {
         preload: assetPath("preview-preload.js"),
       },
     });
+    this.win = win;
 
     const listener = (event: Electron.IpcMainEvent): void => {
       this.handlePreviewReady(event);
@@ -81,15 +82,26 @@ export class PreviewManager {
     this.previewReadyListener = listener;
     ipcMain.on("preview-ready", listener);
 
-    this.win.loadFile(assetPath("preview.html"), {
+    win.loadFile(assetPath("preview.html"), {
       query: { w: `${this.width}`, h: `${this.height}` },
     });
 
-    this.win.on("closed", () => {
-      this.win = null;
-      this.ready = false;
-      this.removePreviewReadyListener();
+    // "closed" arrives on a later tick than close(), possibly after open()
+    // already replaced this.win; only clear state still owned by this window.
+    win.on("closed", () => {
+      this.handleWindowClosed(win, listener);
     });
+  }
+
+  private handleWindowClosed(
+    win: BrowserWindow,
+    listener: (event: Electron.IpcMainEvent) => void,
+  ): void {
+    ipcMain.removeListener("preview-ready", listener);
+    if (this.previewReadyListener === listener) this.previewReadyListener = null;
+    if (this.win !== win) return;
+    this.win = null;
+    this.ready = false;
   }
 
   sendFrame(texture: { textureInfo: TextureInfo }): void {
