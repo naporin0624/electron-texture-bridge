@@ -1,0 +1,445 @@
+import { EventEmitter } from "events";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// Lifecycle of TextureBridgeImpl (#123): resize(), dispose(), openPreview() /
+// closePreview(), the preview tap's bookkeeping and the createTextureBridge
+// wiring. PreviewManager is mocked so the bridge's calls into it are visible.
+
+vi.mock("electron", () => ({
+  app: { isReady: () => true },
+  BrowserWindow: class MockBrowserWindow {
+    setSize = vi.fn();
+    webContents = { on: vi.fn(), setFrameRate: vi.fn() };
+    loadURL = vi.fn(async () => undefined);
+    loadFile = vi.fn(async () => undefined);
+    destroyed = false;
+    isDestroyed(): boolean {
+      return this.destroyed;
+    }
+    destroy = vi.fn();
+  },
+  screen: { getPrimaryDisplay: () => ({ scaleFactor: 1 }) },
+}));
+
+vi.mock("@napolab/texture-bridge-core", () => ({
+  TextureSender: class MockTextureSender {
+    stop = vi.fn();
+    setPreview = vi.fn();
+    pollPreview = vi.fn(() => false);
+  },
+  sendTextureFromPaintEvent: vi.fn(),
+}));
+
+vi.mock("@napolab/texture-bridge-core/electron", () => ({
+  forwardSharedTexture: vi.fn(async () => undefined),
+}));
+
+// Every PreviewManager the bridge constructs, with the arguments it got.
+const previewInstances: Array<{
+  readonly args: readonly unknown[];
+  readonly open: ReturnType<typeof vi.fn>;
+  readonly close: ReturnType<typeof vi.fn>;
+}> = [];
+
+vi.mock("../preview-manager", () => ({
+  PreviewManager: class MockPreviewManager {
+    open = vi.fn();
+    close = vi.fn();
+    dispose = vi.fn();
+    updateSize = vi.fn();
+    sendFrame = vi.fn();
+    window = null;
+    constructor(...args: unknown[]) {
+      previewInstances.push({ args, open: this.open, close: this.close });
+    }
+  },
+}));
+
+import { createTextureBridgeWith, TextureBridgeImpl } from "../bridge";
+import { BrowserWindow } from "electron";
+import { sendTextureFromPaintEvent, TextureSender } from "@napolab/texture-bridge-core";
+import { PreviewManager } from "../preview-manager";
+import type { TextureBridgeOptions } from "../types";
+
+type Sender = InstanceType<typeof TextureSender>;
+type MockWindow = BrowserWindow & { destroyed: boolean };
+
+const baseOpts: TextureBridgeOptions = {
+  name: "test",
+  width: 1920,
+  height: 1080,
+  rendererUrl: "https://example.test/renderer.html",
+};
+
+const realPlatform = process.platform;
+
+afterEach(() => {
+  previewInstances.length = 0;
+  Object.defineProperty(process, "platform", { value: realPlatform });
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.mocked(sendTextureFromPaintEvent).mockReset();
+});
+
+const setPlatform = (platform: NodeJS.Platform): void => {
+  Object.defineProperty(process, "platform", { value: platform });
+};
+
+const makeWindow = (): MockWindow => new BrowserWindow() as MockWindow;
+
+const makeTarget = (): Electron.WebContents => {
+  const emitter = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    send: vi.fn(),
+  });
+  const wc: unknown = emitter;
+  return wc as Electron.WebContents;
+};
+
+const setPreviewOf = (sender: Sender): ReturnType<typeof vi.fn> =>
+  vi.mocked(sender.setPreview) as unknown as ReturnType<typeof vi.fn>;
+
+const pollOf = (sender: Sender): ReturnType<typeof vi.fn> =>
+  vi.mocked(sender.pollPreview) as unknown as ReturnType<typeof vi.fn>;
+
+const paint = (bridge: TextureBridgeImpl): void => {
+  bridge.handlePaint({ texture: { textureInfo: {} as never, release: vi.fn() } });
+};
+
+/** A createSender that records every sender it builds and fails on the listed calls (1-based). */
+const recordingCreateSender = (failOnCalls: readonly number[] = []) => {
+  const built: Sender[] = [];
+  const calls = { count: 0 };
+  const createSender = (): Sender => {
+    calls.count += 1;
+    if (failOnCalls.includes(calls.count)) throw new Error(`sender #${calls.count} failed`);
+    const sender = new TextureSender("t", 1, 1);
+    built.push(sender);
+    return sender;
+  };
+  return { built, createSender };
+};
+
+const previewStub = (): {
+  readonly manager: PreviewManager;
+  readonly updateSize: ReturnType<typeof vi.fn>;
+} => {
+  const updateSize = vi.fn();
+  const stub: unknown = { updateSize, dispose: vi.fn(), sendFrame: vi.fn() };
+  return { manager: stub as PreviewManager, updateSize };
+};
+
+describe("TextureBridgeImpl.resize", () => {
+  it("stops the old sender before constructing the new one (Spout names must be unique)", () => {
+    const original = new TextureSender("t", 1920, 1080);
+    const createSender = vi.fn(() => new TextureSender("t", 1, 1));
+    const bridge = new TextureBridgeImpl(
+      makeWindow(),
+      original,
+      null,
+      baseOpts,
+      "unit-scale",
+      createSender,
+    );
+
+    bridge.resize(1280, 720);
+
+    expect(original.stop).toHaveBeenCalledTimes(1);
+    expect(createSender).toHaveBeenCalledWith("test", 1280, 720);
+    const stopOrder = vi.mocked(original.stop).mock.invocationCallOrder[0] ?? Infinity;
+    const createOrder = createSender.mock.invocationCallOrder[0] ?? -Infinity;
+    expect(stopOrder).toBeLessThan(createOrder);
+  });
+
+  it("resizes the preview window and emits 'resize' with the new size", () => {
+    const preview = previewStub();
+    const bridge = new TextureBridgeImpl(
+      makeWindow(),
+      new TextureSender("t", 1920, 1080),
+      preview.manager,
+      baseOpts,
+      "unit-scale",
+      () => new TextureSender("t", 1, 1),
+    );
+    const onResize = vi.fn();
+    bridge.on("resize", onResize);
+
+    bridge.resize(1280, 720);
+
+    expect(preview.updateSize).toHaveBeenCalledWith(1280, 720);
+    expect(onResize).toHaveBeenCalledWith(1280, 720);
+  });
+
+  it("does nothing after dispose()", () => {
+    const win = makeWindow();
+    const original = new TextureSender("t", 1920, 1080);
+    const createSender = vi.fn(() => new TextureSender("t", 1, 1));
+    const bridge = new TextureBridgeImpl(win, original, null, baseOpts, "unit-scale", createSender);
+    bridge.dispose();
+    vi.mocked(original.stop).mockClear();
+
+    bridge.resize(1280, 720);
+
+    expect(win.setSize).not.toHaveBeenCalled();
+    expect(original.stop).not.toHaveBeenCalled();
+    expect(createSender).not.toHaveBeenCalled();
+  });
+
+  it("re-applies the preview tap on the restored sender when the new sender fails", () => {
+    const { built, createSender } = recordingCreateSender([1]);
+    const bridge = new TextureBridgeImpl(
+      makeWindow(),
+      new TextureSender("t", 1920, 1080),
+      null,
+      baseOpts,
+      "unit-scale",
+      createSender,
+    );
+    bridge.forwardPreviewFrames(makeTarget(), { width: 384, height: 216 });
+
+    expect(() => bridge.resize(1280, 720)).toThrow("sender #1 failed");
+
+    const [restored] = built;
+    if (!restored) throw new Error("the rollback did not build a sender");
+    expect(setPreviewOf(restored)).toHaveBeenCalledWith(384, 216, expect.any(Function));
+  });
+
+  it("says the bridge was disposed when the rollback sender fails too", () => {
+    const { createSender } = recordingCreateSender([1, 2]);
+    const bridge = new TextureBridgeImpl(
+      makeWindow(),
+      new TextureSender("t", 1920, 1080),
+      null,
+      baseOpts,
+      "unit-scale",
+      createSender,
+    );
+
+    expect(() => bridge.resize(1280, 720)).toThrow(/disposed/);
+  });
+});
+
+describe("TextureBridgeImpl.dispose", () => {
+  it("does not destroy a render window that is already destroyed", () => {
+    const win = makeWindow();
+    win.destroyed = true;
+    const bridge = new TextureBridgeImpl(win, new TextureSender("t", 1920, 1080), null, baseOpts);
+
+    bridge.dispose();
+
+    expect(win.destroy).not.toHaveBeenCalled();
+    expect(bridge.isDisposed).toBe(true);
+  });
+
+  it("leaves the native preview tap alone when it was never enabled", () => {
+    const sender = new TextureSender("t", 1920, 1080);
+    const bridge = new TextureBridgeImpl(makeWindow(), sender, null, baseOpts);
+
+    bridge.dispose();
+
+    expect(setPreviewOf(sender)).not.toHaveBeenCalled();
+    expect(sender.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("emits 'disposed' and then removes every listener", () => {
+    const bridge = new TextureBridgeImpl(
+      makeWindow(),
+      new TextureSender("t", 1920, 1080),
+      null,
+      baseOpts,
+    );
+    const onDisposed = vi.fn();
+    bridge.on("disposed", onDisposed);
+    bridge.on("resize", vi.fn());
+
+    bridge.dispose();
+
+    expect(onDisposed).toHaveBeenCalledTimes(1);
+    expect(bridge.eventNames()).toEqual([]);
+  });
+
+  it("disposes through Symbol.dispose", () => {
+    const win = makeWindow();
+    const bridge = new TextureBridgeImpl(win, new TextureSender("t", 1920, 1080), null, baseOpts);
+
+    bridge[Symbol.dispose]();
+
+    expect(bridge.isDisposed).toBe(true);
+    expect(win.destroy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("TextureBridgeImpl.openPreview / closePreview", () => {
+  it("creates the preview window once, with the bridge's size and preview options", () => {
+    const opts: TextureBridgeOptions = { ...baseOpts, preview: { title: "P" } };
+    const bridge = new TextureBridgeImpl(makeWindow(), new TextureSender("t", 1, 1), null, opts);
+
+    bridge.openPreview();
+    bridge.openPreview();
+
+    expect(previewInstances).toHaveLength(1);
+    const [instance] = previewInstances;
+    expect(instance?.args).toEqual([1920, 1080, { title: "P" }]);
+    expect(instance?.open).toHaveBeenCalledTimes(2);
+  });
+
+  it("closes the preview window it opened", () => {
+    const bridge = new TextureBridgeImpl(
+      makeWindow(),
+      new TextureSender("t", 1, 1),
+      null,
+      baseOpts,
+    );
+    bridge.openPreview();
+
+    bridge.closePreview();
+
+    expect(previewInstances[0]?.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not open a preview after dispose()", () => {
+    const bridge = new TextureBridgeImpl(
+      makeWindow(),
+      new TextureSender("t", 1, 1),
+      null,
+      baseOpts,
+    );
+    bridge.dispose();
+
+    bridge.openPreview();
+
+    expect(previewInstances).toHaveLength(0);
+    expect(bridge.previewWindow).toBeNull();
+  });
+});
+
+describe("TextureBridgeImpl preview tap bounds", () => {
+  it("re-applies the tap when only the height changes", () => {
+    const sender = new TextureSender("t", 1920, 1080);
+    const bridge = new TextureBridgeImpl(makeWindow(), sender, null, baseOpts);
+    const oldest = bridge.forwardPreviewFrames(makeTarget(), { width: 384, height: 216 });
+    bridge.forwardPreviewFrames(makeTarget(), { width: 384, height: 288 });
+
+    oldest.dispose();
+
+    expect(setPreviewOf(sender)).toHaveBeenLastCalledWith(384, 288, expect.any(Function));
+    expect(setPreviewOf(sender)).toHaveBeenCalledTimes(2);
+  });
+
+  it("re-applies the tap when only the width changes", () => {
+    const sender = new TextureSender("t", 1920, 1080);
+    const bridge = new TextureBridgeImpl(makeWindow(), sender, null, baseOpts);
+    const oldest = bridge.forwardPreviewFrames(makeTarget(), { width: 384, height: 216 });
+    bridge.forwardPreviewFrames(makeTarget(), { width: 512, height: 216 });
+
+    oldest.dispose();
+
+    expect(setPreviewOf(sender)).toHaveBeenLastCalledWith(512, 216, expect.any(Function));
+    expect(setPreviewOf(sender)).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("TextureBridgeImpl preview polling defaults", () => {
+  it("polls for the readback by default on Windows", () => {
+    vi.useFakeTimers();
+    setPlatform("win32");
+    const sender = new TextureSender("t", 1920, 1080);
+    const bridge = new TextureBridgeImpl(makeWindow(), sender, null, baseOpts);
+    bridge.forwardPreviewFrames(makeTarget(), { width: 384, height: 216 });
+
+    paint(bridge);
+    vi.advanceTimersByTime(100);
+
+    expect(pollOf(sender)).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not poll by default on macOS", () => {
+    vi.useFakeTimers();
+    setPlatform("darwin");
+    const sender = new TextureSender("t", 1920, 1080);
+    const bridge = new TextureBridgeImpl(makeWindow(), sender, null, baseOpts);
+    bridge.forwardPreviewFrames(makeTarget(), { width: 384, height: 216 });
+
+    paint(bridge);
+    vi.advanceTimersByTime(100);
+
+    expect(pollOf(sender)).not.toHaveBeenCalled();
+  });
+
+  it("does not keep the process alive for a pending poll", () => {
+    const unref = vi.fn();
+    const timer: unknown = { unref };
+    vi.spyOn(globalThis, "setTimeout").mockReturnValue(timer as ReturnType<typeof setTimeout>);
+    const bridge = new TextureBridgeImpl(
+      makeWindow(),
+      new TextureSender("t", 1920, 1080),
+      null,
+      baseOpts,
+      "unit-scale",
+      () => new TextureSender("t", 1, 1),
+      true,
+    );
+    bridge.forwardPreviewFrames(makeTarget(), { width: 384, height: 216 });
+
+    paint(bridge);
+
+    expect(unref).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips a poll that fires after resize() lost the preview tap", () => {
+    vi.useFakeTimers();
+    const rebuilt = new TextureSender("t", 1, 1);
+    setPreviewOf(rebuilt).mockImplementation(() => {
+      throw new Error("tap unavailable");
+    });
+    const bridge = new TextureBridgeImpl(
+      makeWindow(),
+      new TextureSender("t", 1920, 1080),
+      null,
+      baseOpts,
+      "unit-scale",
+      () => rebuilt,
+      true,
+    );
+    bridge.forwardPreviewFrames(makeTarget(), { width: 384, height: 216 });
+    paint(bridge);
+
+    bridge.resize(1280, 720);
+    vi.advanceTimersByTime(100);
+
+    expect(pollOf(rebuilt)).not.toHaveBeenCalled();
+  });
+});
+
+describe("createTextureBridgeWith — preview and paint wiring", () => {
+  const deps = {
+    createWindow: () => new BrowserWindow(),
+    createSender: () => new TextureSender("t", 1, 1),
+  };
+
+  it("does not create a preview window when preview.enabled is false", async () => {
+    await createTextureBridgeWith(deps)({ ...baseOpts, preview: { enabled: false } });
+
+    expect(previewInstances).toHaveLength(0);
+  });
+
+  it("creates and opens a preview window when preview options are given", async () => {
+    await createTextureBridgeWith(deps)({ ...baseOpts, preview: {} });
+
+    expect(previewInstances).toHaveLength(1);
+    expect(previewInstances[0]?.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends every paint event of the render window", async () => {
+    const win = makeWindow();
+    await createTextureBridgeWith({ ...deps, createWindow: () => win })(baseOpts);
+    // `on` is overloaded per event, so read the recorded calls untyped.
+    const calls: ReadonlyArray<readonly unknown[]> = vi.mocked(win.webContents.on).mock.calls;
+    const paintHandler = calls.find(([event]) => event === "paint")?.[1];
+    if (typeof paintHandler !== "function") throw new Error("no paint handler registered");
+
+    paintHandler({ texture: { textureInfo: { id: 1 }, release: vi.fn() } });
+
+    expect(sendTextureFromPaintEvent).toHaveBeenCalledWith(expect.anything(), { id: 1 });
+  });
+});
