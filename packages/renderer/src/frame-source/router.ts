@@ -84,11 +84,14 @@ const listPlugin = (
     .map((items) => toEntries(plugin, items))
     .unwrapOr([]);
 
+/** The router's lifecycle: `open` until the first `dispose()`, then `disposed` for good. */
+type RouterState = { readonly kind: "open" } | { readonly kind: "disposed" };
+
 class FrameSourceRouterImpl implements FrameSourceRouter {
   private readonly plugins: readonly FrameSourcePlugin[];
   private readonly runner: (ref: string) => Result<ResolvedFrameSource, string>;
   private readonly onListError: FrameSourceRouterOptions["onListError"];
-  private disposed = false;
+  private state: RouterState = { kind: "open" };
 
   constructor(plugins: readonly FrameSourcePlugin[], options: FrameSourceRouterOptions) {
     this.plugins = plugins;
@@ -110,9 +113,18 @@ class FrameSourceRouterImpl implements FrameSourceRouter {
   }
 
   dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    throwFirstError([...this.plugins].reverse().map((plugin) => safeDispose(plugin)));
+    switch (this.state.kind) {
+      case "open":
+        this.state = { kind: "disposed" };
+        throwFirstError([...this.plugins].reverse().map((plugin) => safeDispose(plugin)));
+        return;
+      case "disposed":
+        return;
+      default: {
+        const _exhaustive: never = this.state;
+        throw new Error(`unhandled router state: ${JSON.stringify(_exhaustive)}`);
+      }
+    }
   }
 }
 

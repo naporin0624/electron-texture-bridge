@@ -155,6 +155,53 @@ describe("createSenderFrameSourceWith", () => {
     expect(harness.calls).toEqual(["forward", "start"]);
   });
 
+  it("starts each receiver exactly once per lifetime", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const a = plugin.connect("Resolume", target, {});
+    const b = plugin.connect("Resolume", target, {});
+    plugin.connect("Resolume", target, {});
+    expect(harness.receivers[0]?.start).toHaveBeenCalledOnce();
+
+    a.dispose();
+    b.dispose();
+    expect(harness.receivers[0]?.start).toHaveBeenCalledOnce();
+  });
+
+  it("starts a re-created receiver again", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    plugin.connect("Resolume", target, {}).dispose();
+    plugin.connect("Resolume", target, {});
+    expect(harness.receivers.map((r) => r.start.mock.calls.length)).toEqual([1, 1]);
+  });
+
+  it("does not deliver to a connection disposed by an earlier callback of the same event", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const late = { onFps: vi.fn(), onError: vi.fn() };
+    const handles: FrameForward[] = [];
+    plugin.connect("Resolume", target, {
+      onFps: () => handles[0]?.dispose(),
+      onError: () => handles[0]?.dispose(),
+    });
+    handles.push(plugin.connect("Resolume", target, late));
+
+    harness.receivers[0]?.emitter.emit("fps", 60);
+    harness.receivers[0]?.emitter.emit("error", new Error("late"));
+
+    expect(late.onFps).not.toHaveBeenCalled();
+    expect(late.onError).not.toHaveBeenCalled();
+  });
+
+  it("returns handles that are inactive after plugin dispose", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const forward = plugin.connect("Resolume", target, {});
+    plugin.dispose?.();
+    expect(forward.active).toBe(false);
+  });
+
   it("passes onStatus to the receiver's forward", () => {
     const harness = createHarness();
     const onStatus = vi.fn<(status: ForwardStatus) => void>();
