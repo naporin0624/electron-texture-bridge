@@ -106,20 +106,12 @@ fn build_macos(vendor_dir: &std::path::Path) {
     println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,@loader_path/../../vendor");
     println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
 
-    // `cargo run` のバイナリは target/debug/、`cargo test` の libtest バイナリは
-    // target/debug/deps/ に置かれる。両方から workspace の vendor/ を辿れるようにする。
-    // CARGO_BUILD_TARGET 指定時は target/<triple>/debug/deps/ と1段深くなるため
-    // 4段上のパスも追加する。
-    println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../vendor");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../../vendor");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../../../vendor");
-    // Cargo 1.100 から build-dir の新しい配置が既定になり、lib の unittest
-    // バイナリは target/debug/build/<pkg>/<hash>/out/ に置かれる（6段上が
-    // workspace root、CARGO_BUILD_TARGET 指定時は7段上）。
-    // `rustc-link-arg-tests` は lib の unittest に効かず（cargo#10937）、
-    // `rustc-link-arg` は cdylib にも入るため、絶対パスではなく相対パスで足す。
-    println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../../../../../vendor");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../../../../../../vendor");
+    // テストと bench の実行ファイルには rpath を足さない。置き場所は cargo の build-dir の
+    // 配置で変わり（1.100 から target/<profile>/build/<pkg>/<hash>/out/）、`rustc-link-arg` で
+    // 足すと配布する .node にも入ってしまう。代わりに root の .cargo/config.toml の [env] が
+    // DYLD_FALLBACK_FRAMEWORK_PATH を vendor/ に向け、cargo が起動するテスト・bench は配置に
+    // 関係なく Syphon.framework を見つける。pre-push が bench を直接起動するときは
+    // scripts/bench/native-bench.mts が同じ変数を渡す。
 
     let mut bench_args = vec!["-lsyphon_bridge".to_string(), "-lc++".to_string()];
     for framework in frameworks {

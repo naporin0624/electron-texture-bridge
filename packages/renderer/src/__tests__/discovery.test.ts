@@ -301,6 +301,15 @@ describe("SenderDiscovery", () => {
       expect(discovery.isDisposed).toBe(true);
     });
 
+    it("isDisposed stays false while idle, polling and stopped", () => {
+      expect(discovery.isDisposed).toBe(false);
+      discovery.start(100);
+      vi.advanceTimersByTime(100);
+      expect(discovery.isDisposed).toBe(false);
+      discovery.stop();
+      expect(discovery.isDisposed).toBe(false);
+    });
+
     it("start() after dispose() does not poll", () => {
       discovery.dispose();
       discovery.start(100);

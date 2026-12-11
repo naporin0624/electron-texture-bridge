@@ -142,18 +142,36 @@ export const readCriterionDir = (dir: string, target: string): CriterionDir => {
   };
 };
 
+/**
+ * The environment of one bench process. The hook starts the executables itself, so cargo's
+ * `[env]` (root .cargo/config.toml) does not reach them: dyld is pointed at the checkout's
+ * vendored Syphon.framework here instead, the same way cargo does for `cargo test` / `cargo bench`.
+ */
+export const benchProcessEnv = (
+  parent: NodeJS.ProcessEnv,
+  criterionHome: string,
+  checkout: string,
+): NodeJS.ProcessEnv => ({
+  ...parent,
+  CRITERION_HOME: criterionHome,
+  DYLD_FALLBACK_FRAMEWORK_PATH: join(checkout, "vendor"),
+});
+
+/** Where one bench process writes (`home`) and which checkout's vendored SDKs it loads. */
+export type TargetRunPlace = { readonly home: string; readonly checkout: string };
+
 /** Runs one bench executable with its own CRITERION_HOME; `args` defaults to the hook's timings. */
 export const runTarget = (
   exe: BenchExecutable,
-  dir: string,
+  { home, checkout }: TargetRunPlace,
   logFd: number,
   args: readonly string[] = CRITERION_ARGS,
 ): TargetRun => {
   const exitCode = spawnSync(exe.executable, args, {
-    env: { ...childEnv(), CRITERION_HOME: dir },
+    env: benchProcessEnv(childEnv(), home, checkout),
     stdio: ["ignore", logFd, logFd],
   }).status;
-  const { measurements, problems } = readCriterionDir(dir, exe.target);
+  const { measurements, problems } = readCriterionDir(home, exe.target);
   return {
     target: exe.target,
     measurements,
@@ -167,12 +185,33 @@ export const runTarget = (
   };
 };
 
+const checkoutOf = (side: Side, input: NativeBenchInput): string => {
+  switch (side) {
+    case "head":
+      return input.root;
+    case "base":
+      return input.baseRoot;
+    default: {
+      const _exhaustive: never = side;
+      throw new Error(`unhandled side: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
 const runOne = (
   side: Side,
   exe: BenchExecutable,
   round: number,
-  { workDir, logFd }: NativeBenchInput,
-): TargetRun => runTarget(exe, join(workDir, `${round}-${side}-${exe.target}`), logFd);
+  input: NativeBenchInput,
+): TargetRun =>
+  runTarget(
+    exe,
+    {
+      home: join(input.workDir, `${round}-${side}-${exe.target}`),
+      checkout: checkoutOf(side, input),
+    },
+    input.logFd,
+  );
 
 // Head and base of a target run back to back, so a drift of the machine lands on both. The first of a
 // pair runs slightly slower, so rounds alternate which side goes first.

@@ -46,10 +46,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          components: rustfmt
+      # Installs the toolchain pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
 
       - run: cargo fmt --check --manifest-path packages/native/Cargo.toml
 
@@ -84,7 +82,7 @@ jobs:
           changed=$(git diff --name-only "origin/$BASE_REF...HEAD" -- \
             packages/native/src packages/native/build.rs packages/native/Cargo.toml \
             packages/native/package.json packages/native/index.d.ts \
-            Cargo.toml Cargo.lock pnpm-lock.yaml scripts/native-typings .github/workflows/ci.yml)
+            Cargo.toml Cargo.lock rust-toolchain.toml pnpm-lock.yaml scripts/native-typings .github/workflows/ci.yml)
           if [ -n "$changed" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
@@ -104,10 +102,14 @@ jobs:
       - if: steps.paths.outputs.changed == 'true'
         run: pnpm install --frozen-lockfile --prefer-offline
 
+      # The typings below are generated on Linux, so an export behind a platform cfg would be missing from them (#231).
+      - name: "Check that no #[napi] export is cfg-gated"
+        if: steps.paths.outputs.changed == 'true'
+        run: pnpm exec tsx scripts/native-typings/check-napi-cfg.mts
+
+      # Installs the toolchain pinned in rust-toolchain.toml.
       - if: steps.paths.outputs.changed == 'true'
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
+        run: rustup toolchain install
 
       - if: steps.paths.outputs.changed == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
