@@ -1,9 +1,14 @@
 import type { MainToWorkerMessage } from "./worker-protocol";
 
 export type { MainToWorkerMessage, WorkerToMainMessage, WorkerMessage } from "./worker-protocol";
-export { bindSharedTextureReceiver } from "./shared-texture-consumer";
+export {
+  bindSharedTextureReceiver,
+  createSharedTextureBindingRegistry,
+} from "./shared-texture-consumer";
 export type {
+  BindSharedTextureReceiverOptions,
   BoundSharedTextureReceiver,
+  SharedTextureBindingRegistry,
   SharedTextureReceiverTarget,
   SharedTextureConsumerFrame,
   SharedTextureConsumerHandlers,
