@@ -161,28 +161,68 @@ The driver takes the state out, reduces it, puts the next state back, and
 then runs the effects:
 
 ```rust
+impl Phase {
+    /// The one place the driver reaches into a phase: an exhaustive accessor, no decisions.
+    fn receiver_mut(&mut self) -> Option<&mut Receiver> {
+        match self {
+            Phase::Idle { receiver } | Phase::Receiving { receiver, .. } => Some(receiver),
+            Phase::Released => None,
+        }
+    }
+}
+
 fn dispatch(&mut self, event: Event) {
     let phase = std::mem::replace(&mut self.phase, Phase::Released);
     let (next, effects) = reduce(phase, event);
     self.phase = next;
     for effect in effects {
-        self.run(effect);
+        run_effect(&mut self.phase, effect);
     }
 }
 
-fn run(&self, effect: Effect) {
+fn run_effect(phase: &mut Phase, effect: Effect) {
     match effect {
-        Effect::Start => {
-            // Borrow the resource from the new state. The driver locates it; it does not decide.
-            let Phase::Receiving { receiver, .. } = &self.phase else {
-                unreachable!("reduce emits Start only when entering Receiving");
-            };
-            receiver.start();
-        }
+        Effect::Start => phase
+            .receiver_mut()
+            .expect("reduce emits Start only together with a phase that keeps the receiver")
+            .start(),
         Effect::Dispose(receiver) => receiver.release(),
     }
 }
 ```
+
+**An effect that uses a resource the next phase keeps** (`Start` on the
+receiver that `Receiving` now owns) cannot carry the resource, because the
+phase owns it. The driver may reach it in exactly one way:
+
+- through **one exhaustive accessor** on the phase (`receiver_mut`), with an
+  `expect` whose message states the reducer's guarantee;
+- with **a reducer table test** that proves the guarantee: every row that
+  emits `Start` has a next phase whose accessor returns `Some`.
+
+The accessor only locates the resource. It does not choose behaviour. Do not
+scatter `let Phase::X { .. } = &self.phase else { unreachable!() }` through
+`run`, and do not branch on the phase anywhere else in the driver.
+
+**The reducer touches no shared or external state.** Locking an
+`Arc<Mutex<_>>`, pushing to a channel, closing a handle or calling FFI is I/O,
+even when the code is a single line. Return an effect
+(`Effect::Forget(handle)`) and let the driver run it.
+
+**A cell shared with another thread gets its own small state.** A callback on
+a native or worker thread (`Arc<Mutex<Pending>>`) is not part of the
+single-threaded reducer's state, but it can still race the teardown. Apply
+layer 1 inside the mutex:
+
+```rust
+enum Pending { Open { handles: Vec<u64> }, Closed }
+```
+
+- The teardown effect switches the cell to `Closed` and drains the handles
+  under the same lock.
+- The other thread matches on the cell. In `Closed`, it releases what it
+  brought (`close_handle(handle)`) instead of queueing it.
+- A `closed: bool` next to the `Vec` is the same smell as a sibling `Option`.
 
 **`Drop` or an explicit effect.** Replacing a variant drops the resources
 inside it, so in Rust a release can happen without any effect at all. Which
@@ -385,6 +425,9 @@ interface. Genovese uses it this way: `defineTranscodeTarget`,
 | Rust: relying on struct field drop order for an FFI release | effects in order (`AbortTsfn(tsfn)`, then `ReleaseNative(native)`) |
 | Rust: routes for edges that one crate owns | a single exhaustive `match` (compile-time coverage) |
 | Rust: a route that returns `Err(())` or panics on a non-matching input | `let Pattern = input else { return Err(input) };` (hand ownership back) |
+| Rust: `let Phase::X { r, .. } = &self.phase else { unreachable!() }` inside `run` | one exhaustive accessor (`phase.receiver_mut().expect("<reducer guarantee>")`) plus a reducer test |
+| Rust: `pending.lock().unwrap().retain(..)` inside `reduce` | return an effect; the driver touches the shared cell |
+| Rust: `closed: bool` next to a `Vec` in an `Arc<Mutex<_>>` shared with a callback thread | `enum Pending { Open { handles }, Closed }` inside the mutex |
 | a stored `status = "Connected"` | `describe(state)` |
 | a stale handle calling `map.delete(key)` | compare its entry to `map.get(key)` first |
 
