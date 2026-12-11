@@ -33,7 +33,7 @@
   },
   "1gt2fd9h466": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/frame-source/shared-receiver.ts:346:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+    "where": "src/frame-source/shared-receiver.ts:496:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   },
   "1m7ackfmut5": {
     "reason": "the poll interval discards the _tick promise, so awaiting the dispatch is unobservable; when the dispatch rejects, both variants produce exactly one unhandled rejection",
@@ -48,8 +48,8 @@
     "where": "src/bridge.ts:251:36 \"ok\" -> \"\""
   },
   "1rq139lkka0": {
-    "reason": "machine name only appears in UnmatchedTransitionError; the receiver table has a row for every (phase, event) pair (3 phases x 6 events), so the reducer never throws",
-    "where": "src/frame-source/shared-receiver.ts:232:45 \"shared receiver\" -> \"\""
+    "reason": "machine name only appears in UnmatchedTransitionError; the receiver table has a row for every (phase, event) pair (4 phases x 8 events), so the reducer never throws",
+    "where": "src/frame-source/shared-receiver.ts:408:45 \"shared receiver\" -> \"\""
   },
   "1tt9oiy9x0p": {
     "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
@@ -63,6 +63,10 @@
     "reason": "equivalent because retain() is called only from _fanOut and replaceSlotPending while the creator reference is still held, so refs never rises again after reaching 0; a further release without the guard takes refs below 0, which never equals 0, so imported.release() still runs exactly once",
     "where": "src/shared-texture-receiver.ts:154:9 this.refs === 0 -> false"
   },
+  "20zdkin3o4e": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/frame-source/router.ts:102:23 `unhandled router effect: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "21xcbi9wt5e": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/frame-source/shared-receiver.ts:294:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
@@ -72,8 +76,8 @@
     "where": "src/bridge.ts:75:41 \"\" -> \"Stryker was here!\""
   },
   "274s8wfkaai": {
-    "reason": "machine name only appears in UnmatchedTransitionError; the router table has a row for its only pair per phase (open/disposed x dispose), so the reducer never throws",
-    "where": "src/frame-source/router-lifecycle.ts:41:43 \"frame source router\" -> \"\""
+    "reason": "machine name only appears in UnmatchedTransitionError; the router table has a row for every (phase, event) pair (open/disposed x dispose/connect), so the reducer never throws",
+    "where": "src/frame-source/router-lifecycle.ts:66:43 \"frame source router\" -> \"\""
   },
   "2a9qs96uazt": {
     "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
@@ -93,7 +97,7 @@
   },
   "bdg3n6fwuf": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/frame-source/sender-connection.ts:190:25 `unhandled connection effect: ${JSON.stringify(_exhaustive)… -> ``"
+    "where": "src/frame-source/sender-connection.ts:193:25 `unhandled connection effect: ${JSON.stringify(_exhaustive)… -> ``"
   },
   "dd90cqyxdm": {
     "reason": "_tick runs only from the poll interval, which dispose() clears through stop(), so no tick starts after dispose",
@@ -113,11 +117,11 @@
   },
   "lqimb4g4sd": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/frame-source/sender-connection.ts:155:25 `unhandled connection state: ${JSON.stringify(_exhaustive)}` -> ``"
+    "where": "src/frame-source/sender-connection.ts:156:25 `unhandled connection state: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "ndwqnd61t1": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/frame-source/shared-receiver.ts:348:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
+    "where": "src/frame-source/shared-receiver.ts:498:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "rkomk5h2js": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
@@ -125,6 +129,6 @@
   },
   "vk42s07k1l": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/frame-source/sender-connection.ts:188:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+    "where": "src/frame-source/sender-connection.ts:191:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   }
 }
