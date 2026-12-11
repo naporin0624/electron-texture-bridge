@@ -29,10 +29,12 @@ if [[ "$touches_github" == "0" && ! "$title" =~ ^ci(\(|:|!) ]]; then
   exit 0
 fi
 
-jq -n --arg pr "$pr" --arg title "$title" '{
+# Only the digit-validated PR number goes into the context; the title is
+# attacker-controllable (anyone can open a PR) and must not reach the model here.
+jq -n --arg pr "$pr" '{
   hookSpecificOutput: {
     hookEventName: "PostToolUse",
-    additionalContext: ("CI 関連 PR #" + $pr + " (" + $title + ") がマージされました。今の作業が終わったら、.claude/skills/speeding-up-ci/SKILL.md の手順で CI 高速化と zizmor 対応の follow-up PR を origin/main から別ブランチで作ってください（マージはしない）。")
+    additionalContext: ("CI 関連 PR #" + $pr + " がマージされました。今の作業が終わったら、.claude/skills/speeding-up-ci/SKILL.md の手順で CI 高速化と zizmor 対応の follow-up PR を origin/main から別ブランチで作ってください（マージはしない）。")
   },
   systemMessage: ("CI 関連 PR #" + $pr + " のマージを検知: CI 高速化 + zizmor の follow-up PR を作ります")
 }'
