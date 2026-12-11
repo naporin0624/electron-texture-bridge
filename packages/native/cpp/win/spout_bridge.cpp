@@ -308,6 +308,21 @@ static bool spout_readback_format_supported(DXGI_FORMAT format) {
     }
 }
 
+// The format our own copies of the sender texture (push ring, ntStaging) are
+// created in and reported to JS as. A TYPELESS texture has a known byte layout
+// but no DXGI_FORMAT Electron accepts, so use the family's UNORM / FLOAT
+// member; CopyResource between formats of one family is valid. Every other
+// format is passed through unchanged (and rejected in Rust when Electron
+// cannot import it).
+static DWORD spout_copy_format(DXGI_FORMAT real) {
+    switch (real) {
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:     return DXGI_FORMAT_B8G8R8A8_UNORM;
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:     return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+    default:                                return static_cast<DWORD>(real);
+    }
+}
+
 // BGRA to RGBA, one row (matches syphon_convert_bgra_to_rgba on macOS).
 static void spout_convert_bgra_to_rgba(const uint8_t* src, uint8_t* dst, uint32_t pixel_count) {
     for (uint32_t i = 0; i < pixel_count; i++) {
@@ -609,6 +624,11 @@ struct SpoutReceiverBridge {
     DWORD                     senderFormat = 0; // DXGI_FORMAT as DWORD (e.g. 87=BGRA)
     HANDLE                    cachedSenderHandle = nullptr;
     ID3D11Texture2D*          senderTexture = nullptr; // opened from cachedSenderHandle
+    // senderTexture's real GetDesc() size / format, read when it is opened.
+    // Spout's sender map only carries what the sender declares (#190).
+    unsigned int              textureWidth = 0;
+    unsigned int              textureHeight = 0;
+    DXGI_FORMAT               textureFormat = DXGI_FORMAT_UNKNOWN;
     bool                      frameCountEnabled = false;
     bool                      accessMutexCreated = false;
     std::atomic<bool>         connected{false};
@@ -639,6 +659,9 @@ static void release_sender_texture(SpoutReceiverBridge* bridge) {
         bridge->senderTexture = nullptr;
     }
     bridge->cachedSenderHandle = nullptr;
+    bridge->textureWidth = 0;
+    bridge->textureHeight = 0;
+    bridge->textureFormat = DXGI_FORMAT_UNKNOWN;
 }
 
 // Look up the latest sender info from the Spout sender map and keep our
@@ -664,12 +687,6 @@ static bool refresh_sender(SpoutReceiverBridge* bridge) {
         return false;
     }
 
-    // Dimension / format tracking — caller decides whether to signal a 2
-    // "dimensions changed" return via staging compare.
-    bridge->senderWidth  = w;
-    bridge->senderHeight = h;
-    bridge->senderFormat = format;
-
     // Re-open the shared texture only when the handle changed. Sender
     // publishes a fresh DXGI share handle on restart or resize.
     if (!bridge->senderTexture || shareHandle != bridge->cachedSenderHandle) {
@@ -685,7 +702,30 @@ static bool refresh_sender(SpoutReceiverBridge* bridge) {
             return false;
         }
         bridge->cachedSenderHandle = shareHandle;
+
+        D3D11_TEXTURE2D_DESC realDesc = {};
+        bridge->senderTexture->GetDesc(&realDesc);
+        bridge->textureWidth  = realDesc.Width;
+        bridge->textureHeight = realDesc.Height;
+        bridge->textureFormat = realDesc.Format;
+        if (realDesc.Width != w || realDesc.Height != h ||
+            static_cast<DWORD>(realDesc.Format) != format) {
+            fprintf(stderr,
+                    "[SpoutBridge] sender '%s' declares %ux%u format %lu but its "
+                    "texture is %ux%u format %u; using the texture's values\n",
+                    bridge->senderName, w, h, static_cast<unsigned long>(format),
+                    realDesc.Width, realDesc.Height,
+                    static_cast<unsigned>(realDesc.Format));
+        }
     }
+
+    // Size / format tracking from the opened texture, never from the sender
+    // map: staging sized from declared values that differ from the texture
+    // makes CopyResource a silent no-op and hands back stale pixels (#190).
+    // Callers signal a 2 "dimensions changed" return via staging compare.
+    bridge->senderWidth  = bridge->textureWidth;
+    bridge->senderHeight = bridge->textureHeight;
+    bridge->senderFormat = spout_copy_format(bridge->textureFormat);
 
     // Enable the named semaphore + mutex once we know who we're talking to.
     if (!bridge->frameCountEnabled) {
@@ -1403,15 +1443,14 @@ int32_t spout_receiver_receive_rgba(void* handle,
     }
 
     // The format in Spout's sender map is only what the sender declares.
-    // Read back in the opened texture's real format, and only when it is 4
-    // bytes per pixel: the row copy below reads senderWidth * 4 bytes per row,
-    // which over-reads the mapped staging texture for narrower formats (#156).
-    D3D11_TEXTURE2D_DESC realDesc = {};
-    bridge->senderTexture->GetDesc(&realDesc);
-    if (!spout_readback_format_supported(realDesc.Format)) {
+    // Read back in the opened texture's real format (refresh_sender reads it
+    // with GetDesc), and only when it is 4 bytes per pixel: the row copy below
+    // reads senderWidth * 4 bytes per row, which over-reads the mapped staging
+    // texture for narrower formats (#156).
+    if (!spout_readback_format_supported(bridge->textureFormat)) {
         return -2;
     }
-    const DWORD readbackFormat = static_cast<DWORD>(realDesc.Format);
+    const DWORD readbackFormat = static_cast<DWORD>(bridge->textureFormat);
 
     // Dimensions or format changed since last CPU staging — report 2 so the
     // caller re-sizes its output buffer.
@@ -1650,6 +1689,23 @@ char* spout_discovery_list_senders(void) {
 
 void spout_discovery_free_string(char* str) {
     if (str) free(str);
+}
+
+// Test-only: overwrite the size a named sender declares in Spout's sender
+// map, keeping its share handle and format, so a test can make the declared
+// values disagree with the real texture (#190). spoutDX only rewrites the map
+// when its texture size changes, so the override sticks across later sends of
+// the same texture. Returns 0 on success, -1 when the sender is not found.
+int32_t spout_debug_override_declared_size(const char* sender_name,
+                                           uint32_t width, uint32_t height) {
+    if (!sender_name || !sender_name[0]) return -1;
+    spoutSenderNames names;
+    unsigned int w = 0;
+    unsigned int h = 0;
+    HANDLE share = nullptr;
+    DWORD format = 0;
+    if (!names.GetSenderInfo(sender_name, w, h, share, format)) return -1;
+    return names.UpdateSender(sender_name, width, height, share, format) ? 0 : -1;
 }
 
 } // extern "C"
