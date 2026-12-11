@@ -329,9 +329,17 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
         this.options.width,
         this.options.height,
         this.options.preview,
+        (error) => {
+          this.reportPreviewError(error);
+        },
       );
     }
     this.previewManager.open();
+  }
+
+  /** Best-effort report: a throwing listener is logged, never propagated (#253). */
+  private reportPreviewError(error: Error): void {
+    notifyForwardObserver(() => this.emit("previewError", error), "previewError listener");
   }
 
   closePreview(): void {
@@ -775,20 +783,20 @@ export const createTextureBridgeWith =
     // ---- Native sender ----
     const sender = deps.createSender(name, width, height);
 
-    // ---- Preview ----
-    const previewManager =
-      preview && preview.enabled !== false ? new PreviewManager(width, height, preview) : null;
-    previewManager?.open();
-
     // ---- Bridge instance ----
     const bridge = new TextureBridgeImpl(
       renderWindow,
       sender,
-      previewManager,
+      null,
       options,
       policy,
       deps.createSender,
     );
+
+    // ---- Preview ----
+    // Opened through the bridge so the preview manager reports its delivery
+    // failures as the bridge's "previewError" event (#253).
+    if (preview && preview.enabled !== false) bridge.openPreview();
 
     // ---- Paint handler (delegates to instance method, no private field access) ----
     renderWindow.webContents.on("paint", (event: PaintEvent) => {

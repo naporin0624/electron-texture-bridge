@@ -24,6 +24,7 @@ vi.mock("@napolab/texture-bridge-core", () => ({
 }));
 
 vi.mock("@napolab/texture-bridge-core/electron", () => ({
+  importTexture: vi.fn(),
   forwardSharedTexture: vi.fn(async () => undefined),
 }));
 

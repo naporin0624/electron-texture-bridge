@@ -109,6 +109,18 @@ export interface BridgeEvents {
    * black indefinitely while paint, sender and preview all stay healthy.
    */
   forwardStatus: [status: ForwardStatusEvent];
+  /**
+   * The preview window could not be fed a frame. Preview delivery is
+   * best-effort: the main sender keeps sending, and the failure never
+   * surfaces as an `"error"` event. The error is a `TextureImportError` (the
+   * shared texture could not be imported) or a `TextureDeliveryError` (it
+   * could not be sent to the preview page), with the original as `cause`.
+   *
+   * Fires on the first failure and again when the failure changes (import ↔
+   * send) or recurs after a successful frame — never per frame. A throwing
+   * listener is logged and does not stop later reports.
+   */
+  previewError: [error: Error];
   disposed: [];
   resize: [width: number, height: number];
 }

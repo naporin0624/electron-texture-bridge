@@ -18,12 +18,19 @@
 // that window (#114). updateSize() puts a Ready window back into Loading
 // (#280).
 //
+// Preview delivery results come back asynchronously (#253). A failure
+// (import or send) is reported through the bridge's "previewError" event only
+// when it differs from the last reported failure of the tracked window; a
+// successful send resets it. Results for a window the phase no longer tracks
+// are ignored, so the model only produces results for the tracked window.
+//
 // Run with a main module (--max-steps=12 --max-samples=30000 --seed=1):
 //   pnpm exec quint run specs/preview_manager.qnt --main=correct --invariant=<inv>   # every invariant holds
 //   pnpm exec quint run specs/preview_manager.qnt --main=bugReloadKeepsReady      --invariant=noSendWhileReloading  # violated
 //   pnpm exec quint run specs/preview_manager.qnt --main=bugClosedIgnoresIdentity --invariant=noOrphanWindow        # violated
 //   pnpm exec quint run specs/preview_manager.qnt --main=bugClosedKeepsListener   --invariant=noLeakedListener      # violated
 //   pnpm exec quint run specs/preview_manager.qnt --main=bugOpenSkipsListener     --invariant=trackedListener       # violated
+//   pnpm exec quint run specs/preview_manager.qnt --main=bugReportEveryFailure    --invariant=noRepeatedReport      # violated
 module preview_manager {
   // updateSize() moves Ready back to Loading (#280). False: it stays Ready.
   const RESET_READY_ON_RELOAD: bool
@@ -34,12 +41,18 @@ module preview_manager {
   const CLOSED_REMOVES_LISTENER: bool
   // open() registers the new window's listener. False: it does not.
   const OPEN_REGISTERS_LISTENER: bool
+  // A failure is reported only when it changes (#253). False: every failure.
+  const DEDUPE_FAILURES: bool
 
   type WinState = WinOpen | WinClosing | WinClosed
   type Phase = Closed | Loading(int) | Ready(int) | Closing(int)
 
   // ---- implementation state ----
   var phase: Phase
+
+  // The last reported delivery failure of the tracked window:
+  // "none" | "import" | "send" (TS: the `failure` field of loading/ready).
+  var failure: str
 
   // ---- environment state ----
   var windows: int -> WinState // every BrowserWindow ever created
@@ -49,6 +62,7 @@ module preview_manager {
 
   // ---- ghost ----
   var sentWhileLoading: bool // sendFrame() reached a page that had not acked
+  var repeatedReport: bool // the same failure was reported twice in a row
 
   pure val MAX_WINDOWS = 4
 
@@ -77,6 +91,8 @@ module preview_manager {
     loading' = Set(),
     nextId' = 1,
     sentWhileLoading' = false,
+    failure' = "none",
+    repeatedReport' = false,
   }
 
   // open: when not open, create a window, register its listener, load it.
@@ -89,6 +105,8 @@ module preview_manager {
     loading' = loading.union(Set(nextId)),
     nextId' = nextId + 1,
     sentWhileLoading' = sentWhileLoading,
+    failure' = "none",
+    repeatedReport' = repeatedReport,
   }
 
   // close: an open window closes; its listener stays until "closed".
@@ -100,6 +118,8 @@ module preview_manager {
     loading' = loading,
     nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
+    failure' = failure,
+    repeatedReport' = repeatedReport,
   }
 
   // dispose: remove the held listener, close an open window, end in Closed.
@@ -110,6 +130,8 @@ module preview_manager {
     loading' = loading,
     nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
+    failure' = failure,
+    repeatedReport' = repeatedReport,
   }
 
   // The user closes window w directly.
@@ -121,6 +143,8 @@ module preview_manager {
     loading' = loading,
     nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
+    failure' = failure,
+    repeatedReport' = repeatedReport,
   }
 
   pure def closedPhase(p: Phase, w: int): Phase = match p {
@@ -140,6 +164,8 @@ module preview_manager {
     loading' = loading.exclude(Set(w)),
     nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
+    failure' = failure,
+    repeatedReport' = repeatedReport,
   }
 
   pure def readyPhase(p: Phase, w: int, alive: bool): Phase = match p {
@@ -160,6 +186,8 @@ module preview_manager {
     ipcListeners' = ipcListeners,
     nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
+    failure' = failure,
+    repeatedReport' = repeatedReport,
   }
 
   pure def reloadPhase(p: Phase): Phase = match p {
@@ -178,6 +206,8 @@ module preview_manager {
     ipcListeners' = ipcListeners,
     nextId' = nextId,
     sentWhileLoading' = sentWhileLoading,
+    failure' = failure,
+    repeatedReport' = repeatedReport,
   }
 
   pure def isReady(p: Phase): bool = match p {
@@ -192,6 +222,8 @@ module preview_manager {
     isOpen,
     isReady(phase),
     sentWhileLoading' = (sentWhileLoading or loading.contains(trackedWin(phase))),
+    failure' = failure,
+    repeatedReport' = repeatedReport,
     phase' = phase,
     windows' = windows,
     ipcListeners' = ipcListeners,
@@ -199,9 +231,28 @@ module preview_manager {
     nextId' = nextId,
   }
 
+  // A delivery to the tracked window settles: "ok", or a failure at "import"
+  // or "send". A failure is reported unless it repeats the last one.
+  action previewResult(outcome: str): bool = all {
+    trackedWin(phase) != 0,
+    val reports = outcome != "ok" and (not(DEDUPE_FAILURES) or outcome != failure)
+    all {
+      failure' = if (outcome == "ok") "none" else outcome,
+      repeatedReport' = (repeatedReport or (reports and outcome == failure)),
+      phase' = phase,
+      windows' = windows,
+      ipcListeners' = ipcListeners,
+      loading' = loading,
+      nextId' = nextId,
+      sentWhileLoading' = sentWhileLoading,
+    },
+  }
+
   action step = {
     nondet w = 1.to(MAX_WINDOWS).oneOf()
+    nondet outcome = Set("ok", "import", "send").oneOf()
     any {
+      previewResult(outcome),
       open,
       close,
       dispose,
@@ -233,24 +284,31 @@ module preview_manager {
 
   // sendFrame() never delivers to a page that is (re)loading (#280).
   val noSendWhileReloading: bool = not(sentWhileLoading)
+
+  // The same delivery failure is not reported twice in a row (#253).
+  val noRepeatedReport: bool = not(repeatedReport)
 }
 
 module correct {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true).*
 }
 
 module bugReloadKeepsReady {
-  import preview_manager(RESET_READY_ON_RELOAD = false, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = false, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true).*
 }
 
 module bugClosedIgnoresIdentity {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = false, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = false, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true).*
 }
 
 module bugClosedKeepsListener {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = false, OPEN_REGISTERS_LISTENER = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = false, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true).*
 }
 
 module bugOpenSkipsListener {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = false).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = false, DEDUPE_FAILURES = true).*
+}
+
+module bugReportEveryFailure {
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = false).*
 }

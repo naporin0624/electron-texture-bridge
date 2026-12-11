@@ -1,8 +1,9 @@
-import { BrowserWindow, ipcMain, sharedTexture } from "electron";
+import { BrowserWindow, ipcMain } from "electron";
 import path from "path";
 import type { TextureInfo } from "@napolab/texture-bridge-core";
-import { sendImportedTexture } from "@napolab/texture-bridge-core/electron";
+import { importTexture, sendImportedTexture } from "@napolab/texture-bridge-core/electron";
 import { Result, ResultAsync, okAsync } from "neverthrow";
+import { TextureDeliveryError, TextureImportError } from "./errors";
 import { reducePreview, trackedWindow } from "./preview-manager-phase";
 import type {
   PreviewEffect,
@@ -22,14 +23,18 @@ const assetPath = (filename: string): string => {
   return path.join(__dirname, "assets", filename);
 };
 
+/** Wrap a failure with its stage's error class, keeping the original as `cause`. */
+const importFailure = (cause: unknown): TextureImportError =>
+  new TextureImportError(toError(cause).message, { cause });
+
+const deliveryFailure = (cause: unknown): TextureDeliveryError =>
+  new TextureDeliveryError(toError(cause).message, { cause });
+
 /**
- * `importSharedTexture` with its throw folded into a Result, bound once at
+ * Core's `importTexture` with its throw folded into a Result, bound once at
  * module scope (arguments are forwarded — no IIFE-style immediate call).
  */
-const safeImportSharedTexture = Result.fromThrowable(
-  (textureInfo: TextureInfo) => sharedTexture.importSharedTexture({ textureInfo }),
-  toError,
-);
+const safeImportSharedTexture = Result.fromThrowable(importTexture, importFailure);
 
 type PreviewReadyListener = (event: Electron.IpcMainEvent) => void;
 type Frame = { readonly textureInfo: TextureInfo };
@@ -43,25 +48,38 @@ const loadPreviewPage = (win: BrowserWindow, size: PreviewSize): void => {
   });
 };
 
+type Failure = { readonly stage: "import" | "send"; readonly error: Error };
+
 /**
- * Preview delivery is best-effort by design: both failure channels are
- * intentionally discarded at this edge (the main bridge already reports real
- * pipeline errors); sendImportedTexture funnels sync throws and rejections
- * alike into the ResultAsync error channel.
+ * Import a frame and send it to the preview window. Produces the outcome; it
+ * does not decide what to do with it. sendImportedTexture funnels sync throws
+ * and rejections alike into the ResultAsync error channel.
  */
-const sendPreviewFrame = (win: BrowserWindow, frame: Frame): void => {
-  void safeImportSharedTexture(frame.textureInfo)
+const deliverPreviewFrame = (win: BrowserWindow, frame: Frame): ResultAsync<void, Failure> =>
+  safeImportSharedTexture(frame.textureInfo)
+    .mapErr((error): Failure => ({ stage: "import", error }))
     .asyncAndThen((imported) => {
       if (!imported) return okAsync(undefined);
       return ResultAsync.fromPromise(
         sendImportedTexture(win.webContents.mainFrame, imported),
-        toError,
+        (cause): Failure => ({ stage: "send", error: deliveryFailure(cause) }),
       );
-    })
-    .match(
-      () => undefined,
-      () => undefined,
-    );
+    });
+
+/**
+ * Preview delivery is best-effort: a failure never stops the main send path.
+ * The outcome goes back to the reducer as a follow-up event, which decides
+ * whether the bridge reports it (#253).
+ */
+const sendPreviewFrame = (
+  win: BrowserWindow,
+  frame: Frame,
+  dispatch: (event: Event) => void,
+): void => {
+  void deliverPreviewFrame(win, frame).match(
+    () => dispatch({ kind: "preview-sent", win }),
+    ({ stage, error }) => dispatch({ kind: "preview-failed", win, stage, error }),
+  );
 };
 
 /**
@@ -71,10 +89,21 @@ const sendPreviewFrame = (win: BrowserWindow, frame: Frame): void => {
  */
 export class PreviewManager {
   readonly #title: string;
+  readonly #onError: (error: Error) => void;
   #phase: Phase;
 
-  constructor(width: number, height: number, options?: PreviewOptions) {
+  /**
+   * @param onError Receives preview delivery failures, once per change of
+   *   failure (import or send) and again after a successful send in between.
+   */
+  constructor(
+    width: number,
+    height: number,
+    options: PreviewOptions | undefined,
+    onError: (error: Error) => void,
+  ) {
     this.#title = options?.title ?? "Preview (GPU Zero-Copy)";
+    this.#onError = onError;
     this.#phase = { kind: "closed", size: { width, height } };
   }
 
@@ -124,7 +153,12 @@ export class PreviewManager {
         loadPreviewPage(effect.win, effect.size);
         return;
       case "send-frame":
-        sendPreviewFrame(effect.win, effect.frame);
+        sendPreviewFrame(effect.win, effect.frame, (event) => {
+          this.#dispatch(event);
+        });
+        return;
+      case "report-error":
+        this.#onError(effect.error);
         return;
       case "close-window":
         effect.win.close();

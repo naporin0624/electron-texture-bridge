@@ -12,23 +12,47 @@
  *
  * `size` lives in every phase because updateSize() records it whatever the
  * phase, and open() reads it.
+ *
+ * `failure` is the last delivery failure reported for the tracked window
+ * (#253): a failure is reported through the bridge only when it differs from
+ * it, and a successful send clears it. A new window starts at `"none"`.
  */
 export type PreviewSize = { readonly width: number; readonly height: number };
 
 /** The only part of a BrowserWindow the reducer reads. */
 export type PreviewWindow = { readonly webContents: { readonly id: number } };
 
+/** Where a preview delivery failed. */
+export type PreviewFailureStage = "import" | "send";
+
+/** The last reported delivery failure of the tracked window. */
+export type PreviewFailure = "none" | PreviewFailureStage;
+
 export type PreviewPhase<W extends PreviewWindow, L> =
   | { readonly kind: "closed"; readonly size: PreviewSize }
-  | { readonly kind: "loading"; readonly win: W; readonly listener: L; readonly size: PreviewSize }
-  | { readonly kind: "ready"; readonly win: W; readonly listener: L; readonly size: PreviewSize }
+  | {
+      readonly kind: "loading";
+      readonly win: W;
+      readonly listener: L;
+      readonly size: PreviewSize;
+      readonly failure: PreviewFailure;
+    }
+  | {
+      readonly kind: "ready";
+      readonly win: W;
+      readonly listener: L;
+      readonly size: PreviewSize;
+      readonly failure: PreviewFailure;
+    }
   | { readonly kind: "closing"; readonly listener: L; readonly size: PreviewSize };
 
 /**
  * `alive` is the environment fact "the tracked window exists and is not
  * destroyed" (the user can close it from the title bar before its "closed"
  * event fires). `window-created` / `window-closed` carry the window and
- * listener the driver created back into the reducer.
+ * listener the driver created back into the reducer. `preview-sent` /
+ * `preview-failed` carry a delivery's outcome back for the window it was sent
+ * to; it may no longer be the tracked one.
  */
 export type PreviewEvent<W extends PreviewWindow, L, F> =
   | { readonly kind: "open"; readonly alive: boolean }
@@ -38,14 +62,22 @@ export type PreviewEvent<W extends PreviewWindow, L, F> =
   | { readonly kind: "update-size"; readonly size: PreviewSize; readonly alive: boolean }
   | { readonly kind: "close"; readonly alive: boolean }
   | { readonly kind: "window-closed"; readonly win: W; readonly listener: L }
-  | { readonly kind: "dispose"; readonly alive: boolean };
+  | { readonly kind: "dispose"; readonly alive: boolean }
+  | { readonly kind: "preview-sent"; readonly win: W }
+  | {
+      readonly kind: "preview-failed";
+      readonly win: W;
+      readonly stage: PreviewFailureStage;
+      readonly error: Error;
+    };
 
 export type PreviewEffect<W extends PreviewWindow, L, F> =
   | { readonly kind: "create-window"; readonly size: PreviewSize }
   | { readonly kind: "load-page"; readonly win: W; readonly size: PreviewSize }
   | { readonly kind: "send-frame"; readonly win: W; readonly frame: F }
   | { readonly kind: "close-window"; readonly win: W }
-  | { readonly kind: "remove-listener"; readonly listener: L };
+  | { readonly kind: "remove-listener"; readonly listener: L }
+  | { readonly kind: "report-error"; readonly error: Error };
 
 export type PreviewStep<W extends PreviewWindow, L, F> = {
   readonly next: PreviewPhase<W, L>;
@@ -68,7 +100,7 @@ const loadingFrom = <W extends PreviewWindow, L, F>(
   event: Extract<PreviewEvent<W, L, F>, { kind: "window-created" }>,
   size: PreviewSize,
 ): PreviewStep<W, L, F> => ({
-  next: { kind: "loading", win: event.win, listener: event.listener, size },
+  next: { kind: "loading", win: event.win, listener: event.listener, size, failure: "none" },
   effects: [],
 });
 
@@ -89,6 +121,8 @@ const reduceClosed = <W extends PreviewWindow, L, F>(
     case "send":
     case "close":
     case "dispose":
+    case "preview-sent":
+    case "preview-failed":
       return unchanged(phase);
     default: {
       const _exhaustive: never = event;
@@ -103,7 +137,31 @@ const readyOnAck = <W extends PreviewWindow, L>(
   alive: boolean,
 ): PreviewPhase<W, L> => {
   if (!alive || senderId !== phase.win.webContents.id) return phase;
-  return { kind: "ready", win: phase.win, listener: phase.listener, size: phase.size };
+  return { ...phase, kind: "ready" };
+};
+
+/**
+ * A delivery failed for the tracked window: report it unless it repeats the
+ * last reported failure (#253).
+ */
+const recordFailure = <W extends PreviewWindow, L, F>(
+  phase: OpenPhase<W, L>,
+  event: Extract<PreviewEvent<W, L, F>, { kind: "preview-failed" }>,
+): PreviewStep<W, L, F> => {
+  if (event.win !== phase.win || event.stage === phase.failure) return unchanged(phase);
+  return {
+    next: { ...phase, failure: event.stage },
+    effects: [{ kind: "report-error", error: event.error }],
+  };
+};
+
+/** A delivery to the tracked window succeeded: clear the recorded failure. */
+const clearFailure = <W extends PreviewWindow, L>(
+  phase: OpenPhase<W, L>,
+  win: W,
+): PreviewPhase<W, L> => {
+  if (win !== phase.win || phase.failure === "none") return phase;
+  return { ...phase, failure: "none" };
 };
 
 const reduceOpen = <W extends PreviewWindow, L, F>(
@@ -127,7 +185,7 @@ const reduceOpen = <W extends PreviewWindow, L, F>(
       if (!event.alive) return unchanged({ ...phase, size: event.size });
       // The reloaded page is not ready until it acks again (#280).
       return {
-        next: { kind: "loading", win: phase.win, listener: phase.listener, size: event.size },
+        next: { ...phase, kind: "loading", size: event.size },
         effects: [{ kind: "load-page", win: phase.win, size: event.size }],
       };
     case "close":
@@ -156,6 +214,10 @@ const reduceOpen = <W extends PreviewWindow, L, F>(
             : []),
         ],
       };
+    case "preview-sent":
+      return unchanged(clearFailure(phase, event.win));
+    case "preview-failed":
+      return recordFailure(phase, event);
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled preview event: ${JSON.stringify(_exhaustive)}`);
@@ -190,6 +252,8 @@ const reduceClosing = <W extends PreviewWindow, L, F>(
     case "preview-ready":
     case "send":
     case "close":
+    case "preview-sent":
+    case "preview-failed":
       return unchanged(phase);
     default: {
       const _exhaustive: never = event;

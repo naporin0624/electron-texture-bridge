@@ -83,10 +83,6 @@
     "reason": "exhaustive never default in the discovery reducer/driver: phases, events and effects are only built inside discovery.ts / discovery-phase.ts (public methods map to fixed event kinds; start(intervalMs) only supplies a number), so no public or runtime input can reach an unknown kind",
     "where": "src/discovery.ts:77:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   },
-  "1pag7sy4fwn": {
-    "reason": "exhaustive never default: PreviewPhase / PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported), so no public input can carry an unknown kind (#266); unreachable for every typed value",
-    "where": "src/preview-manager-phase.ts:95:23 `unhandled preview event: ${JSON.stringify(_exhaustive)}` -> ``"
-  },
   "1rq139lkka0": {
     "reason": "machine name only appears in UnmatchedTransitionError; the receiver table has a row for every (phase, event) pair (4 phases x 8 events), so the reducer never throws",
     "where": "src/frame-source/shared-receiver.ts:408:45 \"shared receiver\" -> \"\""
@@ -122,14 +118,6 @@
   "274s8wfkaai": {
     "reason": "machine name only appears in UnmatchedTransitionError; the router table has a row for every (phase, event) pair (open/disposed x dispose/connect), so the reducer never throws",
     "where": "src/frame-source/router-lifecycle.ts:66:43 \"frame source router\" -> \"\""
-  },
-  "27an9cgsj0c": {
-    "reason": "exhaustive never default: PreviewPhase / PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported), so no public input can carry an unknown kind (#266); unreachable for every typed value",
-    "where": "src/preview-manager.ts:137:25 `unhandled preview effect: ${JSON.stringify(_exhaustive)}` -> ``"
-  },
-  "28mtdb1bxgv": {
-    "reason": "exhaustive never default: PreviewPhase / PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported), so no public input can carry an unknown kind (#266); unreachable for every typed value",
-    "where": "src/preview-manager-phase.ts:196:23 `unhandled preview event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "2f2fnglqhl7": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
@@ -223,10 +211,6 @@
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/frame-source/shared-receiver.ts:498:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
   },
-  "tjed8u787y": {
-    "reason": "exhaustive never default: PreviewPhase / PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported), so no public input can carry an unknown kind (#266); unreachable for every typed value",
-    "where": "src/preview-manager-phase.ts:161:23 `unhandled preview event: ${JSON.stringify(_exhaustive)}` -> ``"
-  },
   "v1cnmvwsw4": {
     "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
     "where": "src/receiver-lifecycle.ts:124:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
@@ -242,10 +226,6 @@
   "xikln7cleo": {
     "reason": "exhaustive never default in the discovery reducer/driver: phases, events and effects are only built inside discovery.ts / discovery-phase.ts (public methods map to fixed event kinds; start(intervalMs) only supplies a number), so no public or runtime input can reach an unknown kind",
     "where": "src/discovery-phase.ts:172:23 `unhandled discovery phase: ${JSON.stringify(_exhaustive)}` -> ``"
-  },
-  "xq4sfqskbh": {
-    "reason": "exhaustive never default: PreviewPhase / PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported), so no public input can carry an unknown kind (#266); unreachable for every typed value",
-    "where": "src/preview-manager.ts:135:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   },
   "yjz0mcl9kb": {
     "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",
