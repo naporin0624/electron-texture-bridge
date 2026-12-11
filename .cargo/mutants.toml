@@ -19,6 +19,7 @@ examine_globs = [
   "packages/native/src/js_dispatch.rs",
   "packages/native/src/pixel_format.rs",
   "packages/native/src/preview_gate.rs",
+  "packages/native/src/push_delivery.rs",
   "packages/native/src/push_rejection.rs",
   "packages/native/src/receiver_phase.rs",
   "packages/native/src/rgba_layout.rs",
