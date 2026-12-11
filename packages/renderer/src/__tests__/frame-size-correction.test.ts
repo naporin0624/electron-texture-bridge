@@ -52,6 +52,11 @@ describe("stepSizeCorrection", () => {
     expect(step.setSize).toEqual(size(1920 - MAX_CORRECTION_DELTA, 1080));
   });
 
+  it("never shrinks a 1 or 2 px request to 0 px or less", () => {
+    const tiny = stepSizeCorrection(startSizeCorrection(size(1, 2)), size(3, 4));
+    expect(tiny.setSize).toEqual(size(1, 1));
+  });
+
   it("leaves a clamped window alone (the #102 case: 1080x1080 for 1920x1080)", () => {
     const step = stepSizeCorrection(startSizeCorrection(HD), size(1080, 1080));
     expect(step.setSize).toBeNull();

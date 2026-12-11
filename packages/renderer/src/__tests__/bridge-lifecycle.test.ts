@@ -570,6 +570,43 @@ describe("TextureBridgeImpl frame size correction (#111)", () => {
     expect(win.setSize).toHaveBeenCalledExactlyOnceWith(1279, 719);
   });
 
+  it("does not correct after dispose()", () => {
+    const win = makeWindow();
+    const bridge = unitScaleBridge(win);
+    bridge.dispose();
+    paintSized(bridge, 1921, 1081);
+    expect(win.setSize).not.toHaveBeenCalled();
+  });
+
+  it("does not correct when a paint listener disposed the bridge mid-paint", () => {
+    const win = makeWindow();
+    const bridge = unitScaleBridge(win);
+    bridge.on("error", () => {
+      bridge.dispose();
+    });
+    vi.mocked(sendTextureFromPaintEvent).mockImplementationOnce(() => {
+      throw new Error("send failed");
+    });
+    paintSized(bridge, 1921, 1081);
+    expect(win.setSize).not.toHaveBeenCalled();
+  });
+
+  it("releases the texture and sends the frame even when the correcting setSize throws", () => {
+    const win = makeWindow();
+    vi.mocked(win.setSize).mockImplementationOnce(() => {
+      throw new Error("setSize failed");
+    });
+    const bridge = unitScaleBridge(win);
+    const release = vi.fn();
+    expect(() => {
+      bridge.handlePaint({
+        texture: { textureInfo: { codedSize: { width: 1921, height: 1081 } } as never, release },
+      });
+    }).toThrow("setSize failed");
+    expect(release).toHaveBeenCalledOnce();
+    expect(sendTextureFromPaintEvent).toHaveBeenCalledOnce();
+  });
+
   it("corrects toward the restored size after a failed resize", () => {
     const win = makeWindow();
     const { createSender } = recordingCreateSender([1]);

@@ -44,12 +44,13 @@ const sameSize = (a: Size | null, b: Size): boolean =>
  * Window size along one axis for a frame `coded` px long: shrink or grow the
  * window by the mismatch, or, when the mismatch is too large to be a rounding
  * quirk (the window is clamped to the display, #102), go back to the
- * requested size instead of chasing it.
+ * requested size instead of chasing it. Never below 1 px.
  */
 const correctAxis = (requested: number, windowSize: number, coded: number): number => {
   const delta = coded - requested;
   if (Math.abs(delta) > MAX_CORRECTION_DELTA) return requested;
-  return windowSize - delta;
+  // A 1 or 2 px request must never shrink the window to 0 px or less.
+  return Math.max(1, windowSize - delta);
 };
 
 /** A fresh state for a window that was just set to `requested`. */

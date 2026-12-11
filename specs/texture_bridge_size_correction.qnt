@@ -1,5 +1,5 @@
 // Model of the codedSize correction in packages/renderer/src/bridge.ts
-// (TextureBridgeImpl.correctFrameSize, #111), one axis only: width and height
+// (TextureBridgeImpl.correctFrameSize, frame-size-correction.ts, #111), one axis only: width and height
 // are corrected independently by the same rule.
 //
 // Environment (Windows, fractional display scaling): the offscreen window
@@ -15,7 +15,7 @@
 //     d = coded - requested
 //     target = |d| > MAX_DELTA ? requested      (a real clamp: undo our own
 //                                                correction, never chase it)
-//                              : windowSize - d
+//                              : max(1, windowSize - d)
 //     d == 0 or target == windowSize -> nothing
 //     attempts >= MAX_ATTEMPTS     -> nothing
 //     else setSize(target), attempts += 1, staleCoded = coded
@@ -26,7 +26,7 @@
 //   attemptsBounded       | holds   | bugNoCap
 //   driftBounded          | holds   | -
 //   clampLeftAlone        | holds   | -
-//   noSetSizeAfterDispose | holds   | -
+//   noSetSizeAfterDispose | holds   | bugNoDisposeGuard
 //   noOvershoot           | holds   | bugNoStaleSkip
 //
 // The quirk can change while the bridge runs (`displayChange`: the window
@@ -54,12 +54,15 @@
 //
 // Violated (expect "[violation] Found an issue"):
 //   pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=bugNoCap --invariant=attemptsBounded --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=bugNoDisposeGuard --invariant=noSetSizeAfterDispose --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/texture_bridge_size_correction.qnt --main=bugNoStaleSkip --invariant=noOvershoot --max-steps=12 --max-samples=30000 --seed=1
 module texture_bridge_size_correction {
   // Skip frames whose size equals the one that triggered the last setSize.
   const SKIP_STALE: bool
   // Stop after MAX_ATTEMPTS corrections per requested size.
   const CAP_ATTEMPTS: bool
+  // Paints after dispose() do nothing (handlePaint returns early).
+  const DISPOSE_GUARD: bool
 
   pure val MAX_DELTA = 2
   pure val MAX_ATTEMPTS = 3
@@ -77,13 +80,14 @@ module texture_bridge_size_correction {
     attempts: int,
     raced: bool, // see noOvershoot
     displayChanged: bool, // see noOvershoot
-    setAfterDispose: bool,
+    windowSizeAtDispose: int, // windowSize when dispose() ran, or NONE
   }
 
   var s: State
 
   pure def abs(x: int): int = if (x < 0) -x else x
   pure def min(a: int, b: int): int = if (a < b) a else b
+  pure def max(a: int, b: int): int = if (a > b) a else b
   pure def render(st: State, w: int): int = min(w + st.quirk, st.clamp)
 
   action init = all {
@@ -102,18 +106,18 @@ module texture_bridge_size_correction {
       attempts: 0,
       raced: false,
       displayChanged: false,
-      setAfterDispose: false,
+      windowSizeAtDispose: NONE,
     },
   }
 
   // correctFrameSize(coded)
   pure def correct(st: State, coded: int): State =
-    if (st.disposed) st
+    if (DISPOSE_GUARD and st.disposed) st
     else if (SKIP_STALE and coded == st.staleCoded) { ...st, lastCoded: coded }
     else {
       val d = coded - st.requested
       val seen = { ...st, lastCoded: coded, staleCoded: NONE }
-      val target = if (abs(d) > MAX_DELTA) st.requested else st.windowSize - d
+      val target = if (abs(d) > MAX_DELTA) st.requested else max(1, st.windowSize - d)
       if (d == 0 or target == st.windowSize) seen
       else if (CAP_ATTEMPTS and st.attempts >= MAX_ATTEMPTS) seen
       else {
@@ -161,7 +165,7 @@ module texture_bridge_size_correction {
 
   action dispose = all {
     not(s.disposed),
-    s' = { ...s, disposed: true },
+    s' = { ...s, disposed: true, windowSizeAtDispose: s.windowSize },
   }
 
   action step = any { paintFresh, paintStale, resize, displayChange, dispose }
@@ -177,7 +181,8 @@ module texture_bridge_size_correction {
   val clampLeftAlone: bool =
     (s.clamp + MAX_DELTA < s.requested and s.quirk <= MAX_DELTA) implies s.windowSize == s.requested
 
-  val noSetSizeAfterDispose: bool = not(s.setAfterDispose)
+  // The window is never set after dispose().
+  val noSetSizeAfterDispose: bool = s.disposed implies s.windowSize == s.windowSizeAtDispose
 
   // Correcting never leaves frames farther from the request than not
   // correcting would, and never pushes them past it to the other side.
@@ -205,13 +210,17 @@ module texture_bridge_size_correction {
 }
 
 module correct {
-  import texture_bridge_size_correction(SKIP_STALE = true, CAP_ATTEMPTS = true).*
+  import texture_bridge_size_correction(SKIP_STALE = true, CAP_ATTEMPTS = true, DISPOSE_GUARD = true).*
 }
 
 module bugNoCap {
-  import texture_bridge_size_correction(SKIP_STALE = true, CAP_ATTEMPTS = false).*
+  import texture_bridge_size_correction(SKIP_STALE = true, CAP_ATTEMPTS = false, DISPOSE_GUARD = true).*
 }
 
 module bugNoStaleSkip {
-  import texture_bridge_size_correction(SKIP_STALE = false, CAP_ATTEMPTS = true).*
+  import texture_bridge_size_correction(SKIP_STALE = false, CAP_ATTEMPTS = true, DISPOSE_GUARD = true).*
+}
+
+module bugNoDisposeGuard {
+  import texture_bridge_size_correction(SKIP_STALE = true, CAP_ATTEMPTS = true, DISPOSE_GUARD = false).*
 }

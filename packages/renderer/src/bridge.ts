@@ -284,7 +284,9 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
       return;
     }
 
-    this.correctFrameSize(texture.textureInfo.codedSize);
+    // Read before the release below; the correction runs last so a throwing
+    // setSize can neither leak the texture nor skip the fps tick.
+    const coded = texture.textureInfo.codedSize;
 
     try {
       // Best-effort monitors: the primitive reports defects, this driver
@@ -330,6 +332,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     if (fps !== null) {
       this.emit("fps", fps);
     }
+    this.correctFrameSize(coded);
   }
 
   /**
