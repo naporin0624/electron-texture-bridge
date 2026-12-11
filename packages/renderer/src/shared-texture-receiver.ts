@@ -390,7 +390,7 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
    */
   private _pending: SharedTextureFrame | null = null;
   private pollIntervalMs: number;
-  private mode: SharedTextureReceiveMode;
+  private readonly mode: SharedTextureReceiveMode;
 
   constructor(
     receiver: InstanceType<typeof TextureReceiver>,

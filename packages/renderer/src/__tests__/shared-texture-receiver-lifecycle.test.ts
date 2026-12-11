@@ -23,6 +23,8 @@ type SendCall = {
 };
 
 const mockReceiver = {
+  /** Records each native `new TextureReceiver(...)` call. */
+  construct: vi.fn<(senderName: string, appName?: string, serverUuid?: string) => void>(),
   receiveSharedTexture: vi.fn<() => MockFrame | null>().mockReturnValue(null),
   stop: vi.fn(),
   setFlipY: vi.fn<(flip: boolean) => void>(),
@@ -71,6 +73,9 @@ const mockCloseNativeHandle = vi.fn<(handle: Buffer) => void>();
 
 vi.mock("@napolab/texture-bridge-core", () => ({
   TextureReceiver: class MockTextureReceiver {
+    constructor(senderName: string, appName?: string, serverUuid?: string) {
+      mockReceiver.construct(senderName, appName, serverUuid);
+    }
     receiveSharedTexture = mockReceiver.receiveSharedTexture;
     stop = mockReceiver.stop;
     setFlipY = mockReceiver.setFlipY;
@@ -904,6 +909,20 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     expect(() => createSharedTextureReceiver({ senderName: "test", pollIntervalMs: 0 })).toThrow(
       "pollIntervalMs must be a positive finite number",
     );
+    expect(mockReceiver.construct).not.toHaveBeenCalled();
+  });
+
+  it("constructs the native receiver with the sender identity once the options are valid", () => {
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      appName: "app",
+      serverUuid: "uuid",
+      mode: "poll",
+    });
+
+    expect(mockReceiver.construct).toHaveBeenCalledTimes(1);
+    expect(mockReceiver.construct).toHaveBeenCalledWith("test", "app", "uuid");
+    bridge.dispose();
   });
 
   it("rejects a mode outside push / poll at construction", () => {
@@ -914,6 +933,7 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
 
     expect(create).toThrow(TypeError);
     expect(create).toThrow('mode must be "push" or "poll", got "pull"');
+    expect(mockReceiver.construct).not.toHaveBeenCalled();
     expect(mockReceiver.setFlipY).not.toHaveBeenCalled();
   });
 
