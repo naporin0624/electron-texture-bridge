@@ -1,4 +1,8 @@
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod js_args;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod js_dispatch;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod preview_gate;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod push_rejection;
@@ -151,7 +155,7 @@ const PREVIEW_QUEUE_SIZE: usize = 2;
 /// is bound behind this: a detached delivery passes no frame and stops here.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn preview_dispatch(ctx: CallContext) -> Result<JsUndefined> {
-    if ctx.length > 1 {
+    if js_dispatch::preview_has_frame(ctx.length) {
         let target: JsFunction = ctx.get(0)?;
         let frame: JsUnknown = ctx.get(1)?;
         // A throw propagates as the pending exception (uncaught, as before).
@@ -235,20 +239,16 @@ fn create_preview_sink(
         // A full gate drops this preview frame (best-effort) before it is
         // copied. A failed call (the TSFN is being torn down with its env)
         // returns the slot so the count stays honest.
-        if !gate.try_acquire() {
-            return;
-        }
-        let status = sink_tsfn.call(
-            PreviewPayload {
-                data: bytes.to_vec(),
-                width,
-                height,
-            },
-            napi::threadsafe_function::ThreadsafeFunctionCallMode::NonBlocking,
-        );
-        if status != napi::Status::Ok {
-            gate.release();
-        }
+        gate.send(|| {
+            sink_tsfn.call(
+                PreviewPayload {
+                    data: bytes.to_vec(),
+                    width,
+                    height,
+                },
+                napi::threadsafe_function::ThreadsafeFunctionCallMode::NonBlocking,
+            ) == napi::Status::Ok
+        });
     });
     Ok((PreviewTap { tsfn, cell }, sink))
 }
@@ -424,14 +424,8 @@ impl TextureSender {
 
         #[cfg(target_os = "macos")]
         {
-            // Extract pointer from buffer (8 bytes = u64 pointer on 64-bit)
-            if surface_buffer.len() < 8 {
-                return Err(Error::from_reason("Surface buffer too small"));
-            }
-            let ptr_bytes: [u8; 8] = surface_buffer[..8]
-                .try_into()
-                .map_err(|_| Error::from_reason("Failed to read surface pointer"))?;
-            let surface_ptr = u64::from_le_bytes(ptr_bytes);
+            let surface_ptr =
+                js_args::decode_surface_pointer(&surface_buffer).map_err(Error::from_reason)?;
 
             inner
                 .send_surface(surface_ptr, width, height)
@@ -503,12 +497,7 @@ impl TextureSender {
     /// Get the current platform name.
     #[napi]
     pub fn platform(&self) -> String {
-        #[cfg(target_os = "windows")]
-        return "spout".to_string();
-        #[cfg(target_os = "macos")]
-        return "syphon-metal".to_string();
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        return "unsupported".to_string();
+        js_args::platform_name().to_string()
     }
 }
 
@@ -660,12 +649,7 @@ mod symbol_dispose {
 /// Returns the current platform's texture sharing protocol name.
 #[napi]
 pub fn get_platform() -> String {
-    #[cfg(target_os = "windows")]
-    return "spout".to_string();
-    #[cfg(target_os = "macos")]
-    return "syphon-metal".to_string();
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    return "unsupported".to_string();
+    js_args::platform_name().to_string()
 }
 
 // ============================================================
@@ -781,7 +765,7 @@ fn shared_texture_frame_from_iosurface(
         height: info.height,
         pixel_format: info.pixel_format_string(),
         owner_pid: std::process::id(),
-        handle: info.iosurface_ptr.to_le_bytes().to_vec().into(),
+        handle: js_args::encode_native_handle(info.iosurface_ptr).into(),
     }
 }
 
@@ -821,7 +805,7 @@ impl PushFrame {
             height: self.height,
             pixel_format: self.pixel_format,
             owner_pid: std::process::id(),
-            handle: self.handle.to_le_bytes().to_vec().into(),
+            handle: js_args::encode_native_handle(self.handle).into(),
         }
     }
 }
@@ -888,17 +872,21 @@ enum PushDelivery {
 /// dropped when no `onError` was given (it is still logged natively).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn push_dispatch(ctx: CallContext) -> Result<JsUndefined> {
-    if ctx.length > 3 {
-        let on_error: JsUnknown = ctx.get(1)?;
-        if on_error.get_type()? == ValueType::Function {
-            let error: JsUnknown = ctx.get(3)?;
-            // A throw propagates as the pending exception, like onFrame's.
-            unsafe { on_error.cast::<JsFunction>() }.call(None, &[error])?;
+    match js_dispatch::push_call(ctx.length) {
+        js_dispatch::PushCall::Rejection => {
+            let on_error: JsUnknown = ctx.get(1)?;
+            if js_dispatch::rejection_reaches_on_error(on_error.get_type()?) {
+                let error: JsUnknown = ctx.get(3)?;
+                // A throw propagates as the pending exception, like onFrame's.
+                unsafe { on_error.cast::<JsFunction>() }.call(None, &[error])?;
+            }
         }
-    } else if ctx.length > 2 {
-        let on_frame: JsFunction = ctx.get(0)?;
-        let frame: JsUnknown = ctx.get(2)?;
-        on_frame.call(None, &[frame])?;
+        js_dispatch::PushCall::Frame => {
+            let on_frame: JsFunction = ctx.get(0)?;
+            let frame: JsUnknown = ctx.get(2)?;
+            on_frame.call(None, &[frame])?;
+        }
+        js_dispatch::PushCall::Nothing => {}
     }
     ctx.env.get_undefined()
 }
@@ -1270,14 +1258,12 @@ impl TextureReceiver {
                 Ok(Some(info)) => {
                     let pixel_format = dxgi_format_to_pixel_format(info.format)
                         .map_err(|e| Error::from_reason(e))?;
-                    let mut bytes = vec![0u8; 8];
-                    bytes.copy_from_slice(&info.nt_handle.to_le_bytes());
                     Ok(Some(SharedTextureFrame {
                         width: info.width,
                         height: info.height,
                         pixel_format: pixel_format.to_string(),
                         owner_pid: std::process::id(),
-                        handle: bytes.into(),
+                        handle: js_args::encode_native_handle(info.nt_handle).into(),
                     }))
                 }
                 Ok(None) => Ok(None),
@@ -1427,12 +1413,7 @@ impl TextureReceiver {
     /// Get the current platform name.
     #[napi]
     pub fn platform(&self) -> String {
-        #[cfg(target_os = "windows")]
-        return "spout".to_string();
-        #[cfg(target_os = "macos")]
-        return "syphon-metal".to_string();
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        return "unsupported".to_string();
+        js_args::platform_name().to_string()
     }
 }
 
@@ -1443,16 +1424,7 @@ impl TextureReceiver {
 /// Buffer must be 8 bytes LE.
 #[napi]
 pub fn close_native_handle(handle: napi::bindgen_prelude::Buffer) -> Result<()> {
-    if handle.len() != 8 {
-        return Err(Error::from_reason(format!(
-            "close_native_handle: expected 8-byte buffer, got {}",
-            handle.len()
-        )));
-    }
-    let bytes: [u8; 8] = handle[..8]
-        .try_into()
-        .map_err(|_| Error::from_reason("Failed to read 8-byte handle buffer"))?;
-    let raw = u64::from_le_bytes(bytes);
+    let raw = js_args::decode_native_handle(&handle).map_err(Error::from_reason)?;
 
     #[cfg(target_os = "windows")]
     {
