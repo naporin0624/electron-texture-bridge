@@ -210,7 +210,10 @@ export interface TextureBridge {
    * @throws when the replacement native `TextureSender` cannot be
    * constructed (name collision, device failure). The requested size is
    * rolled back and the previous sender rebuilt before the throw escapes,
-   * so the bridge stays usable.
+   * so the bridge stays usable. If the previous sender cannot be rebuilt
+   * either, the bridge is disposed (`"disposed"` fires) and an
+   * `AggregateError` is thrown whose `errors` are `[original, rollback]`
+   * and whose `cause` is the original error.
    */
   resize(width: number, height: number): void;
 

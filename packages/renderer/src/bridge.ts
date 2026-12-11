@@ -569,16 +569,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     try {
       this.sender = this.createSender(this.options.name, width, height);
     } catch (err) {
-      this.options = prevOpts;
-      const prevDip = resolveWindowDipSize(
-        prevOpts,
-        this.policy,
-        screen.getPrimaryDisplay().scaleFactor,
-      );
-      this._renderWindow.setSize(prevDip.width, prevDip.height);
-      this.sender = this.createSender(prevOpts.name, prevOpts.width, prevOpts.height);
-      this.reapplyPreviewTap();
-      throw err;
+      this.rollbackResize(prevOpts, err);
     }
     // The preview tap lives on the native sender, which was just replaced.
     this.reapplyPreviewTap();
@@ -587,6 +578,34 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     this.previewManager?.updateSize(width, height);
 
     this.emit("resize", width, height);
+  }
+
+  /**
+   * Restore the pre-resize window size and sender after the new sender
+   * failed, then rethrow `cause`. If the rollback sender fails too, the
+   * stopped sender cannot be replaced, so the bridge is disposed instead of
+   * staying alive on it (#116), and both errors are thrown together.
+   */
+  private rollbackResize(prevOpts: TextureBridgeOptions, cause: unknown): never {
+    this.options = prevOpts;
+    const prevDip = resolveWindowDipSize(
+      prevOpts,
+      this.policy,
+      screen.getPrimaryDisplay().scaleFactor,
+    );
+    this._renderWindow.setSize(prevDip.width, prevDip.height);
+    try {
+      this.sender = this.createSender(prevOpts.name, prevOpts.width, prevOpts.height);
+    } catch (rollbackError) {
+      this.dispose();
+      throw new AggregateError(
+        [cause, rollbackError],
+        "resize failed and the previous sender could not be restored; the bridge was disposed",
+        { cause },
+      );
+    }
+    this.reapplyPreviewTap();
+    throw cause;
   }
 
   /** Re-install the preview tap on a freshly constructed sender. */
