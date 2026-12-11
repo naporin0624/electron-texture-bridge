@@ -694,6 +694,17 @@ struct SpoutReceiverBridge {
     unsigned int      cpuStagingHeight = 0;
     DWORD             cpuStagingFormat = 0;
 
+    // Single-sample texture a multisampled sender texture is resolved into
+    // when it cannot be resolved straight into the destination copy (#219):
+    // an sRGB texture cannot resolve into our UNORM copies, and the CPU
+    // staging texture cannot be a resolve destination at all. Created on
+    // first use, recreated when the sender's size or format changes, and
+    // released with the bridge. Guarded by ioMutex like the other copies.
+    ID3D11Texture2D*  resolveTexture = nullptr;
+    unsigned int      resolveWidth = 0;
+    unsigned int      resolveHeight = 0;
+    DXGI_FORMAT       resolveFormat = DXGI_FORMAT_UNKNOWN;
+
     // Push path worker, or null while nobody is subscribed. Only touched on
     // the JS thread (set_frame_callback / destroy).
     SpoutPushWorker*  pushWorker = nullptr;
@@ -795,15 +806,11 @@ static bool refresh_sender(SpoutReceiverBridge* bridge) {
     return true;
 }
 
-// Whether a multisampled sender texture can be resolved into one of our
-// DEFAULT-usage copies in `dstFormat`. ResolveSubresource cannot write a CPU
-// staging texture, needs the source to be typeless or of exactly that format,
-// and needs the device to support resolving the format.
-static bool sender_texture_resolvable(SpoutReceiverBridge* bridge,
-                                      DWORD dstFormat,
-                                      bool dstIsStaging) {
-    if (dstIsStaging) return false;
-    const DXGI_FORMAT format = static_cast<DXGI_FORMAT>(dstFormat);
+// Whether the multisampled sender texture can be resolved in `format` into a
+// DEFAULT-usage, single-sample texture of that format. ResolveSubresource
+// needs the source to be typeless (of the same family) or of exactly that
+// format, and the device to support resolving the format.
+static bool sender_texture_resolvable_as(SpoutReceiverBridge* bridge, DXGI_FORMAT format) {
     const DXGI_FORMAT src = bridge->textureFormat;
     const bool srcTypeless = src != DXGI_FORMAT_UNKNOWN && spout_format_group(src) == src;
     if (!(srcTypeless ? spout_format_group(format) == src : src == format)) return false;
@@ -812,12 +819,90 @@ static bool sender_texture_resolvable(SpoutReceiverBridge* bridge,
     return (support & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE) != 0;
 }
 
+// The typed format the multisampled sender texture is resolved in when it
+// goes through resolveTexture: its own format when typed (an sRGB texture
+// resolves as sRGB, #219), else the copy format picked for it, which is a
+// typed member of the same family.
+static DXGI_FORMAT intermediate_resolve_format(SpoutReceiverBridge* bridge) {
+    const DXGI_FORMAT src = bridge->textureFormat;
+    const bool srcTypeless = src != DXGI_FORMAT_UNKNOWN && spout_format_group(src) == src;
+    return srcTypeless ? static_cast<DXGI_FORMAT>(bridge->senderFormat) : src;
+}
+
+// Make resolveTexture a single-sample DEFAULT texture of the sender
+// texture's size in `format`, recreating it when the size or format changed.
+static bool ensure_resolve_texture(SpoutReceiverBridge* bridge, DXGI_FORMAT format) {
+    const unsigned int width = bridge->textureWidth;
+    const unsigned int height = bridge->textureHeight;
+    if (bridge->resolveTexture &&
+        bridge->resolveWidth == width &&
+        bridge->resolveHeight == height &&
+        bridge->resolveFormat == format) {
+        return true;
+    }
+    if (bridge->resolveTexture) {
+        bridge->resolveTexture->Release();
+        bridge->resolveTexture = nullptr;
+    }
+    bridge->resolveWidth = 0;
+    bridge->resolveHeight = 0;
+    bridge->resolveFormat = DXGI_FORMAT_UNKNOWN;
+    if (!bridge->device || width == 0 || height == 0) return false;
+
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    HRESULT hr = bridge->device->CreateTexture2D(&desc, nullptr, &bridge->resolveTexture);
+    if (FAILED(hr) || !bridge->resolveTexture) {
+        fprintf(stderr,
+                "[SpoutBridge] CreateTexture2D(resolve %ux%u fmt=%u) failed hr=0x%08lx\n",
+                width, height, static_cast<unsigned>(format), static_cast<unsigned long>(hr));
+        bridge->resolveTexture = nullptr;
+        return false;
+    }
+    bridge->resolveWidth = width;
+    bridge->resolveHeight = height;
+    bridge->resolveFormat = format;
+    return true;
+}
+
+// Resolve the multisampled sender texture into `dst`. Straight into `dst`
+// when it is a DEFAULT texture the source resolves into; otherwise into
+// resolveTexture and then CopyResource into `dst` (same family): that covers
+// an sRGB source with our UNORM copies (#219) and the CPU staging texture,
+// which cannot be a resolve destination. Returns false, copying nothing, when
+// the device cannot resolve the texture's format at all.
+static bool resolve_sender_texture(SpoutReceiverBridge* bridge,
+                                   ID3D11Texture2D* dst,
+                                   DWORD dstFormat,
+                                   bool dstIsStaging) {
+    ID3D11Texture2D* src = bridge->senderTexture;
+    const DXGI_FORMAT direct = static_cast<DXGI_FORMAT>(dstFormat);
+    if (!dstIsStaging && sender_texture_resolvable_as(bridge, direct)) {
+        bridge->context->ResolveSubresource(dst, 0, src, 0, direct);
+        return true;
+    }
+    const DXGI_FORMAT via = intermediate_resolve_format(bridge);
+    if (!sender_texture_resolvable_as(bridge, via)) return false;
+    if (!ensure_resolve_texture(bridge, via)) return false;
+    bridge->context->ResolveSubresource(bridge->resolveTexture, 0, src, 0, via);
+    bridge->context->CopyResource(dst, bridge->resolveTexture);
+    return true;
+}
+
 // Copy the sender texture's mip 0, array slice 0 into `dst`, a texture with
 // one mip, one slice and one sample of senderWidth x senderHeight in
 // `dstFormat`. CopyResource needs identical layouts and silently copies
 // nothing otherwise, which hands back stale pixels as a new frame (#208), so:
 // - a mipmapped or array texture copies subresource 0;
-// - a multisampled one is resolved (see sender_texture_resolvable).
+// - a multisampled one is resolved (see resolve_sender_texture).
 // Call with the sender texture's access held. Returns false, copying nothing,
 // when the texture cannot be copied into `dst`.
 static bool copy_sender_texture(SpoutReceiverBridge* bridge,
@@ -826,9 +911,7 @@ static bool copy_sender_texture(SpoutReceiverBridge* bridge,
                                 bool dstIsStaging) {
     ID3D11Texture2D* src = bridge->senderTexture;
     if (bridge->textureSampleCount > 1) {
-        if (!sender_texture_resolvable(bridge, dstFormat, dstIsStaging)) return false;
-        bridge->context->ResolveSubresource(dst, 0, src, 0, static_cast<DXGI_FORMAT>(dstFormat));
-        return true;
+        return resolve_sender_texture(bridge, dst, dstFormat, dstIsStaging);
     }
     if (bridge->textureMipLevels > 1 || bridge->textureArraySize > 1) {
         bridge->context->CopySubresourceRegion(dst, 0, 0, 0, 0, src, 0, nullptr);
@@ -1510,6 +1593,7 @@ void spout_receiver_destroy(void* handle) {
     }
     if (bridge->ntStaging)   { bridge->ntStaging->Release();   bridge->ntStaging = nullptr; }
     if (bridge->cpuStaging)  { bridge->cpuStaging->Release();  bridge->cpuStaging = nullptr; }
+    if (bridge->resolveTexture) { bridge->resolveTexture->Release(); bridge->resolveTexture = nullptr; }
     release_sender_texture(bridge);
 
     if (bridge->frameCount) {
@@ -1540,7 +1624,7 @@ int32_t spout_receiver_has_new_frame(void* handle) {
 //   2 = dimensions changed (out_width/out_height have new dims, caller must re-allocate)
 //  -1 = not connected / no sender
 //  -2 = the sender's texture is not 4 bytes per pixel RGBA/BGRA (cannot be read back)
-//  -3 = the sender's texture is multisampled (cannot be read back)
+//  -3 = the sender's multisampled texture is in a format the device cannot resolve
 int32_t spout_receiver_receive_rgba(void* handle,
                                      uint8_t* out_buffer, uint32_t buffer_size,
                                      uint32_t* out_width, uint32_t* out_height) {
@@ -1562,11 +1646,6 @@ int32_t spout_receiver_receive_rgba(void* handle,
         return -2;
     }
     const DWORD readbackFormat = static_cast<DWORD>(bridge->textureFormat);
-    // A multisampled texture can only be resolved into a DEFAULT-usage
-    // texture, not the CPU staging one (#208).
-    if (bridge->textureSampleCount > 1) {
-        return -3;
-    }
 
     // Dimensions or format changed since last CPU staging — report 2 so the
     // caller re-sizes its output buffer.

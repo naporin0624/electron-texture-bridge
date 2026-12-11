@@ -148,7 +148,7 @@ impl Receiver {
         //  2 = dimensions changed (next poll will use updated size)
         // -1 = not connected (sender disconnected or never appeared)
         // -2 = the sender's texture is not 4 bytes per pixel RGBA / BGRA
-        // -3 = the sender's texture is multisampled
+        // -3 = the sender's multisampled texture cannot be resolved
         match ret {
             0 => {
                 let actual_size = (width as usize) * (height as usize) * 4;
@@ -165,7 +165,7 @@ impl Receiver {
                     .into(),
             ),
             -3 => Err(
-                "Spout sender's texture is multisampled and cannot be read back as RGBA (receive it as a shared texture instead)"
+                "Spout sender's texture is multisampled in a format that cannot be resolved for RGBA readback"
                     .into(),
             ),
             _ => Ok(None),
