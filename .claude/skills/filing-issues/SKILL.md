@@ -1,13 +1,15 @@
 ---
 name: filing-issues
-description: Use when you notice a problem during work that is outside the current task's scope — a bug, a test gap, doc drift, a tooling or CI issue, a Quint counterexample or mutator survivor — and are tempted to fix it inline or just mention it. Also when grouping several related problems under one parent issue with GitHub sub-issues.
+description: Use when you notice a problem during work that is outside the current task's scope — a bug, a test gap, doc drift, a tooling or CI issue, a Quint counterexample or mutator survivor, a side topic — and are tempted to fix it inline, just mention it, or ask whether to work on it. Also when starting work on a filed issue (fork session), and when grouping several related problems under one parent issue with GitHub sub-issues.
 ---
 
 # Filing issues
 
-A problem found mid-task is filed as a GitHub issue, not fixed inline and not left in chat. Fixing it inline mixes unrelated changes into the current PR; only mentioning it loses it.
+A problem or side topic found mid-session is filed as a GitHub issue **first**: not fixed inline, not left in chat, and without asking the user whether to work on it. Fixing it inline mixes unrelated changes into the current PR; only mentioning it loses it.
 
-File when the problem is **out of scope** for the current task: bugs, test gaps, doc / comment drift, flaky or slow tooling, CI problems. If it blocks the current task, tell the user instead of filing and moving on.
+File when the problem is **out of scope** for the current task: bugs, test gaps, doc / comment drift, flaky or slow tooling, CI problems. If it also blocks the current task, file it and tell the user it blocks.
+
+When work on a filed issue starts, start it in a **fork session** automatically, without asking. The current session keeps its own task.
 
 ## 1. Check for duplicates
 
@@ -83,4 +85,4 @@ Reference: <https://docs.github.com/en/rest/issues/sub-issues>
 
 ## 5. Report
 
-Tell the user, in Japanese, the issue number(s) and URL(s) you filed (parent first), then continue with the original task.
+Tell the user, in Japanese, the issue number(s) and URL(s) you filed (parent first), then continue with the original task. Work on the issue itself happens in a fork session, not here.
