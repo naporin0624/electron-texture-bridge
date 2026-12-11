@@ -53,6 +53,81 @@ jobs:
 
       - run: cargo fmt --check --manifest-path packages/native/Cargo.toml
 
+  # Fails when packages/native/index.d.ts is not what the current Rust sources
+  # generate (#223), so a doc or signature change cannot ship stale typings.
+  # napi-rs writes the type definitions while the #[napi] macros expand, so
+  # `cargo check` on ubuntu is enough; the wrapper explains why the crate's
+  # mac/win-only type errors there do not matter. The job always runs so the
+  # check never goes missing from a pull request, but it only builds when the
+  # native sources, its typings or this tooling changed.
+  native-typings:
+    runs-on: ubuntu-latest
+    name: Native Typings
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The diff against the base branch needs its history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Did the native sources or their typings change?
+        id: paths
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "origin/$BASE_REF...HEAD" -- \
+            packages/native/src packages/native/build.rs packages/native/Cargo.toml \
+            packages/native/package.json packages/native/index.d.ts \
+            Cargo.toml Cargo.lock scripts/native-typings .github/workflows/ci.yml)
+          if [ -n "$changed" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No native source or typings change; skipping the typings check."
+          fi
+
+      - if: steps.paths.outputs.changed == 'true'
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - if: steps.paths.outputs.changed == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - if: steps.paths.outputs.changed == 'true'
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - if: steps.paths.outputs.changed == 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - if: steps.paths.outputs.changed == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Generate the typings from the Rust sources
+        if: steps.paths.outputs.changed == 'true'
+        working-directory: packages/native
+        run: |
+          CARGO="$GITHUB_WORKSPACE/scripts/native-typings/cargo-check-for-typings.sh" \
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
+            pnpm exec napi build --platform --js false --dts index.d.ts
+
+      - name: Check the committed typings are current
+        if: steps.paths.outputs.changed == 'true'
+        run: |
+          if ! git diff --exit-code -- packages/native/index.d.ts; then
+            echo "::error file=packages/native/index.d.ts::index.d.ts is stale. Run 'pnpm --filter @napolab/texture-bridge build' and commit packages/native/index.d.ts."
+            exit 1
+          fi
+
   check:
     runs-on: ubuntu-latest
     name: Lint & Typecheck
