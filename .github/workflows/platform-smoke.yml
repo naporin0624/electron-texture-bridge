@@ -30,7 +30,26 @@ jobs:
 
           toolchain: stable
 
+      # cargo test, cargo bench --no-run and the release addon build each
+      # compile from scratch (~60s + ~55s + ~15s per job); reuse target/ and
+      # the registry on a re-run of the same branch.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # Building Syphon.framework takes ~60s and only changes with the
+      # vendor/syphon-src submodule commit.
+      - name: Resolve Syphon submodule commit
+        id: syphon-rev
+        run: echo "sha=$(git -C vendor/syphon-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Syphon.framework
+        id: syphon-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: vendor/Syphon.framework
+          key: syphon-framework-${{ runner.os }}-${{ runner.arch }}-${{ steps.syphon-rev.outputs.sha }}
+
       - name: Build Syphon.framework
+        if: steps.syphon-cache.outputs.cache-hit != 'true'
         run: |
           cd vendor/syphon-src
           xcodebuild -project Syphon.xcodeproj \
@@ -91,6 +110,11 @@ jobs:
         with:
 
           toolchain: stable
+
+      # cargo test, cargo bench --no-run and the release addon build each
+      # compile from scratch (~60s + ~55s + ~15s per job); reuse target/ and
+      # the registry on a re-run of the same branch.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Fetch Spout2 SDK
         shell: pwsh
