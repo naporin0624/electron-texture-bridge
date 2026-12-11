@@ -13,6 +13,7 @@
     2. review agent に review させる
     3. review agent の判定が ready なら、PR 作成・CI 通過確認のうえ merge まで自動で進めてよい
     4. ready でなければ指摘を直して 1 からやり直す。判断に迷う指摘や要件の変更が絡むものは私に確認すること
+    5. merge されたら（`gh pr view` が `MERGED` を返してから）その PR の worktree・local branch・remote branch を消すこと。手順は `.claude/skills/cleaning-up-merged-branches/SKILL.md`。ストレージを節約するため、残っている merge 済みのものもあわせて消す
 - review で繰り返し受けた内容は rules, skills にすることで永続化して
     - review の内容はまず memory に記憶して繰り返し指摘されるものは skills にすること
 - electron app を起動したら必ず process kill すること
@@ -25,6 +26,21 @@
 - 関数は単一責任で実装すること
 - 同時に命令が複数来た時は Task で優先順位をつけて subagent に実装を任せること
 - session 中に見つけた議題や本題から逸れた話題は、その場で手を付けず、fork session を起動して進めるかを AskUserQuestion で私に聞くこと
+
+## spec-driven development (Quint + mutator)
+
+Quint と mutator を使った spec 駆動で開発を進めること。
+
+- 仕様を固める時は Quint を使うこと
+    - 状態やライフサイクルを持つ機能（open / close / dispose、forward の登録、フレームの fan-out、保留フレーム、resize のロールバック、後から届く Electron イベントなど）は、実装の前に `specs/*.qnt` に仕様と不変条件を書く
+    - `pnpm exec quint run specs/<name>.qnt --invariant=<inv>` で反例を探す。反例は vitest で再現できたときだけバグとして扱う
+    - 修正した時は、対応する spec も同じ PR で直して不変条件が通ることを確かめる
+    - 手順は `checking-lifecycles-with-quint` skill に従う
+- TDD の網羅性を見る時は mutator を使うこと
+    - vitest で TDD したあと、変更したパッケージで mutator を実行し、生き残った mutant をテストで潰す
+    - monorepo なので root ではなくパッケージで実行する（例: `pnpm --filter ./packages/renderer exec mutator --since origin/main`）。config は `packages/renderer/mutator.config.ts` のようにパッケージごとにある
+    - 等価な mutant は `mutator accept <key> --reason "..."` で記録する
+    - 手順は `mutator` / `mutation-test-loop` skill に従う。これらの skill は `mutator init-skill` のコピーなので直接編集しない。mutator を更新したら root の `.claude/skills` に取り直す（`pnpm --filter ./packages/core exec mutator init-skill --force --dir ../../.claude/skills`）
 
 ## ref repository
 
