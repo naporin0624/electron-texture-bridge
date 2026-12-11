@@ -553,6 +553,131 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     bridge.dispose();
   });
 
+  // -- a throwing release() does not hide the send's outcome (#175) -------------
+
+  it("reports a forward's delivery to onStatus when releasing the sent import throws", async () => {
+    const forward = makeTarget();
+    const statuses = vi.fn();
+    const bridge = createSharedTextureReceiver({ senderName: "test", mode: "push" });
+    bridge.forwardFrames(forward.webContents, { onStatus: statuses });
+    bridge.start();
+    capturedCallback()(makeFrame(0x1));
+    await flushPromises();
+    const releaseError = new Error("release failed");
+    importedAt(0).release.mockImplementation(() => {
+      throw releaseError;
+    });
+
+    const reasons = await settleWithRejections(() => {
+      sendAt(sendsTo(forward), 0).resolve();
+    });
+
+    expect(reasons).toEqual([releaseError]);
+    expect(statuses).toHaveBeenLastCalledWith({ ok: true });
+    bridge.dispose();
+  });
+
+  it("ticks fps for a delivered frame when releasing its import throws", async () => {
+    vi.setSystemTime(0);
+    const primary = makeTarget();
+    const fps = vi.fn();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: primary.webContents,
+    });
+    bridge.on("fps", fps);
+    bridge.start();
+    const push = capturedCallback();
+    push(makeFrame(0x1));
+    await flushPromises();
+    sendAt(sendsTo(primary), 0).resolve();
+    await flushPromises();
+    vi.setSystemTime(1000);
+    push(makeFrame(0x2));
+    await flushPromises();
+    const releaseError = new Error("release failed");
+    importedAt(1).release.mockImplementation(() => {
+      throw releaseError;
+    });
+
+    const reasons = await settleWithRejections(() => {
+      sendAt(sendsTo(primary), 1).resolve();
+    });
+
+    expect(reasons).toEqual([releaseError]);
+    expect(fps).toHaveBeenCalledOnce();
+    bridge.dispose();
+  });
+
+  it("counts a failed send toward the breaker when releasing its import throws", async () => {
+    const primary = makeTarget();
+    const errors = vi.fn();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: primary.webContents,
+    });
+    bridge.on("error", errors);
+    bridge.start();
+    const push = capturedCallback();
+    const releaseError = new Error("release failed");
+
+    const rejections = captureUnhandledRejections();
+    try {
+      for (const index of Array.from({ length: 10 }, (_, i) => i)) {
+        push(makeFrame(index + 1));
+        await flushPromises();
+        importedAt(index).release.mockImplementation(() => {
+          throw releaseError;
+        });
+        sendAt(sendsTo(primary), index).reject(new Error(`send failed ${index}`));
+        await flushPromises();
+      }
+      await nextMacrotask();
+    } finally {
+      rejections.restore();
+    }
+
+    expect(rejections.reasons).toEqual(Array.from({ length: 10 }, () => releaseError));
+    expect(errors.mock.calls.filter(([e]) => e instanceof TextureDeliveryError)).toHaveLength(10);
+    expect(errors.mock.calls.filter(([e]) => e instanceof ReceiverStoppedError)).toHaveLength(1);
+    expect(unsubscribeCount()).toBe(1);
+    bridge.dispose();
+  });
+
+  it("surfaces both throws as one AggregateError when release and a listener both throw", async () => {
+    const primary = makeTarget();
+    const listenerError = new Error("error listener failed");
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: primary.webContents,
+    });
+    bridge.on("error", () => {
+      throw listenerError;
+    });
+    bridge.start();
+    capturedCallback()(makeFrame(0x1));
+    await flushPromises();
+    const releaseError = new Error("release failed");
+    importedAt(0).release.mockImplementation(() => {
+      throw releaseError;
+    });
+
+    const reasons = await settleWithRejections(() => {
+      sendAt(sendsTo(primary), 0).reject(new Error("send failed"));
+    });
+
+    expect(reasons).toHaveLength(1);
+    const [thrown] = reasons;
+    expect(thrown).toBeInstanceOf(AggregateError);
+    if (!(thrown instanceof AggregateError)) return;
+    expect(thrown.errors).toEqual([releaseError, listenerError]);
+    expect(thrown.message).toBe("several steps threw");
+    bridge.dispose();
+  });
+
   // -- bookkeeping runs before user listeners (#168, #169) ----------------------
 
   it("trips the circuit breaker on failed sends even with no 'error' listener", async () => {

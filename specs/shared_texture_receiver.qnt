@@ -166,10 +166,13 @@ module shared_texture_receiver {
     s' = if (st.disposed) st else deliverNext(st, slot),
   }
 
-  // Same settle, but consuming the outcome throws: an "error" / "fps"
-  // listener throws, or "error" is emitted with no listener. _deliverNext
-  // runs in a `finally`, so the hand-off still happens (#165); the throw
-  // only rejects the _deliverTo promise, which this model does not track.
+  // Same settle, but releasing the import or consuming the outcome throws:
+  // a native release failure, an "error" / "fps" listener throws, or "error"
+  // is emitted with no listener. Release and settle each run even when the
+  // other throws (#175; the outcome bookkeeping is not modeled here), and
+  // _deliverNext runs in a `finally`, so the hand-off still happens (#165,
+  // #171); the throw only rejects the _deliverTo promise, which this model
+  // does not track.
   action completeThrowing(slot: str): bool = all {
     s.inFlight.get(slot) != NONE,
     val f = s.inFlight.get(slot)
