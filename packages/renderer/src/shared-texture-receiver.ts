@@ -124,6 +124,26 @@ const sendRetainedTexture = async (
 };
 
 /**
+ * Run every step even when an earlier one throws, then rethrow: a single
+ * throw as is, several as one `AggregateError` in step order. No throw is
+ * swallowed.
+ */
+const runEach = (steps: ReadonlyArray<() => void>): void => {
+  const errors = steps.flatMap((step) => {
+    try {
+      step();
+      return [];
+    } catch (error) {
+      return [error];
+    }
+  });
+  if (errors.length === 0) return;
+  const [only] = errors;
+  if (errors.length === 1) throw only;
+  throw new AggregateError(errors, "several steps threw");
+};
+
+/**
  * One imported texture shared by every send of one frame, refcounted so the
  * main-process reference (`imported.release()`) is dropped exactly once,
  * after every send and every queued reference for it has settled.
@@ -627,8 +647,11 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
    *
    * Releasing the import and consuming the outcome can both throw (a native
    * release failure; `"error"` / `"fps"` listeners, or an `"error"` emit with
-   * no listener). The hand-off runs even then, so the target's queued frame
-   * is not stranded; the throw still rejects this call (#165, #171).
+   * no listener). Each step runs even when an earlier one threw: a throwing
+   * release does not hide the outcome from FPS / the breaker / `onStatus`
+   * (#175), and the hand-off still runs, so the target's queued frame is not
+   * stranded (#171). The throw still rejects this call (#165) — one throw as
+   * is, two as an `AggregateError` of `[release, settle]`.
    * `_deliverNext` does nothing once disposed, so it is safe after dispose.
    */
   private async _deliverTo(slot: TargetSlot, shared: SharedImport): Promise<void> {
@@ -637,9 +660,13 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
     slot.inFlight = false;
 
     try {
-      shared.release();
-      if (this._disposed) return;
-      this._settleSend(slot, shared, sent);
+      runEach([
+        () => shared.release(),
+        () => {
+          if (this._disposed) return;
+          this._settleSend(slot, shared, sent);
+        },
+      ]);
     } finally {
       this._deliverNext(slot);
     }
