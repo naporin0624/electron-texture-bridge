@@ -3,6 +3,10 @@
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
     "where": "src/bridge.ts:256:59 \"forwardFrames onStatus\" -> \"\""
   },
+  "1b6wxje04sn": {
+    "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
+    "where": "src/preview-manager.ts:104:18 false -> true"
+  },
   "1c23q39d1at": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
     "where": "src/bridge.ts:258:68 \"forwardStatus listener\" -> \"\""
@@ -15,6 +19,10 @@
     "reason": "\"ok\" is only the internal dedupe key stored in entry.lastStatus; any constant distinct from every failure reason (\"\" included) dedupes the same way and nothing outside settleForward reads it",
     "where": "src/bridge.ts:251:36 \"ok\" -> \"\""
   },
+  "1tt9oiy9x0p": {
+    "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
+    "where": "src/preview-manager.ts:143:18 false -> true"
+  },
   "1u2aj92ytmd": {
     "reason": "applyPreviewTap after dispose IS reachable (unhookDestroyedListener returns early for an already-destroyed target, so its onDestroyed can still fire later; or dispose() runs during a \"destroyed\" emit), but the guard is equivalent: dispose() clears previewEntries and sets appliedPreview to null, so wanted === applied === null and the bounds check right below returns before touching the sender",
     "where": "src/bridge.ts:446:9 this._disposed -> false"
@@ -22,6 +30,14 @@
   "234169klb4i": {
     "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
     "where": "src/bridge.ts:75:41 \"\" -> \"Stryker was here!\""
+  },
+  "2a9qs96uazt": {
+    "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
+    "where": "src/preview-manager.ts:29:19 false -> true"
+  },
+  "2d64hn0l1dj": {
+    "reason": "_poll runs only from the interval, which dispose() clears through stop(), so no poll starts after dispose",
+    "where": "src/receiver.ts:105:9 this._disposed -> false"
   },
   "4ylr18ohzl": {
     "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
