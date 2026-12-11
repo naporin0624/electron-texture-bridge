@@ -436,6 +436,80 @@ mod tests {
         );
     }
 
+    // Spout's sender map carries only what the sender declares. When the
+    // declared size differs from the shared texture's real size, the receiver
+    // must still read the real texture: staging sized from the declared values
+    // makes CopyResource a silent no-op and returns blank pixels as a new
+    // frame (#190).
+    #[test]
+    fn receive_rgba_uses_the_real_texture_size_not_the_declared_one() {
+        use std::time::{Duration, Instant};
+
+        const WIDTH: u32 = 64;
+        const HEIGHT: u32 = 32;
+        // Same logical colours as receive_rgba_returns_rgba_byte_order.
+        let left_bgra = [50, 100, 200, 255];
+        let right_bgra = [240, 150, 10, 255];
+        let frame = split_frame(WIDTH, HEIGHT, left_bgra, right_bgra);
+        let source = SharedSourceTexture::bgra(&frame, WIDTH, HEIGHT);
+
+        let name = "etb-receive-rgba-declared-size-test";
+        let c_name = CString::new(name).expect("sender name has no NUL");
+        let sender = Sender::new(name, WIDTH, HEIGHT).expect("create Spout sender");
+        let mut receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        // The sender enters Spout's sender map on its first send; then make it
+        // declare half the real size.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            sender
+                .send(source.raw_handle())
+                .expect("send shared texture via Spout");
+            let overridden = unsafe {
+                ffi::spout_debug_override_declared_size(c_name.as_ptr(), WIDTH / 2, HEIGHT / 2)
+            };
+            if overridden == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{name} never appeared in Spout's sender map within 5 s"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let (pixels, width, height) = loop {
+            sender
+                .send(source.raw_handle())
+                .expect("send shared texture via Spout");
+            match receiver.receive_rgba() {
+                Ok(Some(received)) => break received,
+                Ok(None) | Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Ok(None) => panic!("no frame received from {name} within 5 s"),
+                Err(e) => panic!("Spout receiver never connected to {name}: {e}"),
+            }
+        };
+
+        assert_eq!(
+            (width, height),
+            (WIDTH, HEIGHT),
+            "the frame must have the texture's real size, not the declared one"
+        );
+        let y = HEIGHT / 2;
+        assert_eq!(
+            rgba_at(&pixels, width, 8, y),
+            [200, 100, 50, 255],
+            "left half must hold the sent pixels"
+        );
+        assert_eq!(
+            rgba_at(&pixels, width, WIDTH - 8, y),
+            [10, 150, 240, 255],
+            "right half must hold the sent pixels"
+        );
+    }
+
     // The sender preview tap is documented as tightly packed RGBA, like
     // `receiveFrame()`. A B8G8R8A8 frame sent with the tap set must reach the
     // callback with R and B in place. The preview is a mip level, so columns
