@@ -1,0 +1,18 @@
+{
+  "1b6wxje04sn": {
+    "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
+    "where": "src/preview-manager.ts:104:18 false -> true"
+  },
+  "1tt9oiy9x0p": {
+    "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
+    "where": "src/preview-manager.ts:143:18 false -> true"
+  },
+  "2a9qs96uazt": {
+    "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
+    "where": "src/preview-manager.ts:29:19 false -> true"
+  },
+  "2d64hn0l1dj": {
+    "reason": "_poll runs only from the interval, which dispose() clears through stop(), so no poll starts after dispose",
+    "where": "src/receiver.ts:105:9 this._disposed -> false"
+  }
+}
