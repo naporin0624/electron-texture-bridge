@@ -2,6 +2,9 @@ import { EventEmitter } from "events";
 import { TextureReceiver } from "@napolab/texture-bridge-core";
 import type { ReceivedFrame } from "@napolab/texture-bridge-core";
 import { FpsCounter } from "./fps-counter";
+import { ok, Result } from "neverthrow";
+import { reduceReceiver } from "./receiver-lifecycle";
+import type { ReceiverEffect, ReceiverEvent, ReceiverPhase } from "./receiver-lifecycle";
 import { toError } from "./to-error";
 
 export interface TextureReceiverBridgeOptions {
@@ -42,75 +45,112 @@ export interface TextureReceiverBridge {
   readonly isDisposed: boolean;
 }
 
-class TextureReceiverBridgeImpl extends EventEmitter implements TextureReceiverBridge {
-  private receiver: InstanceType<typeof TextureReceiver>;
-  private fpsCounter = new FpsCounter();
-  private _disposed = false;
-  private _started = false;
-  private _timer: ReturnType<typeof setInterval> | null = null;
-  private pollIntervalMs: number;
+type Timer = ReturnType<typeof setInterval>;
+type NativeReceiver = InstanceType<typeof TextureReceiver>;
 
-  constructor(receiver: InstanceType<typeof TextureReceiver>, pollIntervalMs: number) {
+/** `receiveFrame` with its throw folded into a Result, bound once at module scope. */
+const safeReceiveFrame = Result.fromThrowable(
+  (receiver: NativeReceiver): ReceivedFrame | null => receiver.receiveFrame(),
+  toError,
+);
+
+/** Hand one frame to the listeners and report fps; a throwing listener becomes an `"error"`. */
+const deliverFrame = (
+  emitter: EventEmitter,
+  fpsCounter: FpsCounter,
+  frame: ReceivedFrame,
+): void => {
+  emitter.emit("frame", frame);
+  const fps = fpsCounter.tick();
+  if (fps !== null) emitter.emit("fps", fps);
+};
+
+const safeDeliverFrame = Result.fromThrowable(deliverFrame, toError);
+
+class TextureReceiverBridgeImpl extends EventEmitter implements TextureReceiverBridge {
+  private readonly receiver: NativeReceiver;
+  private readonly fpsCounter = new FpsCounter();
+  private readonly pollIntervalMs: number;
+  private phase: ReceiverPhase<Timer> = { phase: "idle" };
+
+  constructor(receiver: NativeReceiver, pollIntervalMs: number) {
     super();
     this.receiver = receiver;
     this.pollIntervalMs = pollIntervalMs;
   }
 
   get isDisposed(): boolean {
-    return this._disposed;
+    return this.phase.phase === "disposed";
   }
 
   start(): void {
-    if (this._disposed || this._started) return;
-    this._started = true;
-    this.fpsCounter.reset();
-
-    this._timer = setInterval(() => this._poll(), this.pollIntervalMs);
+    this.dispatch({ kind: "start" });
   }
 
   stop(): void {
-    this._started = false;
-    if (this._timer) {
-      clearInterval(this._timer);
-      this._timer = null;
-    }
+    this.dispatch({ kind: "stop" });
   }
 
   dispose(): void {
-    if (this._disposed) return;
-    this._disposed = true;
-    this.stop();
-    this.receiver.stop();
-    this.emit("disposed");
-    this.removeAllListeners();
+    this.dispatch({ kind: "dispose" });
   }
 
   [Symbol.dispose](): void {
     this.dispose();
   }
 
-  private _onFrame(frame: ReceivedFrame): void {
-    try {
-      this.emit("frame", frame);
-      const fps = this.fpsCounter.tick();
-      if (fps !== null) {
-        this.emit("fps", fps);
+  /** The only place that assigns the phase and runs effects. */
+  private dispatch(event: ReceiverEvent<Timer>): void {
+    const { next, effects } = reduceReceiver(this.phase, event);
+    this.phase = next;
+    for (const effect of effects) this.runEffect(effect);
+  }
+
+  private runEffect(effect: ReceiverEffect<Timer>): void {
+    switch (effect.kind) {
+      case "reset-fps":
+        this.fpsCounter.reset();
+        return;
+      case "create-timer":
+        this.dispatch({
+          kind: "timer-started",
+          timer: setInterval(() => this.dispatch({ kind: "tick" }), this.pollIntervalMs),
+        });
+        return;
+      case "clear-timer":
+        clearInterval(effect.timer);
+        return;
+      case "receive":
+        this.receiveOnce();
+        return;
+      case "stop-receiver":
+        this.receiver.stop();
+        return;
+      case "emit-disposed":
+        this.emit("disposed");
+        return;
+      case "remove-listeners":
+        this.removeAllListeners();
+        return;
+      default: {
+        const _exhaustive: never = effect;
+        throw new Error(`unhandled receiver effect: ${JSON.stringify(_exhaustive)}`);
       }
-    } catch (err) {
-      this.emit("error", toError(err));
     }
   }
 
-  private _poll(): void {
-    if (this._disposed) return;
-
-    try {
-      const frame = this.receiver.receiveFrame();
-      if (!frame) return;
-      this._onFrame(frame);
-    } catch (err) {
-      this.emit("error", toError(err));
-    }
+  /** One poll: a missing frame is not an error; a throw from the receiver or a listener is. */
+  private receiveOnce(): void {
+    safeReceiveFrame(this.receiver)
+      .andThen((frame) =>
+        frame === null ? ok(undefined) : safeDeliverFrame(this, this.fpsCounter, frame),
+      )
+      .match(
+        () => undefined,
+        (error) => {
+          this.emit("error", error);
+        },
+      );
   }
 }
 
