@@ -499,11 +499,13 @@ describe("TextureBridgeImpl frame size correction (#111)", () => {
     win,
     options = baseOpts,
     policy = "unit-scale",
+    platform = "win32",
     createSender = () => new TextureSender("t", 1, 1),
   }: {
     win: MockWindow;
     options?: TextureBridgeOptions;
     policy?: "unit-scale" | "device-scale";
+    platform?: NodeJS.Platform;
     createSender?: (name: string, width: number, height: number) => Sender;
   }): TextureBridgeImpl =>
     new TextureBridgeImpl(
@@ -513,12 +515,32 @@ describe("TextureBridgeImpl frame size correction (#111)", () => {
       options,
       policy,
       createSender,
+      false,
+      platform,
     );
 
   it("sets the window smaller when frames come out one pixel too large", () => {
     const win = makeWindow();
     paintSized(bridgeWith({ win }), 1921, 1081);
     expect(win.setSize).toHaveBeenCalledExactlyOnceWith(1919, 1079);
+  });
+
+  it("is on by default and with correctFrameSize: true", () => {
+    const win = makeWindow();
+    paintSized(bridgeWith({ win, options: { ...baseOpts, correctFrameSize: true } }), 1921, 1081);
+    expect(win.setSize).toHaveBeenCalledExactlyOnceWith(1919, 1079);
+  });
+
+  it("does nothing with correctFrameSize: false", () => {
+    const win = makeWindow();
+    paintSized(bridgeWith({ win, options: { ...baseOpts, correctFrameSize: false } }), 1921, 1081);
+    expect(win.setSize).not.toHaveBeenCalled();
+  });
+
+  it.each<NodeJS.Platform>(["darwin", "linux"])("does nothing on %s", (platform) => {
+    const win = makeWindow();
+    paintSized(bridgeWith({ win, platform }), 1921, 1081);
+    expect(win.setSize).not.toHaveBeenCalled();
   });
 
   it("does nothing under the device-scale policy (DIP and px differ there)", () => {

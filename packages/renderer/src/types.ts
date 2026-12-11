@@ -79,6 +79,23 @@ export interface TextureBridgeOptions {
    *   re-applies the math) for the framebuffer to track the new scale.
    */
   pixelExact?: boolean;
+  /**
+   * Correct the offscreen window size from the size of the frames it paints
+   * (#111). Default `true`.
+   *
+   * On Windows at fractional display scaling, a window asked for 1920×1080
+   * can paint 1921×1081 frames. When this is on, the bridge compares each
+   * paint's `codedSize` with the requested size and sets the window smaller
+   * or larger by the difference: at most 2 px per axis and 3 times per
+   * requested size (`resize()` starts over). A larger difference, such as a
+   * window clamped to the display, is left alone. Mismatched frames are
+   * still sent as painted.
+   *
+   * Only runs on Windows with Electron ≥ 41 (where the window's DIP size
+   * equals its pixel size); elsewhere this option has no effect. Set it to
+   * `false` if you size the window yourself.
+   */
+  correctFrameSize?: boolean;
 }
 
 /** Events emitted by TextureBridge */

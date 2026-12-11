@@ -191,11 +191,14 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
   private readonly previewPolling: boolean;
   private previewPollTimer: ReturnType<typeof setTimeout> | null = null;
   private sizeCorrection: SizeCorrectionState;
+  private readonly sizeCorrectionEnabled: boolean;
 
   /**
    * @param previewPolling Whether the native preview tap needs
    *   `sender.pollPreview()` to deliver a readback without a following send.
    *   Only D3D11 (Windows) does; on macOS the poll is never scheduled.
+   * @param platform Where the bridge runs; the frame size correction (#111)
+   *   only runs on `"win32"`.
    */
   constructor(
     renderWindow: BrowserWindow,
@@ -206,6 +209,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     createSender: TextureBridgeDeps["createSender"] = (name, width, height) =>
       new TextureSender(name, width, height),
     previewPolling: boolean = process.platform === "win32",
+    platform: NodeJS.Platform = process.platform,
   ) {
     super();
     this.previewPolling = previewPolling;
@@ -216,6 +220,8 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     this.policy = policy;
     this.createSender = createSender;
     this.sizeCorrection = startSizeCorrection({ width: options.width, height: options.height });
+    this.sizeCorrectionEnabled =
+      options.correctFrameSize !== false && policy === "unit-scale" && platform === "win32";
   }
 
   get renderWindow(): BrowserWindow {
@@ -337,13 +343,14 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
   }
 
   /**
-   * Under `"unit-scale"` (DIP == px), nudge the window by the difference
-   * between the painted and the requested size (#111: Windows at 150% paints
-   * 1921x1081 for a 1920x1080 window). The rule and its bounds are in
+   * On Windows under `"unit-scale"` (DIP == px), unless
+   * `correctFrameSize: false`, nudge the window by the difference between the
+   * painted and the requested size (#111: Windows at 150% paints 1921x1081
+   * for a 1920x1080 window). The rule and its bounds are in
    * `frame-size-correction.ts`; the frame itself is still sent as painted.
    */
   private correctFrameSize(coded: Size | undefined): void {
-    if (this.policy !== "unit-scale" || coded === undefined) return;
+    if (!this.sizeCorrectionEnabled || coded === undefined) return;
     const step = stepSizeCorrection(this.sizeCorrection, coded);
     this.sizeCorrection = step.state;
     if (step.setSize === null || this._renderWindow.isDestroyed()) return;
