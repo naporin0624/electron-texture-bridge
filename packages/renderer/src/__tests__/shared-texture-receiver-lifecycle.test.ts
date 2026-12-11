@@ -305,6 +305,21 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     bridge.dispose();
   });
 
+  it("leaves no poll timer behind after stop()", () => {
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "poll",
+      pollIntervalMs: 10,
+    });
+    bridge.start();
+    expect(vi.getTimerCount()).toBe(1);
+
+    bridge.stop();
+
+    expect(vi.getTimerCount()).toBe(0);
+    bridge.dispose();
+  });
+
   it("counts FPS from zero after a restart", async () => {
     const target = makeTarget();
     autoResolveFrames.add(target.mainFrame);
@@ -1177,6 +1192,101 @@ describe("SharedTextureReceiverBridge native push rejections (#220)", () => {
 
     expect(rejections.reasons).toHaveLength(1);
     expect(rejections.reasons[0]).toBeInstanceOf(FrameReceiveError);
+    bridge.dispose();
+  });
+});
+
+describe("SharedTextureReceiverBridge edges out of a stopped breaker (#255)", () => {
+  beforeEach(() => {
+    setPlatform("darwin");
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    importedTextures.length = 0;
+    sendCalls.length = 0;
+    autoResolveFrames.clear();
+    mockImportSharedTexture.mockImplementation(mintImported);
+    mockReceiver.receiveSharedTexture.mockReturnValue(null);
+    mockReceiver.onSharedTexture.mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    setPlatform(originalPlatform);
+  });
+
+  type Started = {
+    readonly primary: TargetStub;
+    readonly forward: TargetStub;
+    readonly errors: ReturnType<typeof vi.fn>;
+    readonly bridge: ReturnType<typeof createSharedTextureReceiver>;
+  };
+
+  /** A pushing receiver with one frame in flight to the primary and to a forward. */
+  const startWithSendsInFlight = async (): Promise<Started> => {
+    const primary = makeTarget();
+    const forward = makeTarget();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: primary.webContents,
+    });
+    const errors = vi.fn();
+    bridge.on("error", errors);
+    bridge.forwardFrames(forward.webContents);
+    bridge.start();
+    capturedCallback()(makeFrame(0x1));
+    await flushPromises();
+    return { primary, forward, errors, bridge };
+  };
+
+  const rejectPushes = async (count: number): Promise<void> => {
+    const onError = capturedOnError();
+    for (const _ of Array.from({ length: count })) onError(nativeRejection("COPY_FAILED"));
+    await flushPromises();
+  };
+
+  const stopNotices = (errors: ReturnType<typeof vi.fn>): number =>
+    errors.mock.calls.filter(([e]) => e instanceof ReceiverStoppedError).length;
+
+  it("(i) a stop() after the trip keeps it tripped: a late primary failure announces the stop again", async () => {
+    const { primary, errors, bridge } = await startWithSendsInFlight();
+    await rejectPushes(10);
+    expect(stopNotices(errors)).toBe(1);
+
+    bridge.stop();
+    sendAt(sendsTo(primary), 0).reject(new Error("late send failure"));
+    await flushPromises();
+
+    expect(errors.mock.calls.at(-2)?.[0]).toBeInstanceOf(TextureDeliveryError);
+    expect(stopNotices(errors)).toBe(2);
+    bridge.dispose();
+  });
+
+  it("(ii) a send in flight at the trip that lands resets the count: a later late failure does not announce", async () => {
+    const { primary, forward, errors, bridge } = await startWithSendsInFlight();
+    await rejectPushes(10);
+
+    sendAt(sendsTo(forward), 0).resolve();
+    await flushPromises();
+    sendAt(sendsTo(primary), 0).reject(new Error("late send failure"));
+    await flushPromises();
+
+    expect(errors.mock.calls.at(-1)?.[0]).toBeInstanceOf(TextureDeliveryError);
+    expect(stopNotices(errors)).toBe(1);
+    bridge.dispose();
+  });
+
+  it("(iii) #287: a late primary failure trips a receiver stopped one failure short", async () => {
+    const { primary, errors, bridge } = await startWithSendsInFlight();
+    await rejectPushes(9);
+    bridge.stop();
+    expect(stopNotices(errors)).toBe(0);
+
+    sendAt(sendsTo(primary), 0).reject(new Error("late send failure"));
+    await flushPromises();
+
+    expect(stopNotices(errors)).toBe(1);
+    expect(unsubscribeCount()).toBe(1);
     bridge.dispose();
   });
 });
