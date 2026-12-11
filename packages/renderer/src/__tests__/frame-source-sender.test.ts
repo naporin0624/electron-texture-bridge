@@ -395,6 +395,35 @@ describe("createSenderFrameSourceWith", () => {
     expect(harness.receivers).toHaveLength(2);
   });
 
+  it("keeps delivering to other connections when one fps / error callback throws", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const boom = new Error("callback threw");
+    plugin.connect("Resolume", target, {
+      onFps: () => {
+        throw boom;
+      },
+      onError: () => {
+        throw boom;
+      },
+    });
+    const survivor = { onFps: vi.fn(), onError: vi.fn() };
+    plugin.connect("Resolume", target, survivor);
+    const failure = new Error("receive failed");
+
+    expect(() => harness.receivers[0]?.emitter.emit("fps", 60)).not.toThrow();
+    expect(() => harness.receivers[0]?.emitter.emit("error", failure)).not.toThrow();
+
+    expect(survivor.onFps).toHaveBeenCalledWith(60);
+    expect(survivor.onError).toHaveBeenCalledWith(failure);
+    expect(logged.mock.calls).toEqual([
+      ["[texture-bridge] frame source onFps threw:", boom],
+      ["[texture-bridge] frame source onError threw:", boom],
+    ]);
+    logged.mockRestore();
+  });
+
   it("keeps the receiver's connections when a joining forwardFrames throws", () => {
     const harness = createHarness();
     const plugin = createSenderFrameSourceWith(harness.deps);

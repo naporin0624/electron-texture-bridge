@@ -1,3 +1,4 @@
+import { notifyForwardObserver } from "../forward-status";
 import type { FrameForward } from "../types";
 import type { SharedReceiver } from "./shared-receiver";
 import { createReducer, transitionsOf } from "./transition";
@@ -179,11 +180,13 @@ export class SenderConnection implements FrameForward {
       case "leave":
         this.shared.dispatch({ kind: "detach", connection: this });
         return;
+      // Observers are best-effort, like onStatus: a throw is logged and
+      // swallowed so the broadcast still reaches the other connections.
       case "notify-fps":
-        this.options.onFps?.(effect.fps);
+        notifyForwardObserver(() => this.options.onFps?.(effect.fps), "frame source onFps");
         return;
       case "notify-error":
-        this.options.onError?.(effect.error);
+        notifyForwardObserver(() => this.options.onError?.(effect.error), "frame source onError");
         return;
       default: {
         const _exhaustive: never = effect;
