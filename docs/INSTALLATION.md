@@ -100,7 +100,7 @@ cargo --version
 
 On Windows, download and run [rustup-init.exe](https://rustup.rs/) instead.
 
-The Rust version is pinned in `rust-toolchain.toml` at the repository root (CI uses the same file). Inside the repository, rustup switches to that version and installs it, with `rustfmt` and `clippy`, the first time `cargo` runs. You can also install it up front with `rustup toolchain install`. The crate itself declares `rust-version = "1.95"` in `packages/native/Cargo.toml`, the oldest Rust that builds it; an older `rustc` is rejected with that message.
+The Rust version is pinned in `rust-toolchain.toml` at the repository root (CI uses the same file). Inside the repository, rustup switches to that version and installs it, with `rustfmt` and `clippy`, the first time `cargo` runs. You can also install it up front with `rustup toolchain install`. The crate itself declares `rust-version = "1.95"` in `packages/native/Cargo.toml`, the oldest Rust that builds it. You only hit this if you select another toolchain explicitly (for example `cargo +1.94`): Cargo then stops with an error saying the crate requires rustc 1.95.
 
 ### macOS
 
