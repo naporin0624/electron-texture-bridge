@@ -29,8 +29,9 @@
   "pnpm": {
     "onlyBuiltDependencies": [
       "electron",
+      "electron-winstaller",
       "esbuild",
-      "electron-winstaller"
+      "protobufjs"
     ]
   },
   "license": "MIT",
