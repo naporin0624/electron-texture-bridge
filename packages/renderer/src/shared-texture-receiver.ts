@@ -625,20 +625,20 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
    * every outcome — including after dispose. Then hands the now-idle target
    * its next frame (latest-wins).
    *
-   * Consuming the outcome runs user code (`"error"` / `"fps"` listeners, or
-   * an `"error"` emit with no listener, which throws). The hand-off runs
-   * even if that throws, so the target's queued frame is not stranded; the
-   * throw still rejects this call, exactly as before (#165).
+   * Releasing the import and consuming the outcome can both throw (a native
+   * release failure; `"error"` / `"fps"` listeners, or an `"error"` emit with
+   * no listener). The hand-off runs even then, so the target's queued frame
+   * is not stranded; the throw still rejects this call (#165, #171).
+   * `_deliverNext` does nothing once disposed, so it is safe after dispose.
    */
   private async _deliverTo(slot: TargetSlot, shared: SharedImport): Promise<void> {
     slot.inFlight = true;
     const sent = await this._send(slot, shared.imported);
     slot.inFlight = false;
-    shared.release();
-
-    if (this._disposed) return;
 
     try {
+      shared.release();
+      if (this._disposed) return;
       this._settleSend(slot, shared, sent);
     } finally {
       this._deliverNext(slot);

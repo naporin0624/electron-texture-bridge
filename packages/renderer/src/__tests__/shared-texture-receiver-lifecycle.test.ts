@@ -512,6 +512,42 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     bridge.dispose();
   });
 
+  it("sends the primary's queued frame, then a newer one, when releasing the sent import throws", async () => {
+    const primary = makeTarget();
+    const extra = makeTarget();
+    autoResolveFrames.add(extra.mainFrame);
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: primary.webContents,
+    });
+    bridge.on("error", vi.fn());
+    bridge.forwardFrames(extra.webContents);
+    bridge.start();
+    const push = capturedCallback();
+    await queueSecondFrameOnPrimary(push);
+    const releaseError = new Error("release failed");
+    // The primary holds the last reference to import #0, so its settle releases it.
+    importedAt(0).release.mockImplementation(() => {
+      throw releaseError;
+    });
+
+    const reasons = await settleWithRejections(() => {
+      sendAt(sendsTo(primary), 0).resolve();
+    });
+
+    expect(reasons).toEqual([releaseError]);
+    expect(sendsTo(primary).map((call) => call.imported.id)).toEqual([0, 1]);
+
+    push(makeFrame(0x3)); // primary busy with frame 2: queues 3
+    await flushPromises();
+    sendAt(sendsTo(primary), 1).resolve();
+    await flushPromises();
+
+    expect(sendsTo(primary).map((call) => call.imported.id)).toEqual([0, 1, 2]);
+    bridge.dispose();
+  });
+
   // -- bookkeeping runs before user listeners (#168, #169) ----------------------
 
   it("trips the circuit breaker on failed sends even with no 'error' listener", async () => {
