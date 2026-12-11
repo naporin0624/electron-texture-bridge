@@ -8,7 +8,7 @@
  * Usage: `tsx scripts/native-typings/check-napi-cfg.mts [packages/native/src]`
  */
 import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export type Token = {
@@ -20,6 +20,9 @@ export type Token = {
 };
 
 export type Violation = { readonly file: string; readonly line: number; readonly message: string };
+
+/** Something the lexer or the delimiter check could not make sense of. */
+type Problem = { readonly line: number; readonly message: string };
 
 /** Where a cfg that gates an item or a whole scope was written. */
 type Gate = { readonly file: string; readonly line: number; readonly predicate: string };
@@ -39,7 +42,12 @@ export type ReadFile = (path: string) => string | undefined;
 const RULE = ".claude/rules/native-napi-exports.md";
 
 const WHY =
-  "CI generates packages/native/index.d.ts on Linux (#223), so a cfg that can differ between Linux and macOS/Windows drops or changes this export there. Keep #[napi] exports unconditional: put the platform difference inside the function body or behind a non-#[napi] helper.";
+  "Any non-test cfg on a #[napi] export is rejected — target_os, but also debug_assertions, feature, unix and the like. CI generates packages/native/index.d.ts from a single Linux build (#223), so an export whose cfg can be false in that build (another OS, another profile, a feature it does not enable) is missing from or differs in the typings, and nothing shows a diff. Only test cfgs are allowed, because test builds never produce the typings. Keep #[napi] exports unconditional: put the difference inside the function body or behind a non-#[napi] helper.";
+
+const FAIL_CLOSED =
+  "The checker fails closed: code it cannot read could hide a cfg-gated #[napi] export.";
+
+const CLOSERS = new Set([")", "]", "}"]);
 
 /** A Map, not an object literal: tokens such as `constructor` or `toString` must not hit Object.prototype. */
 const OPENERS: ReadonlyMap<string, string> = new Map([
@@ -74,15 +82,25 @@ class Lexer {
   readonly #src: string;
   #pos = 0;
   #line = 1;
+  #commentDepth = 0;
   readonly #tokens: Token[] = [];
+  readonly #problems: Problem[] = [];
 
   constructor(src: string) {
     this.#src = src;
   }
 
-  run(): readonly Token[] {
+  run(): { readonly tokens: readonly Token[]; readonly problems: readonly Problem[] } {
     while (this.#pos < this.#src.length) this.#step();
-    return this.#tokens;
+    return { tokens: this.#tokens, problems: this.#problems };
+  }
+
+  #atEnd(): boolean {
+    return this.#pos >= this.#src.length;
+  }
+
+  #unterminated(what: string, line: number): void {
+    this.#problems.push({ line, message: `unterminated ${what}` });
   }
 
   #peek(offset = 0): string {
@@ -122,18 +140,24 @@ class Lexer {
   }
 
   #skipBlockComment(): void {
-    const depth = { value: 0 };
+    const line = this.#line;
+    this.#commentDepth = 0;
     do {
-      if (this.#peek() === "/" && this.#peek(1) === "*") {
-        depth.value += 1;
-        this.#advance(2);
-      } else if (this.#peek() === "*" && this.#peek(1) === "/") {
-        depth.value -= 1;
-        this.#advance(2);
-      } else {
-        this.#advance();
-      }
-    } while (depth.value > 0 && this.#pos < this.#src.length);
+      this.#stepBlockComment();
+    } while (this.#commentDepth > 0 && !this.#atEnd());
+    if (this.#commentDepth > 0) this.#unterminated("block comment", line);
+  }
+
+  #stepBlockComment(): void {
+    if (this.#peek() === "/" && this.#peek(1) === "*") {
+      this.#commentDepth += 1;
+      return this.#advance(2);
+    }
+    if (this.#peek() === "*" && this.#peek(1) === "/") {
+      this.#commentDepth -= 1;
+      return this.#advance(2);
+    }
+    this.#advance();
   }
 
   /** `r"…"`, `r#"…"#`, `br##"…"##`: the number of `#`s, or undefined when this is not a raw string. */
@@ -149,24 +173,32 @@ class Lexer {
     const close = `"${"#".repeat(hashes)}`;
     const open = this.#src.indexOf('"', this.#pos);
     const end = this.#src.indexOf(close, open + 1);
+    if (end < 0) this.#unterminated("raw string literal", line);
     this.#advance((end < 0 ? this.#src.length : end + close.length) - this.#pos);
     this.#emit(start, line);
   }
 
   #lexString(start: number, line: number): void {
     this.#advance(this.#peek() === '"' ? 1 : 2);
-    while (this.#pos < this.#src.length && this.#peek() !== '"') {
+    while (!this.#atEnd() && this.#peek() !== '"') {
       this.#advance(this.#peek() === "\\" ? 2 : 1);
     }
+    if (this.#atEnd()) this.#unterminated("string literal", line);
     this.#advance();
     this.#emit(start, line);
   }
 
-  /** A char literal (`'x'`, `'\n'`, `b'x'`) or a lifetime (`'a`), which is emitted as `'` plus an identifier. */
+  /** UTF-16 units of the code point at `offset`: 2 for a non-BMP char such as `😀`, else 1. */
+  #charWidth(offset: number): number {
+    const codePoint = this.#src.codePointAt(this.#pos + offset) ?? 0;
+    return codePoint > 0xffff ? 2 : 1;
+  }
+
+  /** A char literal (`'x'`, `'\n'`, `b'x'`, `'😀'`) or a lifetime (`'a`), which is emitted as `'` plus an identifier. */
   #lexQuote(start: number, line: number): void {
     const quote = this.#peek() === "b" ? 1 : 0;
     const escaped = this.#peek(quote + 1) === "\\";
-    const isChar = escaped || this.#peek(quote + 2) === "'";
+    const isChar = escaped || this.#peek(quote + 1 + this.#charWidth(quote + 1)) === "'";
     if (!isChar) {
       this.#advance();
       this.#emit(start, line);
@@ -174,7 +206,8 @@ class Lexer {
     }
     this.#advance(quote + 1);
     if (escaped) this.#advance(2);
-    while (this.#pos < this.#src.length && this.#peek() !== "'") this.#advance();
+    while (!this.#atEnd() && this.#peek() !== "'") this.#advance();
+    if (this.#atEnd()) this.#unterminated("char literal", line);
     this.#advance();
     this.#emit(start, line);
   }
@@ -187,17 +220,39 @@ class Lexer {
   }
 }
 
-export const tokenize = (source: string): readonly Token[] => new Lexer(source).run();
+export const tokenize = (source: string): readonly Token[] => new Lexer(source).run().tokens;
+
+/** The first unbalanced `(` / `[` / `{` or stray / mismatched closer, if any. */
+const delimiterProblem = (tokens: readonly Token[]): Problem | undefined => {
+  const stack: Token[] = [];
+  for (const token of tokens) {
+    if (OPENERS.has(token.text)) {
+      stack.push(token);
+      continue;
+    }
+    if (!CLOSERS.has(token.text)) continue;
+    const open = stack.pop();
+    if (open === undefined) return { line: token.line, message: `unexpected \`${token.text}\`` };
+    if (OPENERS.get(open.text) !== token.text) {
+      return {
+        line: token.line,
+        message: `\`${token.text}\` does not close the \`${open.text}\` opened on line ${open.line}`,
+      };
+    }
+  }
+  const unclosed = stack.at(-1);
+  if (unclosed === undefined) return undefined;
+  return { line: unclosed.line, message: `unclosed \`${unclosed.text}\`` };
+};
 
 /** Index of the token closing the group opened at `open`, or the last index when it is unbalanced. */
 const closingIndex = (tokens: readonly Token[], open: number): number => {
   const stack: string[] = [];
-  for (const [index, token] of tokens.entries()) {
-    if (index < open) continue;
+  for (const [offset, token] of tokens.slice(open).entries()) {
     const closer = OPENERS.get(token.text);
     if (closer !== undefined) stack.push(closer);
     else if (token.text === stack.at(-1)) stack.pop();
-    if (stack.length === 0) return index;
+    if (stack.length === 0) return open + offset;
   }
   return tokens.length - 1;
 };
@@ -249,30 +304,36 @@ const headerOf = (tokens: readonly Token[]): readonly Token[] => {
   return end < 0 ? tokens : tokens.slice(0, end);
 };
 
+/** Scans the item that starts at `start` from token `i` to its terminating `;` or (for `braceEnded` items) `}`. */
+const scanItem = (
+  tokens: readonly Token[],
+  start: number,
+  i: number,
+  braceEnded: boolean,
+): Parsed<Omit<Item, "attributes">> => {
+  const token = tokens[i];
+  if (token === undefined)
+    return { value: { tokens: tokens.slice(start), body: undefined }, next: i };
+  if (token.text === ";")
+    return { value: { tokens: tokens.slice(start, i + 1), body: undefined }, next: i + 1 };
+  if (!OPENERS.has(token.text)) return scanItem(tokens, start, i + 1, braceEnded);
+  const close = closingIndex(tokens, i);
+  if (token.text === "{" && braceEnded) {
+    return {
+      value: { tokens: tokens.slice(start, close + 1), body: tokens.slice(i + 1, close) },
+      next: close + 1,
+    };
+  }
+  return scanItem(tokens, start, close + 1, braceEnded);
+};
+
 /** The tokens of one item starting at `index` (after its attributes). */
 const parseItemTokens = (
   tokens: readonly Token[],
   index: number,
 ): Parsed<Omit<Item, "attributes">> => {
   const keyword = itemKeyword(headerOf(tokens.slice(index)));
-  const braceEnded = keyword !== undefined && BRACE_ENDED.has(keyword);
-  const scan = (i: number): Parsed<Omit<Item, "attributes">> => {
-    const token = tokens[i];
-    if (token === undefined)
-      return { value: { tokens: tokens.slice(index), body: undefined }, next: i };
-    if (token.text === ";")
-      return { value: { tokens: tokens.slice(index, i + 1), body: undefined }, next: i + 1 };
-    if (OPENERS.get(token.text) === undefined) return scan(i + 1);
-    const close = closingIndex(tokens, i);
-    if (token.text === "{" && braceEnded) {
-      return {
-        value: { tokens: tokens.slice(index, close + 1), body: tokens.slice(i + 1, close) },
-        next: close + 1,
-      };
-    }
-    return scan(close + 1);
-  };
-  return scan(index);
+  return scanItem(tokens, index, index, keyword !== undefined && BRACE_ENDED.has(keyword));
 };
 
 /** Splits a scope (a file, or the inside of `mod` / `impl` / `trait`) into its items. */
@@ -392,6 +453,10 @@ type Scope = {
   readonly source: string;
   readonly gate: Gate | undefined;
   readonly read: ReadFile;
+  /** Where the files of `mod name;` declarations in this scope live. */
+  readonly moduleDir: string;
+  /** What `#[path = "…"]` in this scope is relative to. */
+  readonly pathBase: string;
 };
 
 /** Fields of a `#[napi]` struct (exported ones: all for `napi(object)`, `pub` ones for classes) or enum variants. */
@@ -419,24 +484,117 @@ const memberViolations = (item: Item, napi: Attribute, scope: Scope): readonly V
   });
 };
 
-/** The file a `mod name;` declaration in `file` loads: `#[path]`, then `name.rs`, then `name/mod.rs`. */
-const moduleFile = (
-  file: string,
-  name: string,
+/** The value of a `"…"` or `r#"…"#` literal token, or undefined for anything else. */
+const stringLiteralValue = (text: string): string | undefined =>
+  /^r(#*)"(.*)"\1$/s.exec(text)?.[2] ?? /^"(.*)"$/s.exec(text)?.[1];
+
+/** The value of `path = "…"` (an attribute's tokens, or one applied attribute of a cfg_attr). */
+const pathValue = (tokens: readonly Token[]): string | undefined => {
+  const [key, equals, literal] = tokens;
+  if (key?.text !== "path" || equals?.text !== "=" || literal === undefined) return undefined;
+  return stringLiteralValue(literal.text);
+};
+
+/** A file a `mod name;` declaration may load, and the cfg under which it does (for `cfg_attr(pred, path = …)`). */
+type ModuleSource = {
+  readonly path: string;
+  readonly gate: Gate | undefined;
+  /** Whether the file owns its directory (lib.rs, mod.rs, or loaded through `#[path]`). */
+  readonly ownsDir: boolean;
+};
+
+/** `#[cfg_attr(pred, path = "…")]`: loaded only when `pred` holds, so the module counts as gated by it. */
+const conditionalSources = (
   attributes: readonly Attribute[],
-  read: ReadFile,
-): string | undefined => {
-  const pathAttribute = attributes.find((a) => attributePath(a) === "path");
-  const explicit = pathAttribute?.tokens.at(-1)?.text.replace(/^"|"$/g, "");
-  if (explicit !== undefined) return join(dirname(file), explicit);
-  const owner = basename(file);
-  const dir =
-    owner === "lib.rs" || owner === "main.rs" || owner === "mod.rs"
-      ? dirname(file)
-      : join(dirname(file), basename(file, ".rs"));
-  return [join(dir, `${name}.rs`), join(dir, name, "mod.rs")].find(
-    (candidate) => read(candidate) !== undefined,
-  );
+  scope: Scope,
+): readonly ModuleSource[] =>
+  attributes.flatMap((attribute) => {
+    if (attributePath(attribute) !== "cfg_attr") return [];
+    const [predicate = [], ...applied] = splitMembers(attributeArguments(attribute));
+    const gate: Gate | undefined = isTestOnly(predicate)
+      ? undefined
+      : { file: scope.file, line: attribute.line, predicate: sourceText(scope.source, predicate) };
+    return applied.flatMap((tokens) => {
+      const path = pathValue(tokens);
+      if (path === undefined) return [];
+      return [{ path: join(scope.pathBase, path), gate, ownsDir: true }];
+    });
+  });
+
+/** `#[path = "…"]` (plain or raw string). */
+const explicitSource = (
+  attributes: readonly Attribute[],
+  scope: Scope,
+): ModuleSource | undefined => {
+  const path = attributes.map((a) => pathValue(a.tokens)).find((p): p is string => p !== undefined);
+  if (path === undefined) return undefined;
+  return { path: join(scope.pathBase, path), gate: undefined, ownsDir: true };
+};
+
+const defaultCandidates = (name: string, scope: Scope): readonly ModuleSource[] => [
+  { path: join(scope.moduleDir, `${name}.rs`), gate: undefined, ownsDir: false },
+  { path: join(scope.moduleDir, name, "mod.rs"), gate: undefined, ownsDir: true },
+];
+
+const unresolved = (
+  scope: Scope,
+  line: number,
+  name: string,
+  tried: readonly string[],
+): Violation => ({
+  file: scope.file,
+  line,
+  message: `check-napi-cfg could not resolve \`mod ${name};\` (tried ${tried.join(", ")}). ${FAIL_CLOSED} Fix the declaration or the path. See ${RULE}.`,
+});
+
+/** Every file a `mod name;` declaration can load: `cfg_attr` paths, then `#[path]` or `name.rs` / `name/mod.rs`. */
+const fileModuleViolations = (item: Item, scope: Scope): readonly Violation[] => {
+  const name = itemName(item);
+  const line = item.tokens[0]?.line ?? 0;
+  const conditional = conditionalSources(item.attributes, scope);
+  const explicit = explicitSource(item.attributes, scope);
+  const candidates = explicit === undefined ? defaultCandidates(name, scope) : [explicit];
+  const found = candidates.find((candidate) => scope.read(candidate.path) !== undefined);
+  const missingConditional = conditional.filter((source) => scope.read(source.path) === undefined);
+  const missing = [
+    ...missingConditional.map((source) => unresolved(scope, line, name, [source.path])),
+    ...(found === undefined && (explicit !== undefined || conditional.length === 0)
+      ? [
+          unresolved(
+            scope,
+            line,
+            name,
+            candidates.map((c) => c.path),
+          ),
+        ]
+      : []),
+  ];
+  const sources = [...conditional, ...(found === undefined ? [] : [found])];
+  return [...missing, ...sources.flatMap((source) => sourceViolations(source, scope))];
+};
+
+const sourceViolations = (source: ModuleSource, scope: Scope): readonly Violation[] => {
+  const text = scope.read(source.path);
+  if (text === undefined) return [];
+  return fileViolations(source.path, text, source.ownsDir, scope.gate ?? source.gate, scope.read);
+};
+
+/** `foo! { … }` / `cfg_if! { … }` mentioning `napi`: the checker cannot see what the expansion exports. */
+const macroViolations = (
+  item: Item,
+  keyword: string | undefined,
+  scope: Scope,
+): readonly Violation[] => {
+  if (keyword !== "macro_rules") return [];
+  if (!item.tokens.some((t) => t.text === "napi")) return [];
+  const header = headerOf(item.tokens);
+  return [
+    {
+      file: scope.file,
+      line: item.tokens[0]?.line ?? 0,
+      message: `macro \`${sourceText(scope.source, header)}\` mentions \`napi\`. check-napi-cfg does not expand macros, so it cannot tell whether the #[napi] exports it generates are cfg-gated. ${FAIL_CLOSED} Write #[napi] items directly, outside macros. See ${RULE}.`,
+    },
+  ];
 };
 
 const itemViolations = (item: Item, scope: Scope): readonly Violation[] => {
@@ -461,8 +619,16 @@ const itemViolations = (item: Item, scope: Scope): readonly Violation[] => {
         ]
       : []),
     ...(napi !== undefined && gate === undefined ? memberViolations(item, napi, scope) : []),
+    ...macroViolations(item, keyword, scope),
   ];
   return [...direct, ...nestedViolations(item, keyword, { ...scope, gate })];
+};
+
+/** An inline `mod a { … }` puts its children's files under `a/`; `impl` / `trait` bodies keep the directory. */
+const inlineScope = (item: Item, keyword: string, scope: Scope): Scope => {
+  if (keyword !== "mod") return scope;
+  const dir = join(scope.moduleDir, itemName(item));
+  return { ...scope, moduleDir: dir, pathBase: dir };
 };
 
 /** Items of an inline `mod` / `impl` / `trait` body, or of the file a `mod name;` declaration loads. */
@@ -472,12 +638,9 @@ const nestedViolations = (
   scope: Scope,
 ): readonly Violation[] => {
   if (keyword !== "mod" && keyword !== "impl" && keyword !== "trait") return [];
-  if (item.body !== undefined) return scopeViolations(item.body, scope);
+  if (item.body !== undefined) return scopeViolations(item.body, inlineScope(item, keyword, scope));
   if (keyword !== "mod") return [];
-  const file = moduleFile(scope.file, itemName(item), item.attributes, scope.read);
-  const source = file === undefined ? undefined : scope.read(file);
-  if (file === undefined || source === undefined) return [];
-  return scopeViolations(tokenize(source), { ...scope, file, source });
+  return fileModuleViolations(item, scope);
 };
 
 /** A scope's inner `#![cfg(…)]` gates everything in it. */
@@ -485,6 +648,29 @@ const scopeViolations = (tokens: readonly Token[], scope: Scope): readonly Viola
   const inner = parseAttributes(tokens, 0, true);
   const gate = scope.gate ?? cfgGate(inner.value, scope.file, scope.source);
   return parseItems(tokens, inner.next).flatMap((item) => itemViolations(item, { ...scope, gate }));
+};
+
+const unparsable = (file: string, problem: Problem): Violation => ({
+  file,
+  line: problem.line,
+  message: `check-napi-cfg could not parse this file: ${problem.message}. ${FAIL_CLOSED} See ${RULE}.`,
+});
+
+/** Lexes `file` and walks its items, or reports why it cannot (an unterminated literal, unbalanced delimiters). */
+const fileViolations = (
+  file: string,
+  source: string,
+  ownsDir: boolean,
+  gate: Gate | undefined,
+  read: ReadFile,
+): readonly Violation[] => {
+  const { tokens, problems } = new Lexer(source).run();
+  const [lexProblem] = problems;
+  if (lexProblem !== undefined) return [unparsable(file, lexProblem)];
+  const delimiter = delimiterProblem(tokens);
+  if (delimiter !== undefined) return [unparsable(file, delimiter)];
+  const moduleDir = ownsDir ? dirname(file) : join(dirname(file), basename(file, ".rs"));
+  return scopeViolations(tokens, { file, source, gate, read, moduleDir, pathBase: dirname(file) });
 };
 
 const readFromDisk: ReadFile = (path) =>
@@ -498,20 +684,23 @@ export const checkNapiCfg = (
   const file = join(srcDir, "lib.rs");
   const source = read(file);
   if (source === undefined) throw new Error(`check-napi-cfg: ${file} not found`);
-  return scopeViolations(tokenize(source), { file, source, gate: undefined, read });
+  return fileViolations(file, source, true, undefined, read);
 };
 
-const report = (violation: Violation, annotate: boolean): string =>
-  annotate
-    ? `::error file=${violation.file},line=${violation.line}::${violation.message}`
-    : `${violation.file}:${violation.line}: ${violation.message}`;
+/** `::error` annotations take a path relative to the workspace root. */
+const report = (violation: Violation, workspace: string | undefined): string =>
+  workspace === undefined
+    ? `${violation.file}:${violation.line}: ${violation.message}`
+    : `::error file=${relative(workspace, violation.file)},line=${violation.line}::${violation.message}`;
 
 const main = (): number => {
   const here = dirname(fileURLToPath(import.meta.url));
-  const srcDir = resolve(process.argv[2] ?? join(here, "../../packages/native/src"));
+  const repoRoot = resolve(here, "../..");
+  const srcDir = resolve(process.argv[2] ?? join(repoRoot, "packages/native/src"));
   const violations = checkNapiCfg(srcDir);
-  const annotate = process.env.GITHUB_ACTIONS === "true";
-  for (const v of violations) process.stderr.write(`${report(v, annotate)}\n`);
+  const workspace =
+    process.env.GITHUB_ACTIONS === "true" ? (process.env.GITHUB_WORKSPACE ?? repoRoot) : undefined;
+  for (const v of violations) process.stderr.write(`${report(v, workspace)}\n`);
   if (violations.length > 0) return 1;
   process.stdout.write(`check-napi-cfg: no cfg-gated #[napi] export in ${srcDir}\n`);
   return 0;

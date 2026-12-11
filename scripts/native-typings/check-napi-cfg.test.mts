@@ -1,7 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -243,6 +251,133 @@ describe("checkNapiCfg", () => {
   it("passes the real packages/native sources", () => {
     expect(checkNapiCfg(join(repoRoot, "packages/native/src"))).toEqual([]);
   });
+
+  it("reaches every .rs file of the real packages/native sources", () => {
+    const srcDir = join(repoRoot, "packages/native/src");
+    const reached = new Set<string>();
+    checkNapiCfg(srcDir, (path) => {
+      if (!existsSync(path)) return undefined;
+      reached.add(relative(srcDir, path));
+      return readFileSync(path, "utf8");
+    });
+    const onDisk = readdirSync(srcDir, { recursive: true, encoding: "utf8" }).filter((p) =>
+      p.endsWith(".rs"),
+    );
+    expect([...reached].toSorted()).toEqual(onDisk.toSorted());
+  });
+});
+
+describe("checkNapiCfg fails closed", () => {
+  it("reports a `mod x;` whose file does not exist", () => {
+    const violations = check({
+      "src/lib.rs": '#[napi]\npub fn f() {}\n#[cfg(target_os = "macos")]\nmod gone;',
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:4"]);
+    expect(violations[0]?.message).toContain("could not resolve `mod gone;`");
+  });
+
+  it("follows #[cfg_attr(pred, path = …)] and treats the module as cfg-gated", () => {
+    const violations = check({
+      "src/lib.rs": '#[cfg_attr(target_os = "macos", path = "platform/mac_impl.rs")]\nmod imp;',
+      "src/platform/mac_impl.rs": "#[napi]\npub fn f() {}",
+    });
+    expect(lines(violations)).toEqual(["src/platform/mac_impl.rs:1"]);
+    expect(violations[0]?.message).toContain('target_os = "macos"');
+  });
+
+  it('follows #[path = r"…"] raw-string paths', () => {
+    const violations = check({
+      "src/lib.rs": '#[cfg(target_os = "macos")]\n#[path = r"other.rs"]\nmod imp;',
+      "src/other.rs": "#[napi]\npub fn f() {}",
+    });
+    expect(lines(violations)).toEqual(["src/other.rs:1"]);
+  });
+
+  it("resolves `mod b;` inside an inline `mod a { … }` relative to a/", () => {
+    const violations = check({
+      "src/lib.rs": '#[cfg(target_os = "macos")]\nmod a {\n  mod b;\n}',
+      "src/a/b.rs": "#[napi]\npub fn f() {}",
+    });
+    expect(lines(violations)).toEqual(["src/a/b.rs:1"]);
+  });
+
+  it("resolves inline-mod children of a non-mod.rs file under <stem>/a/", () => {
+    const violations = check({
+      "src/lib.rs": "mod outer;",
+      "src/outer.rs": '#[cfg(target_os = "macos")]\nmod a {\n  mod b;\n}',
+      "src/outer/a/b.rs": "#[napi]\npub fn f() {}",
+    });
+    expect(lines(violations)).toEqual(["src/outer/a/b.rs:1"]);
+  });
+
+  it("keeps lexing after a non-BMP char literal", () => {
+    const violations = check({
+      "src/lib.rs": [
+        "const C: [char; 2] = ['😀','{'];",
+        '#[cfg(target_os = "macos")]',
+        "#[napi]",
+        "pub fn f() {}",
+      ].join("\n"),
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:3"]);
+  });
+
+  it("reports unbalanced delimiters instead of walking a giant item", () => {
+    const violations = check({
+      "src/lib.rs": 'fn broken() {\n#[cfg(target_os = "macos")]\n#[napi]\npub fn f() {}',
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:1"]);
+    expect(violations[0]?.message).toContain("unclosed `{`");
+  });
+
+  it("reports a mismatched closing delimiter", () => {
+    const violations = check({ "src/lib.rs": "fn a() { (] }" });
+    expect(lines(violations)).toEqual(["src/lib.rs:1"]);
+    expect(violations[0]?.message).toContain("`]`");
+  });
+
+  it("reports an unterminated string literal", () => {
+    const violations = check({ "src/lib.rs": 'const S: &str = "open;\n#[napi]\npub fn f() {}' });
+    expect(lines(violations)).toEqual(["src/lib.rs:1"]);
+    expect(violations[0]?.message).toContain("unterminated");
+  });
+
+  it("flags a macro invocation whose tokens contain napi (cfg_if!)", () => {
+    const violations = check({
+      "src/lib.rs": [
+        "cfg_if::cfg_if! {",
+        '  if #[cfg(target_os = "macos")] {',
+        "    #[napi]",
+        "    pub fn f() {}",
+        "  }",
+        "}",
+      ].join("\n"),
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:1"]);
+    expect(violations[0]?.message).toContain("macro");
+  });
+
+  it("flags a cfg-gated macro invocation that expands to #[napi]", () => {
+    const violations = check({
+      "src/lib.rs": '#[cfg(target_os = "macos")]\nmy_macro! {\n  #[napi]\n  pub fn f() {}\n}',
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:2"]);
+  });
+
+  it("rejects debug_assertions and feature cfgs too, and says why", () => {
+    const violations = check({
+      "src/lib.rs": [
+        "#[cfg(debug_assertions)]",
+        "#[napi]",
+        "pub fn a() {}",
+        '#[cfg(feature = "extra")]',
+        "#[napi]",
+        "pub fn b() {}",
+      ].join("\n"),
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:2", "src/lib.rs:5"]);
+    expect(violations[0]?.message).toContain("Any non-test cfg");
+  });
 });
 
 describe("the CLI", () => {
@@ -263,6 +398,16 @@ describe("the CLI", () => {
   it("exits 0 on clean sources", () => {
     const result = run(crate("#[napi]\npub fn f() {}"));
     expect(result.status).toBe(0);
+  });
+
+  it("annotates with a file path relative to GITHUB_WORKSPACE", () => {
+    const dir = crate('#[cfg(target_os = "macos")]\n#[napi]\npub fn f() {}');
+    const result = spawnSync(join(repoRoot, "node_modules/.bin/tsx"), [checker, dir], {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_ACTIONS: "true", GITHUB_WORKSPACE: dirname(dir) },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`::error file=${basename(dir)}/lib.rs,line=2::`);
   });
 
   it("exits 1 and names the file and line of each violation", () => {
