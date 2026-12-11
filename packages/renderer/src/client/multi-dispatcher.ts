@@ -83,7 +83,9 @@ export const createMultiDispatcher = <Args extends readonly unknown[], R>(
 ): MultiDispatcher<Args, R> => {
   // Per-registration wrapper so callers can register the same callback
   // multiple times without Set deduplicating; each wrapper is identity-unique.
-  type Entry = { active: boolean; callback: (...args: Args) => R };
+  // An entry is live exactly while it is in `entries`: it is never re-added
+  // once removed, so membership is the whole lifecycle — no separate flag.
+  type Entry = { readonly callback: (...args: Args) => R };
   const entries = new Set<Entry>();
 
   type Listener = (event: MultiDispatcherEvent) => void;
@@ -112,16 +114,14 @@ export const createMultiDispatcher = <Args extends readonly unknown[], R>(
       return entries.size;
     },
     handler(...args: Args): R {
-      // Snapshot first so mutations to `entries` during dispatch (register /
-      // unregister called synchronously from within a callback) only affect
-      // subsequent dispatches. Every entry in `entries` is active: unregister
-      // and reset clear `active` and remove the entry together.
+      // Snapshot first so a register during dispatch only affects subsequent
+      // dispatches.
       const snapshot = Array.from(entries);
       const results: R[] = [];
       for (const entry of snapshot) {
-        // Re-check active on each iteration so a callback that unregisters
-        // an earlier-iterated sibling has a chance to skip it.
-        if (!entry.active) continue;
+        // Re-check membership on each iteration so an entry unregistered (or
+        // reset away) by an earlier callback is skipped in this dispatch too.
+        if (!entries.has(entry)) continue;
         // One throwing callback must not starve its siblings. The failing
         // callback contributes no result to `combine` — callers must
         // therefore accept that `results.length <= snapshot.length`.
@@ -134,24 +134,21 @@ export const createMultiDispatcher = <Args extends readonly unknown[], R>(
       return options.combine(results);
     },
     register(callback: (...args: Args) => R): () => void {
-      const entry: Entry = { active: true, callback };
+      const entry: Entry = { callback };
       const previous = entries.size;
       entries.add(entry);
       emit("register", entries.size, previous);
 
       return () => {
-        if (!entry.active) return;
-        entry.active = false;
-        const previous = entries.size;
-        entries.delete(entry);
-        emit("dispose", entries.size, previous);
+        const sizeBefore = entries.size;
+        // `delete` is false once the entry is gone (an earlier unregister or
+        // reset), which makes the unregister idempotent.
+        if (!entries.delete(entry)) return;
+        emit("dispose", entries.size, sizeBefore);
       };
     },
     reset(): void {
       const previous = entries.size;
-      for (const entry of entries) {
-        entry.active = false;
-      }
       entries.clear();
       if (previous > 0) emit("dispose", 0, previous);
     },
