@@ -7,3 +7,4 @@
 - [x] `receiveFrame()` が mac / win の両方で RGBA の順に返すことを、Rust の cargo test で確かめる（`send_rgba` で既知の色を送り `receive_rgba` で読む）。platform-smoke（workflow_dispatch）で実行する。#101 のマージ前に別 PR として作り、マージまで Windows では失敗する
 - [ ] `spout_bridge.cpp` の BGRA→RGBA 変換を 1 つの helper にまとめ、`spout_receiver_receive_rgba` と `read_mapped_preview` の両方から使う。BGRA かどうかの判定もそろえる（#109）
 - [ ] Genovese と同じ A/B bench を入れる。vitest を 5 に上げ、`packages/bench`（abBench）と `scripts/bench`（pre-push で merge-base と比べ、遅くなれば push を止める）を移植する。最初の bench は `shared-texture-receiver`・`multi-dispatcher`・`bridge` の paint 転送。husky は pre-commit で lint・typecheck、pre-push で bench を回す
+- [ ] Genovese と同じように prefix-match-processor で plugin システムを入れる。マルチビューアの source の種類（local / 外部 sender）を `packages/renderer` の公開 API `createFrameSourceRouter` + plugin にする（[plan](superpowers/plans/2026-12-11-frame-source-plugins.md)）
