@@ -10,6 +10,13 @@ on:
 permissions:
   contents: read
 
+# main requires branches to be up to date, so a PR branch is often updated
+# again while its previous run is still going. Cancel the superseded PR run;
+# runs on main are never cancelled so every merge commit gets a full result.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Keeps the workflows themselves under review — unpinned actions, the token
   # left behind in .git/config, permissions wider than a job needs. The tree is
@@ -46,7 +53,7 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - run: pnpm install
+      - run: pnpm install --frozen-lockfile --prefer-offline
 
       - run: pnpm lint
       - run: pnpm build:core && pnpm build:renderer
