@@ -35,3 +35,6 @@ packages/renderer/dist/
 .mutator/
 # merge-base checkout of the pre-push bench (scripts/bench/pre-push.mts)
 .bench-base/
+
+# cargo-mutants output (#236)
+mutants.out*/

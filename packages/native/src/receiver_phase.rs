@@ -457,6 +457,15 @@ mod tests {
         assert!(installs > 0 && retires > 0, "the table exercises both");
     }
 
+    /// The read-only accessor finds the live receiver in both live phases;
+    /// `TextureReceiver`'s getters fall back to defaults only once stopped.
+    #[test]
+    fn receiver_is_found_while_polling_or_pushing_and_gone_once_stopped() {
+        assert_eq!(polling().receiver(), Some(&"r"));
+        assert_eq!(pushing("s").receiver(), Some(&"r"));
+        assert_eq!(Phase::Stopped.receiver(), None);
+    }
+
     #[test]
     fn stop_while_pushing_hands_receiver_and_subscription_to_one_shutdown() {
         let (next, effects) = reduce::<_, _, u8>(pushing("s1"), ReceiverEvent::Stop);
