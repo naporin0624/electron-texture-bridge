@@ -11,7 +11,7 @@ vi.mock("electron", () => ({
   },
 }));
 
-import { forwardSharedTexture, sendImportedTexture } from "../electron";
+import { forwardSharedTexture, importTexture, sendImportedTexture } from "../electron";
 
 const textureInfo = {
   pixelFormat: "bgra" as const,
@@ -144,5 +144,28 @@ describe("sendImportedTexture", () => {
       [{ frame, importedSharedTexture: imported }],
     ]);
     expect(imported.release).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("importTexture", () => {
+  beforeEach(() => {
+    mockImportSharedTexture.mockReset();
+  });
+
+  it("imports the texture through Electron's sharedTexture and returns it", () => {
+    const imported = makeImported();
+    mockImportSharedTexture.mockReturnValue(imported);
+
+    expect(importTexture(textureInfo)).toBe(imported);
+    expect(mockImportSharedTexture.mock.calls).toEqual([[{ textureInfo }]]);
+  });
+
+  it("lets a throw from importSharedTexture propagate for the caller to map", () => {
+    const failure = new Error("import failed");
+    mockImportSharedTexture.mockImplementation(() => {
+      throw failure;
+    });
+
+    expect(() => importTexture(textureInfo)).toThrow(failure);
   });
 });

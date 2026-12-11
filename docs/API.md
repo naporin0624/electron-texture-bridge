@@ -65,6 +65,7 @@ interface TextureBridge {
   on(event: "error", listener: (error: Error) => void): this;
   on(event: "frameDropped", listener: (defect: PaintDefect) => void): this;
   on(event: "forwardStatus", listener: (status: ForwardStatusEvent) => void): this;
+  on(event: "previewError", listener: (error: Error) => void): this;
   on(event: "resize", listener: (width: number, height: number) => void): this;
   on(event: "disposed", listener: () => void): this;
 
@@ -79,6 +80,7 @@ interface TextureBridge {
   readonly previewWindow: BrowserWindow | null;
   readonly isDisposed: boolean;
   readonly droppedReason: PaintDefect["reason"] | null;
+  readonly previewFailure: Error | null;
 }
 ```
 
@@ -90,6 +92,23 @@ again only after a successful send or a reason change. If a drop latches
 before your listener is attached (e.g. while the renderer page is still
 loading), read `bridge.droppedReason` — it holds the latest drop reason, or
 `null` after a successful send.
+
+`previewError` reports that the preview window (`preview` option /
+`openPreview()`) could not be fed a frame. The error is a `TextureImportError`
+(the shared texture could not be imported) or a `TextureDeliveryError` (it
+could not be sent to the preview page), with the original error as `cause`.
+Preview delivery is best-effort: the Syphon/Spout output keeps going, and the
+failure never surfaces as `"error"`. It fires once per failure streak, not per
+frame: the first failure, a switch between import and send failures, and the
+first failure after a frame got through again. The preview opens before
+`createTextureBridge()` resolves, so a failure can be reported before your
+listener is attached; it is not emitted again while it persists. Read
+`bridge.previewFailure` for the current state — it holds the error last
+emitted as `previewError` (the first of the streak), or `null` after a frame
+reaches the preview again, and while no preview window is open (closing or
+re-opening the preview and `dispose()` reset it). Emitting it with no
+listener is safe, and a throwing listener is logged without stopping later
+reports.
 
 `forwardStatus` reports the delivery state of each `forwardFrames`
 registration — the only channel that does, since forwarding never raises
@@ -158,7 +177,7 @@ Registers a `WebContents` (e.g. a monitor/multiviewer window) to receive every s
 
 `FrameForward.dispose()` unregisters that one target and is idempotent — calling it twice, or after `bridge.dispose()` already cleared it, is a no-op. `bridge.dispose()` clears every registered forward.
 
-The receiving end needs nothing new: a forwarded target consumes frames exactly like a Syphon/Spout receiver does — call `bindSharedTextureReceiver(sharedTexture)` once at renderer startup, then `receiver.consume({ onFrame: (frame, ...extraArgs) => ... })`. The `extraArgs` passed to `forwardFrames(target, { extraArgs })` arrive verbatim as the handler's trailing arguments, so one target can demultiplex frames forwarded from several sources (e.g. tag each source with its slot index).
+The receiving end needs nothing new: a forwarded target consumes frames exactly like a Syphon/Spout receiver does — call `bindSharedTextureReceiver(sharedTexture, { registry })` once at renderer startup, then `receiver.consume({ onFrame: (frame, ...extraArgs) => ... })`. The `extraArgs` passed to `forwardFrames(target, { extraArgs })` arrive verbatim as the handler's trailing arguments, so one target can demultiplex frames forwarded from several sources (e.g. tag each source with its slot index).
 
 The current implementation imports the texture once per registered target per frame. When several targets share the same source frame, there's room to optimize to "import once per frame → send to every target → release only after all sends settle" — documented as a future option rather than built now, since no current caller needs it (a multiviewer slot is one source to one target).
 
@@ -290,15 +309,21 @@ createWorkerRenderer({
 });
 ```
 
-### `bindSharedTextureReceiver(sharedTexture)` (from `renderer/client`)
+### `bindSharedTextureReceiver(sharedTexture, { registry })` (from `renderer/client`)
 
 ```typescript
 import { sharedTexture } from "electron";
-import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
+import {
+  bindSharedTextureReceiver,
+  createSharedTextureBindingRegistry,
+} from "@napolab/texture-bridge-renderer/client";
+
+// One registry per renderer process: it records which targets have a live binding.
+const registry = createSharedTextureBindingRegistry();
 
 // Binds Electron's single sharedTexture.setSharedTextureReceiver slot —
 // the only side effect. Call once at renderer startup.
-const receiver = bindSharedTextureReceiver(sharedTexture);
+const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
 
 const registration = receiver.consume({
   onFrame: ({ textureId, videoFrame }, ...extraArgs) => {
@@ -315,21 +340,42 @@ receiver.dispose();       // tear the binding down (idempotent)
 
 Binds Electron's single `sharedTexture.setSharedTextureReceiver` slot to a fresh consumer pool and returns a `BoundSharedTextureReceiver` handle. Electron's `sharedTexture` module is passed in rather than imported, so the binding has an explicit owner and lifetime (tests can pass `{ setSharedTextureReceiver: vi.fn() }`). Requires Electron 40+.
 
+`registry` records which targets have a live binding; the library keeps no module-level state of its own. Create it once per renderer process with `createSharedTextureBindingRegistry()` and pass the same one to every bind in that process. A `SharedTextureBindingRegistry` is a `WeakSet` of targets (`has` / `add` / `delete`), so a test can inspect it or pass its own.
+
+> **One registry per process.** Registries are independent. Binding the same `sharedTexture` through two different registries is not detected and does not throw. Electron's slot is last-wins, so the second bind replaces the first one's callback and the first binding's consumers silently stop receiving frames.
+
 The handle has two methods:
 
 - **`consume(handlers)`** — registers one consumer in this binding's pool and returns `{ dispose() }` (idempotent). Purely a registration; it never touches the Electron slot. Multiple consumers coexist: each active consumer receives its own `VideoFrame` per incoming imported texture, the wrapper closes that `VideoFrame` after `onFrame` settles, and the underlying imported texture is released exactly once after all consumers have finished. `extraArgs` passed by the main process (`forwardFrames(target, { extraArgs })`, `createSharedTextureReceiver({ extraArgs })`) arrive verbatim as the handler's trailing arguments.
-- **`dispose()`** — idempotent. Drops every registered consumer and frees the `sharedTexture` target so it can be bound again. Electron has no API to unset the receiver, so the installed callback stays and keeps draining (releasing) frames that still arrive; a later `bindSharedTextureReceiver` on the same target replaces it (Electron's slot is last-wins).
+- **`dispose()`** — idempotent. Drops every registered consumer and removes the target from the registry so it can be bound again. Electron has no API to unset the receiver, so the installed callback stays and keeps draining (releasing) frames that still arrive; a later `bindSharedTextureReceiver` on the same target replaces it (Electron's slot is last-wins).
 
 Errors (both exported from `renderer/client`):
 
 | Error | Thrown when |
 | ----- | ----------- |
-| `SharedTextureReceiverAlreadyBoundError` | `bindSharedTextureReceiver` is called on a `sharedTexture` that already has a live binding. `dispose()` the existing binding first. |
+| `SharedTextureReceiverAlreadyBoundError` | `bindSharedTextureReceiver` is called on a `sharedTexture` that already has a live binding in the same `registry`. `dispose()` the existing binding first. |
 | `SharedTextureReceiverDisposedError` | `consume()` is called on a handle after its `dispose()`. |
 
-The handler types `SharedTextureConsumerFrame`, `SharedTextureConsumerHandlers`, `SharedTextureConsumerRegistration`, plus `BoundSharedTextureReceiver` and `SharedTextureReceiverTarget`, are exported from `renderer/client` as types.
+The handler types `SharedTextureConsumerFrame`, `SharedTextureConsumerHandlers`, `SharedTextureConsumerRegistration`, plus `BoundSharedTextureReceiver`, `BindSharedTextureReceiverOptions`, `SharedTextureBindingRegistry` and `SharedTextureReceiverTarget`, are exported from `renderer/client` as types.
 
-> This replaces the former global install-then-consume function pair, which has been removed. Migrate by binding once — `const receiver = bindSharedTextureReceiver(sharedTexture);` — and calling `receiver.consume(h)` wherever you previously registered a consumer.
+> This replaces the former global install-then-consume function pair, which has been removed. Migrate by binding once — `const receiver = bindSharedTextureReceiver(sharedTexture, { registry });` — and calling `receiver.consume(h)` wherever you previously registered a consumer.
+
+#### Migrating from `bindSharedTextureReceiver(sharedTexture)`
+
+The registry argument is now required (breaking). Earlier versions tracked live bindings in a hidden module-level set; that set is now the registry you pass in.
+
+```diff
+-import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
+-const receiver = bindSharedTextureReceiver(sharedTexture);
++import {
++  bindSharedTextureReceiver,
++  createSharedTextureBindingRegistry,
++} from "@napolab/texture-bridge-renderer/client";
++const registry = createSharedTextureBindingRegistry();
++const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
+```
+
+Create the registry at the top level of the preload, next to the bind, and reuse it for any later re-bind in the same process. TypeScript callers get a type error if they omit it. Plain JS (CJS) callers that omit it fail at the call with a `TypeError` (cannot destructure `registry` from `undefined`).
 
 ### `createMultiDispatcher(options)` (from `renderer/client`)
 
@@ -489,7 +535,7 @@ router.dispose(); // disposes every plugin, in reverse registration order
 | Plugin | Prefix / group | Notes |
 | --- | --- | --- |
 | `createLocalFrameSource(bridges)` | `local:` / `local` | `bridges: ReadonlyMap<id, { label, bridge }>` is kept by reference (bridges added later are visible). Uses `extraArgs` / `onStatus` only. Never disposes the bridges. |
-| `createSenderFrameSource({ pollIntervalMs? })` | `sender:` / `sender` | External senders (Syphon on macOS, Spout on Windows) from `listSenders()`; label is `name (appName)` when `appName` exists. Connections to the same sender with the same `flipY` share one `createSharedTextureReceiver`. An omitted `flipY` is not passed to the receiver, so its platform default applies (flipped on macOS, no-op on Windows); such connections share only with each other, never with an explicit `true` / `false`; its fps / errors reach every attached connection, and it is disposed with its last connection. The plugin's `dispose()` releases every receiver and detaches every outstanding handle (`active` becomes `false`; disposing it later is a no-op). `pollIntervalMs` defaults to 8. An `onFps` / `onError` callback that throws is logged and swallowed (like `onStatus`), so the other connections still get the event. When the receiver's circuit breaker stops it, every attached connection gets the `ReceiverStoppedError` on `onError` and stays attached; the next `connect` to that sender with the same `flipY` starts the receiver again. If `forwardFrames` throws on the first `connect` to a sender, `connect` rethrows and the receiver created for it is disposed, so nothing stays registered. |
+| `createSenderFrameSource({ pollIntervalMs? })` | `sender:` / `sender` | External senders (Syphon on macOS, Spout on Windows) from `listSenders()`; label is `name (appName)` when `appName` exists. Connections to the same sender with the same `flipY` share one `createSharedTextureReceiver`. An omitted `flipY` is not passed to the receiver, so its platform default applies (flipped on macOS, no-op on Windows); such connections share only with each other, never with an explicit `true` / `false`; its fps / errors reach every attached connection, and it is disposed with its last connection. The plugin's `dispose()` releases every receiver and detaches every outstanding handle (`active` becomes `false`; disposing it later is a no-op). After `dispose()` the plugin is done: `connect` throws `FrameSourceDisposedError` (its `ref` is the refused ref) and builds no receiver, also when it is called from a callback while `dispose()` runs; a second `dispose()` does nothing. `pollIntervalMs` defaults to 8. An `onFps` / `onError` callback that throws is logged and swallowed (like `onStatus`), so the other connections still get the event. When the receiver's circuit breaker stops it, every attached connection gets the `ReceiverStoppedError` on `onError` and stays attached; the next `connect` to that sender with the same `flipY` starts the receiver again. If `forwardFrames` throws on the first `connect` to a sender, `connect` rethrows and the receiver created for it is disposed, so nothing stays registered. |
 
 `createSenderFrameSourceWith(deps, options?)` (advanced) is `createSenderFrameSource` with injectable dependencies — the same DI shape as [`createTextureBridgeWith`](#createtexturebridgewithdeps-advanced). `createSenderFrameSource` is just `createSenderFrameSourceWith` bound to the real `listSenders` and `createSharedTextureReceiver`; tests and embedders can swap sender discovery and receiver construction with test doubles.
 
@@ -548,7 +594,11 @@ when the frame was dropped. Drops are normal no-ops, not errors — surface them
 in your own paint loop the same way `createTextureBridge` does with its
 `frameDropped` event. Native send failures throw a `TextureSendError`
 (exported from both packages) — the message is preserved and the original
-thrown value is available on `error.cause`. With `createTextureBridge`,
+thrown value is available on `error.cause`. On Windows, an NT handle outside
+`±Number.MAX_SAFE_INTEGER` also throws a `TextureSendError` instead of being
+rounded; its `cause` is an `NtHandleRangeError` (a `RangeError` subclass,
+exported from both packages) whose `value: bigint` holds the rejected handle.
+With `createTextureBridge`,
 these surface on the bridge's `error` event, so you can discriminate with
 `instanceof TextureSendError`.
 
@@ -683,9 +733,13 @@ try {
 }
 
 // Also supports Symbol.dispose for use with `using` declarations.
-// Requires Node.js 22+ (or a runtime with Symbol.dispose support) and
-// `"lib": ["ESNext.Disposable"]` in your tsconfig.json.
-// Import from @napolab/texture-bridge-core for runtime Symbol.dispose patching.
+// The native addon defines [Symbol.dispose]() (same as stop()) on
+// TextureSender and TextureReceiver when it loads, so this works whether you
+// import @napolab/texture-bridge or @napolab/texture-bridge-core.
+// Requires a runtime with Symbol.dispose (Node.js 20+ / Electron 29+); on one
+// without it, the method is not defined. The typings name Symbol.dispose, so
+// TypeScript needs `"lib": ["ESNext.Disposable"]` (or @types/node, which
+// declares it) unless you use `skipLibCheck`.
 using sender = new TextureSender("MyApp", 1920, 1080);
 ```
 

@@ -51,7 +51,7 @@ jobs:
 
       - run: cargo fmt --check --manifest-path packages/native/Cargo.toml
 
-  # Fails when packages/native/index.d.ts is not what the current Rust sources
+  # Fails when packages/native/native.d.ts is not what the current Rust sources
   # generate (#223), so a doc or signature change cannot ship stale typings.
   # napi-rs writes the type definitions while the #[napi] macros expand, so
   # `cargo check` on ubuntu is enough; the wrapper explains why the crate's
@@ -81,7 +81,7 @@ jobs:
           fi
           changed=$(git diff --name-only "origin/$BASE_REF...HEAD" -- \
             packages/native/src packages/native/build.rs packages/native/Cargo.toml \
-            packages/native/package.json packages/native/index.d.ts \
+            packages/native/package.json packages/native/index.d.ts packages/native/native.d.ts \
             Cargo.toml Cargo.lock rust-toolchain.toml pnpm-lock.yaml scripts/native-typings .github/workflows/ci.yml)
           if [ -n "$changed" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -120,15 +120,91 @@ jobs:
         run: |
           CARGO="$GITHUB_WORKSPACE/scripts/native-typings/cargo-check-for-typings.sh" \
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
-            pnpm exec napi build --platform --js false --dts index.d.ts
+            pnpm exec napi build --platform --js false --dts native.d.ts
 
       - name: Check the committed typings are current
         if: steps.paths.outputs.changed == 'true'
         run: |
-          if ! git diff --exit-code -- packages/native/index.d.ts; then
-            echo "::error file=packages/native/index.d.ts::index.d.ts is stale. On macOS or Windows run 'pnpm --filter @napolab/texture-bridge build'. On Linux run: cd packages/native && CARGO=\"\$PWD/../../scripts/native-typings/cargo-check-for-typings.sh\" CARGO_TARGET_DIR=\"\$PWD/../../target\" pnpm exec napi build --platform --js false --dts index.d.ts. Then commit packages/native/index.d.ts."
+          if ! git diff --exit-code -- packages/native/native.d.ts; then
+            echo "::error file=packages/native/native.d.ts::native.d.ts is stale. On macOS or Windows run 'pnpm --filter @napolab/texture-bridge build'. On Linux run: cd packages/native && CARGO=\"\$PWD/../../scripts/native-typings/cargo-check-for-typings.sh\" CARGO_TARGET_DIR=\"\$PWD/../../target\" pnpm exec napi build --platform --js false --dts native.d.ts. Then commit packages/native/native.d.ts. (index.d.ts is hand-written and is not generated.)"
             exit 1
           fi
+
+  # packages/native declares `rust-version` in Cargo.toml, but every other job
+  # builds with the toolchain pinned in rust-toolchain.toml, so an API newer
+  # than the declared minimum would pass CI and make the field wrong (#294).
+  # The crate does not type-check for Linux (its platform modules are macOS /
+  # Windows only), so the library is cross-checked for those targets from
+  # ubuntu: build.rs only builds the Syphon/Spout bridges when the *host* is
+  # macOS/Windows, and `cargo check` never links, so neither SDK is needed.
+  # Only `--lib`: the dev-dependency criterion pulls in `alloca`, whose build
+  # script compiles C for the target and cannot cross-compile from Linux. Tests
+  # and benches are checked with rust-version natively in platform-smoke.
+  native-msrv:
+    runs-on: ubuntu-latest
+    name: Native MSRV
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The diff against the base branch needs its history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Did the native sources change?
+        id: paths
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "origin/$BASE_REF...HEAD" -- \
+            packages/native/src packages/native/benches packages/native/build.rs \
+            packages/native/Cargo.toml Cargo.toml Cargo.lock rust-toolchain.toml .cargo \
+            .github/workflows/ci.yml)
+          if [ -n "$changed" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No native source change; skipping the rust-version check."
+          fi
+
+      # Read the minimum from Cargo.toml so the check cannot drift from it.
+      - name: Read rust-version
+        if: steps.paths.outputs.changed == 'true'
+        id: msrv
+        shell: bash
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' packages/native/Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error file=packages/native/Cargo.toml::no rust-version found"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # `cargo +<version>` below overrides rust-toolchain.toml.
+      - name: Install the minimum toolchain
+        if: steps.paths.outputs.changed == 'true'
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+        run: |
+          rustup toolchain install "$MSRV" --profile minimal \
+            --target aarch64-apple-darwin --target x86_64-pc-windows-msvc
+
+      - name: Check with rust-version (macOS target)
+        if: steps.paths.outputs.changed == 'true'
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+        run: cargo "+$MSRV" check --locked --lib --manifest-path packages/native/Cargo.toml --target aarch64-apple-darwin
+
+      - name: Check with rust-version (Windows target)
+        if: steps.paths.outputs.changed == 'true'
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+        run: cargo "+$MSRV" check --locked --lib --manifest-path packages/native/Cargo.toml --target x86_64-pc-windows-msvc
 
   check:
     runs-on: ubuntu-latest

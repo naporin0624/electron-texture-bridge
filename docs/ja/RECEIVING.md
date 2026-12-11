@@ -85,13 +85,16 @@ target ごとに latest-wins の枠を持つので、遅いビューアーは自
 ```typescript
 // renderer process (or preload with nodeIntegration: true, contextIsolation: false)
 import { sharedTexture } from "electron";
-import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
+import { bindSharedTextureReceiver, createSharedTextureBindingRegistry } from "@napolab/texture-bridge-renderer/client";
 
 // Call once at startup. Binds Electron's single
 // sharedTexture.setSharedTextureReceiver slot to a pool so multiple consumers
-// can coexist. Binding the same sharedTexture twice (without dispose) throws
-// SharedTextureReceiverAlreadyBoundError.
-const receiver = bindSharedTextureReceiver(sharedTexture);
+// can coexist. Binding the same sharedTexture twice through the same registry
+// (without dispose) throws SharedTextureReceiverAlreadyBoundError. Use one
+// registry per renderer process: a second registry is not detected, and
+// Electron's slot is last-wins.
+const registry = createSharedTextureBindingRegistry(); // one per renderer process
+const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
 
 const canvas = document.getElementById("canvas") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d")!;
@@ -163,5 +166,5 @@ for (const s of listSenders()) {
 
 Electron の `sharedTexture` モジュールは、`electron` を実行時に解決できる main / renderer プロセスからのみアクセスできます。`@napolab/texture-bridge-renderer/client` を Vite 駆動のレンダラーから直接 import すると、dev のプリバンドル時に失敗することがあります（`path.join is not a function`）。これは Vite が `electron` の CJS モジュールをプリバンドルできないためです。回避方法は 2 つあります。
 
-1. **単純なケースでの推奨方法:** `bindSharedTextureReceiver(sharedTexture)` と `receiver.consume()` を **preload スクリプト**（electron-vite / electron-builder が `externalizeDepsPlugin` でバンドルする）に置き、レシーバーウィンドウを `nodeIntegration: true, contextIsolation: false` で実行します。サンプルアプリはこの方式を採っています — [`packages/example/src/preload/receiver.ts`](../../packages/example/src/preload/receiver.ts) を参照してください。
+1. **単純なケースでの推奨方法:** `bindSharedTextureReceiver(sharedTexture, { registry })` と `receiver.consume()` を **preload スクリプト**（electron-vite / electron-builder が `externalizeDepsPlugin` でバンドルする）に置き、レシーバーウィンドウを `nodeIntegration: true, contextIsolation: false` で実行します。サンプルアプリはこの方式を採っています — [`packages/example/src/preload/receiver.ts`](../../packages/example/src/preload/receiver.ts) を参照してください。
 2. **コンテキスト分離を維持する場合:** consumer を preload 側でバインドし、各 `VideoFrame` を `window.postMessage(videoFrame, "*", [videoFrame])`（`VideoFrame` は transferable です）で分離された renderer world へ転送します。使用後は renderer 側で close してください。

@@ -40,7 +40,7 @@ export class ReceiverStoppedError extends Error {
   }
 }
 
-/** `bindSharedTextureReceiver` was called on a target that already has a live binding. */
+/** `bindSharedTextureReceiver` was called on a target that already has a live binding in the same registry. */
 export class SharedTextureReceiverAlreadyBoundError extends Error {
   override name = "SharedTextureReceiverAlreadyBoundError";
   constructor() {
@@ -84,6 +84,16 @@ export class FrameSourceRouterDisposedError extends Error {
   readonly ref: string;
   constructor(ref: string) {
     super(`frame source router has been disposed; cannot connect "${ref}"`);
+    this.ref = ref;
+  }
+}
+
+/** A sender frame source plugin was asked to `connect` after its `dispose()`. */
+export class FrameSourceDisposedError extends Error {
+  override name = "FrameSourceDisposedError";
+  readonly ref: string;
+  constructor(ref: string) {
+    super(`frame source plugin has been disposed; cannot connect "${ref}"`);
     this.ref = ref;
   }
 }

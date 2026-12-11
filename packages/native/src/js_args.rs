@@ -13,14 +13,6 @@ pub fn platform_name() -> &'static str {
     "unsupported"
 }
 
-/// `TextureSender.setPreview` bounds: both must be positive.
-pub fn check_preview_bounds(max_width: u32, max_height: u32) -> Result<(), &'static str> {
-    if max_width == 0 || max_height == 0 {
-        return Err("setPreview: maxWidth and maxHeight must be positive");
-    }
-    Ok(())
-}
-
 /// The IOSurfaceRef pointer in the first 8 bytes (little-endian) of a
 /// `sendSurface` buffer. Longer buffers are accepted; the rest is ignored.
 pub fn decode_surface_pointer(bytes: &[u8]) -> Result<u64, &'static str> {
@@ -66,20 +58,6 @@ mod tests {
     #[test]
     fn platform_name_is_unsupported_elsewhere() {
         assert_eq!(platform_name(), "unsupported");
-    }
-
-    #[test]
-    fn positive_preview_bounds_are_accepted() {
-        assert_eq!(check_preview_bounds(1, 1), Ok(()));
-        assert_eq!(check_preview_bounds(384, 216), Ok(()));
-    }
-
-    #[test]
-    fn a_zero_preview_bound_is_rejected() {
-        let error = Err("setPreview: maxWidth and maxHeight must be positive");
-        assert_eq!(check_preview_bounds(0, 216), error);
-        assert_eq!(check_preview_bounds(384, 0), error);
-        assert_eq!(check_preview_bounds(0, 0), error);
     }
 
     #[test]

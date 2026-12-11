@@ -17,7 +17,10 @@
  * from a preload needs `sandbox: false` (see PreviewManager).
  */
 const { ipcRenderer, sharedTexture } = require("electron");
-const { bindSharedTextureReceiver } = require("../client/index.cjs");
+const {
+  bindSharedTextureReceiver,
+  createSharedTextureBindingRegistry,
+} = require("../client/index.cjs");
 
 const DEFAULT_WIDTH = 1920;
 const DEFAULT_HEIGHT = 1080;
@@ -82,7 +85,10 @@ const whenDOMReady = (doc) =>
  * binding is always released before the next load binds again.
  */
 const bindReceiver = (target, win) => {
-  const receiver = bindSharedTextureReceiver(target);
+  // One registry per page load: the page binds once, and a reload evaluates
+  // this preload again after `beforeunload` has released the old binding.
+  const registry = createSharedTextureBindingRegistry();
+  const receiver = bindSharedTextureReceiver(target, { registry });
   win.addEventListener("beforeunload", () => receiver.dispose(), { once: true });
   return receiver;
 };

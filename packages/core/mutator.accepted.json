@@ -1,6 +1,1 @@
-{
-  "21dhblu6o5o": {
-    "reason": "Equivalent: every supported Node/Electron runtime defines Symbol.dispose, so forcing the guard true changes nothing; the false/{} mutants are killed",
-    "where": "src/index.ts:23:5 typeof Symbol.dispose === \"symbol\" -> true"
-  }
-}
+{}

@@ -26,7 +26,9 @@ examine_globs = [
   "packages/native/src/push_delivery.rs",
   "packages/native/src/push_rejection.rs",
   "packages/native/src/receiver_phase.rs",
+  "packages/native/src/receiver_slot.rs",
   "packages/native/src/rgba_layout.rs",
+  "packages/native/src/sender_phase.rs",
   "packages/native/src/types.rs",
 ]
 
