@@ -157,7 +157,19 @@ const joinWhileReceiving = defineTransition({
   }),
 });
 
-/** A receiver its circuit breaker stopped starts again once the reconnecting forward exists. */
+/**
+ * A receiver its circuit breaker stopped starts again once the reconnecting
+ * forward exists.
+ *
+ * This edge can run re-entrantly, from an `onError` listener that reconnects
+ * while the stop is being broadcast (#176). Then `start()` runs before the
+ * breaker's `emit("error", new ReceiverStoppedError(...))` returns, and it
+ * resets the error counter and re-arms push / poll. That is safe only because
+ * the breaker in shared-texture-receiver.ts touches no receiver state after
+ * that emit. `stopWhileReceiving` must assign `stopped` before its effects
+ * run (`dispatch` does); otherwise the reconnect joins as if still receiving
+ * and is never started (spec: `bugEffectsBeforeAssign`).
+ */
 const restartOnAttach = defineTransition({
   from: "stopped",
   on: "admit",

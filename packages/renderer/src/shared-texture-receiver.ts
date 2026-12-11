@@ -780,6 +780,11 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
    * If emitting the triggering error throws (a listener throws, or there is
    * no `"error"` listener), the shutdown error is still announced before the
    * original throw propagates, so the stop is never silent (#172).
+   *
+   * A listener of the shutdown error may call `start()` before that emit
+   * returns (the frame source plugins restart a stopped receiver when a
+   * connection rejoins, #176). So nothing may touch receiver state after the
+   * shutdown emit: anything done there would undo or race the restart.
    */
   private _recordTickError(error: Error): void {
     const tripped = this._countTickError();

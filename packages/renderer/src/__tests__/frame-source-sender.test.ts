@@ -373,6 +373,39 @@ describe("createSenderFrameSourceWith", () => {
     expect(first.onFps).toHaveBeenCalledWith(60);
   });
 
+  // #176: the first onError of the stop broadcast re-enters connect() for the
+  // same key while the breaker's emit is still on the stack.
+  it("restarts the receiver when an onError reconnects to the same key during the stop broadcast", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    const reconnected = { onFps: vi.fn() };
+    const reconnects: FrameForward[] = [];
+    const first = {
+      onFps: vi.fn(),
+      onError: (error: Error) => {
+        if (!(error instanceof ReceiverStoppedError) || reconnects.length > 0) return;
+        reconnects.push(plugin.connect("Resolume", target, reconnected));
+      },
+    };
+    const second = { onFps: vi.fn(), onError: vi.fn() };
+    plugin.connect("Resolume", target, first);
+    plugin.connect("Resolume", target, second);
+    const receiver = harness.receivers[0];
+    const stopped = new ReceiverStoppedError(10);
+
+    receiver?.emitter.emit("error", stopped);
+    receiver?.emitter.emit("fps", 60);
+
+    expect(harness.receivers).toHaveLength(1);
+    expect(receiver?.start).toHaveBeenCalledTimes(2);
+    expect(harness.calls).toEqual(["forward", "start", "forward", "forward", "start"]);
+    expect(reconnects[0]?.active).toBe(true);
+    expect(second.onError).toHaveBeenCalledWith(stopped);
+    expect(reconnected.onFps).toHaveBeenCalledWith(60);
+    expect(first.onFps).toHaveBeenCalledWith(60);
+    expect(second.onFps).toHaveBeenCalledWith(60);
+  });
+
   it("does not start a running receiver again on an error that is not a stop", () => {
     const harness = createHarness();
     const plugin = createSenderFrameSourceWith(harness.deps);
