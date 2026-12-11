@@ -1,0 +1,36 @@
+# cargo-mutants config for packages/native (#236). Run from the repo root:
+#
+#   cargo mutants -j 4
+#
+# The default scope is the platform-independent modules: they compile and
+# their tests run on any OS. The platform modules compile on one OS only, so a
+# mutant in `src/win/` built on macOS (or `src/mac/` on Windows) changes
+# nothing that is compiled and would be reported as missed. Run them on their
+# own OS with `-f`, which adds files to `examine_globs`. Checked with
+# cargo-mutants 27.1.0; the docs disagree on whether CLI globs add to or
+# replace the config's, so re-check after an upgrade with
+# `cargo mutants --list-files -f '<glob>'` (the default files must still be
+# listed):
+#
+#   cargo mutants -j 2 -f 'packages/native/src/mac/*.rs' -f 'packages/native/src/lib.rs'   # macOS
+#   cargo mutants -j 2 -f 'packages/native/src/win/*.rs' -f 'packages/native/src/lib.rs'   # Windows
+#
+# cargo-mutants copies the workspace to a temp dir for each job; the copy
+# includes vendor/ (Syphon.framework / Spout2), which build.rs needs.
+
+examine_globs = [
+  "packages/native/src/pixel_format.rs",
+  "packages/native/src/preview_gate.rs",
+  "packages/native/src/push_rejection.rs",
+  "packages/native/src/receiver_phase.rs",
+  "packages/native/src/receiver_slot.rs",
+  "packages/native/src/rgba_layout.rs",
+  "packages/native/src/sender_phase.rs",
+  "packages/native/src/types.rs",
+]
+
+# FFI declarations have no bodies to mutate; test_support.rs is test-only.
+exclude_globs = [
+  "packages/native/src/*/ffi.rs",
+  "packages/native/src/*/test_support.rs",
+]

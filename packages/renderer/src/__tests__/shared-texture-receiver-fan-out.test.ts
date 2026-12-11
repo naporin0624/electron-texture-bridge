@@ -82,7 +82,7 @@ vi.mock("@napolab/texture-bridge-core", () => ({
 }));
 
 import { createSharedTextureReceiver } from "../shared-texture-receiver";
-import { ReceiverStoppedError } from "../errors";
+import { FrameReceiveError, ReceiverStoppedError } from "../errors";
 import type { ForwardStatus } from "../types";
 
 type TargetStub = {
@@ -727,6 +727,57 @@ describe("SharedTextureReceiverBridge.forwardFrames (fan-out)", () => {
     bridge.dispose();
   });
 
+  it("reports a poll-mode import failure to every live forward's onStatus", async () => {
+    mockImportSharedTexture.mockImplementationOnce(() => {
+      throw new Error("import boom");
+    });
+    mockReceiver.receiveSharedTexture.mockReturnValueOnce(makeFrame(0x1));
+    const a = makeTarget();
+    const statuses: ForwardStatus[] = [];
+    const errors: Error[] = [];
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "poll",
+      pollIntervalMs: 10,
+    });
+    bridge.on("error", (error) => errors.push(error));
+    bridge.forwardFrames(a.webContents, { onStatus: (status) => statuses.push(status) });
+    bridge.start();
+
+    await vi.advanceTimersByTimeAsync(15);
+
+    expect(errors).toHaveLength(1);
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]).toMatchObject({ ok: false, reason: "import-failed" });
+
+    bridge.dispose();
+  });
+
+  it("does not report a poll-mode receive failure to forwards", async () => {
+    mockReceiver.receiveSharedTexture.mockImplementationOnce(() => {
+      throw new Error("receive boom");
+    });
+    const a = makeTarget();
+    const statuses: ForwardStatus[] = [];
+    const errors: Error[] = [];
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "poll",
+      pollIntervalMs: 10,
+    });
+    bridge.on("error", (error) => errors.push(error));
+    bridge.forwardFrames(a.webContents, { onStatus: (status) => statuses.push(status) });
+    bridge.start();
+
+    await vi.advanceTimersByTimeAsync(15);
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(FrameReceiveError);
+    expect(statuses).toEqual([]);
+
+    bridge.dispose();
+  });
+
   it("announces a change of failure reason: import-failed, then send-failed", async () => {
     mockImportSharedTexture.mockImplementationOnce(() => {
       throw new Error("import boom");
@@ -855,6 +906,16 @@ describe("SharedTextureReceiverBridge.forwardFrames (fan-out)", () => {
     expect(forward.active).toBe(false);
     expect(a.emitter.listenerCount("destroyed")).toBe(0);
     expect(() => forward.dispose()).not.toThrow();
+  });
+
+  it("refuses with the same inert handle after dispose as for a destroyed target", () => {
+    const destroyed = makeTarget();
+    destroyed.destroy();
+    const bridge = createSharedTextureReceiver({ senderName: "test", mode: "push" });
+    const refusedTarget = bridge.forwardFrames(destroyed.webContents);
+    bridge.dispose();
+
+    expect(bridge.forwardFrames(makeTarget().webContents)).toBe(refusedTarget);
   });
 
   it("returns an inert handle for an already-destroyed target", () => {

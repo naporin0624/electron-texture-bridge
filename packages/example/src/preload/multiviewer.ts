@@ -7,11 +7,16 @@
 // Vite's dev server cannot pre-bundle for a plain renderer HTML page.
 
 import { ipcRenderer, sharedTexture } from "electron";
-import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
+import {
+  bindSharedTextureReceiver,
+  createSharedTextureBindingRegistry,
+} from "@napolab/texture-bridge-renderer/client";
 import type { SharedTextureConsumerFrame } from "@napolab/texture-bridge-renderer/client";
 import type { FrameSourceEntry } from "@napolab/texture-bridge-renderer";
 
-const receiver = bindSharedTextureReceiver(sharedTexture);
+// One registry per renderer process, shared by every bind in it.
+const registry = createSharedTextureBindingRegistry();
+const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
 
 const SLOT_COUNT = 4;
 const SLOTS = [0, 1, 2, 3] as const;

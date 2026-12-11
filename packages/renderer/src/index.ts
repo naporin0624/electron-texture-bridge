@@ -42,7 +42,7 @@ export type { SenderDiscoveryEvents } from "./discovery";
 export type { PaintDefect, PreviewFrame, SenderInfo } from "@napolab/texture-bridge-core";
 export { PREVIEW_FRAME_CHANNEL } from "./client/preview-protocol";
 export type { PreviewFrameMessage } from "./client/preview-protocol";
-export { TextureSendError } from "@napolab/texture-bridge-core";
+export { NtHandleRangeError, TextureSendError } from "@napolab/texture-bridge-core";
 export {
   FrameReceiveError,
   TextureImportError,
@@ -53,4 +53,5 @@ export {
   FrameSourceNotFoundError,
   FrameSourcePrefixConflictError,
   FrameSourceRouterDisposedError,
+  FrameSourceDisposedError,
 } from "./errors";

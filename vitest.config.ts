@@ -23,6 +23,15 @@ export default defineConfig({
     projects: [
       "packages/core",
       "packages/renderer",
+      // Loads the real addon (packages/native/index.js); skipped where it is not built.
+      {
+        test: {
+          name: "native",
+          root,
+          environment: "node",
+          include: ["packages/native/__test__/**/*.test.ts"],
+        },
+      },
       {
         plugins: [workspaceSources()],
         resolve: {
@@ -39,7 +48,11 @@ export default defineConfig({
           name: "unit",
           root,
           environment: "node",
-          include: ["packages/bench/src/**/*.test.ts", "scripts/bench/**/*.test.mts"],
+          include: [
+            "packages/bench/src/**/*.test.ts",
+            "scripts/bench/**/*.test.mts",
+            "scripts/native-typings/**/*.test.mts",
+          ],
           benchmark: { include: ["packages/*/src/**/*.bench.ts"] },
           // Read by @napolab/texture-bridge-bench's abBench; the pre-push hook sets the env.
           provide: {

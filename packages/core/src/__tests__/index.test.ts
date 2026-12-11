@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 const mockSend = vi.fn();
 const mockSendSurface = vi.fn();
@@ -59,40 +59,27 @@ describe("core re-exports", () => {
 });
 
 describe("Symbol.dispose", () => {
-  beforeEach(() => {
-    // The patch mutates the native classes' prototypes, which outlive a
-    // single evaluation of ../index. Re-evaluate the mock and ../index so
-    // each test sees only what this evaluation of the patch installed.
+  // The native addon defines [Symbol.dispose] on its classes when it loads
+  // (#261). Importing core must not patch the native prototypes.
+  it("importing core leaves the native prototypes untouched", async () => {
     vi.resetModules();
-    mockStop.mockReset();
-    mockReceiverStop.mockReset();
+    const { TextureSender, TextureReceiver } = await import("../index");
+
+    expect(Object.getOwnPropertySymbols(TextureSender.prototype)).not.toContain(Symbol.dispose);
+    expect(Object.getOwnPropertySymbols(TextureReceiver.prototype)).not.toContain(Symbol.dispose);
   });
 
-  it("TextureSender[Symbol.dispose]() calls stop()", async () => {
-    const { TextureSender } = await import("../index");
-    const sender = new TextureSender("Test", 1920, 1080);
+  // Checked by `pnpm typecheck`: the hand-written typings entry of the native
+  // package declares the method that the addon defines at load time.
+  it("the native typings declare [Symbol.dispose] on both classes", async () => {
+    const { TextureSender, TextureReceiver } = await import("../index");
 
-    sender[Symbol.dispose]();
-
-    expect(mockStop).toHaveBeenCalledTimes(1);
-  });
-
-  it("TextureReceiver[Symbol.dispose]() calls stop()", async () => {
-    const { TextureReceiver } = await import("../index");
-    const receiver = new TextureReceiver("Test", "App", "uuid");
-
-    receiver[Symbol.dispose]();
-
-    expect(mockReceiverStop).toHaveBeenCalledTimes(1);
-  });
-
-  it("a `using` declaration stops the sender at the end of its scope", async () => {
-    const { TextureSender } = await import("../index");
-    {
-      using _sender = new TextureSender("Test", 1920, 1080);
-      expect(mockStop).not.toHaveBeenCalled();
-    }
-    expect(mockStop).toHaveBeenCalledTimes(1);
+    expectTypeOf<InstanceType<typeof TextureSender>[typeof Symbol.dispose]>().toEqualTypeOf<
+      () => void
+    >();
+    expectTypeOf<InstanceType<typeof TextureReceiver>[typeof Symbol.dispose]>().toEqualTypeOf<
+      () => void
+    >();
   });
 });
 
@@ -182,6 +169,56 @@ describe("sendTextureFromPaintEvent", () => {
 
       expect(sendTextureFromPaintEvent(sender, textureInfo)).toBeUndefined();
       expect(mockSend).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
+  });
+
+  it("passes the NT handle value to send() on win32", async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+
+    try {
+      const { sendTextureFromPaintEvent, TextureSender } = await import("../index");
+      const sender = new TextureSender("Test", 1920, 1080);
+      const ntHandle = Buffer.alloc(8);
+      ntHandle.writeBigInt64LE(0x1a2b3cn, 0);
+
+      sendTextureFromPaintEvent(sender, {
+        pixelFormat: "bgra" as const,
+        codedSize: { width: 1920, height: 1080 },
+        visibleRect: { x: 0, y: 0, width: 1920, height: 1080 },
+        handle: { ntHandle },
+      });
+
+      expect(mockSend).toHaveBeenCalledWith(0x1a2b3c, 1920, 1080);
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
+  });
+
+  it("throws a TextureSendError caused by NtHandleRangeError for an NT handle beyond the safe integer range", async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+
+    try {
+      const { sendTextureFromPaintEvent, NtHandleRangeError, TextureSendError, TextureSender } =
+        await import("../index");
+      const sender = new TextureSender("Test", 1920, 1080);
+      const ntHandle = Buffer.alloc(8);
+      ntHandle.writeBigInt64LE(BigInt(Number.MAX_SAFE_INTEGER) + 1n, 0);
+
+      const send = () =>
+        sendTextureFromPaintEvent(sender, {
+          pixelFormat: "bgra" as const,
+          codedSize: { width: 1920, height: 1080 },
+          visibleRect: { x: 0, y: 0, width: 1920, height: 1080 },
+          handle: { ntHandle },
+        });
+
+      expect(send).toThrow(TextureSendError);
+      expect(send).toThrow(expect.objectContaining({ cause: expect.any(NtHandleRangeError) }));
+      expect(mockSend).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(process, "platform", { value: originalPlatform });
     }

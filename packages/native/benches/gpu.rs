@@ -8,6 +8,18 @@
 //! of linked (see `link_benches` in build.rs). The fixtures come from
 //! `#[cfg(test)]` modules; cargo builds benches with `--cfg test`.
 
+// receiver.rs maps its native callbacks onto these push events.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[allow(dead_code, unused_imports)]
+#[path = "../src/push_rejection.rs"]
+mod push_rejection;
+
+// receiver.rs keeps its native handle and callback in this slot.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[allow(dead_code, unused_imports)]
+#[path = "../src/receiver_slot.rs"]
+mod receiver_slot;
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[allow(dead_code, unused_imports)]
 #[path = "../src/types.rs"]

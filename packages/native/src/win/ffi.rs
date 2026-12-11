@@ -76,12 +76,32 @@ extern "C" {
     pub fn spout_discovery_list_senders() -> *mut c_char;
     pub fn spout_discovery_free_string(str: *mut c_char);
     /// Test-only: make a sender declare a size its texture does not have.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn spout_debug_override_declared_size(
         sender_name: *const c_char,
         width: u32,
         height: u32,
     ) -> i32;
+    /// Test-only: the copy format the receiver picks for a texture of format
+    /// `real` whose sender declares `declared`.
+    #[cfg(test)]
+    pub fn spout_debug_copy_format(real: u32, declared: u32) -> u32;
+    /// Test-only: publish a legacy DXGI share handle as a Spout sender.
+    /// Returns null on failure; pass the result to
+    /// `spout_debug_unpublish_sender`.
+    #[cfg(test)]
+    pub fn spout_debug_publish_sender(
+        sender_name: *const c_char,
+        width: u32,
+        height: u32,
+        share_handle: u64,
+        format: u32,
+    ) -> *mut std::ffi::c_void;
+    #[cfg(test)]
+    pub fn spout_debug_unpublish_sender(
+        publication: *mut std::ffi::c_void,
+        sender_name: *const c_char,
+    );
 
     // ---- Shared-handle lifecycle ----
     pub fn native_close_shared_handle(raw_handle: usize) -> i32;
@@ -89,16 +109,19 @@ extern "C" {
 
 pub type SpoutReceiverHandle = *mut std::ffi::c_void;
 
-/// Push-path frame callback. Invoked on the receiver's push worker thread with
-/// a freshly duplicated NT HANDLE owned by the callee, once the staging copy
-/// into a ring slot has completed on the GPU. `dxgi_format` is the raw
-/// `DXGI_FORMAT` of the staged texture.
+/// Push-path frame callback. Invoked on the receiver's push worker thread.
+/// With `status == 0`, it carries a freshly duplicated NT HANDLE owned by the
+/// callee, once the staging copy into a ring slot has completed on the GPU;
+/// `dxgi_format` is the raw `DXGI_FORMAT` of the staged texture. Any other
+/// `status` is a dropped frame (`PushRejection` discriminant) with a null
+/// handle and zero dimensions.
 pub type SpoutFrameCallback = unsafe extern "C" fn(
     ctx: *mut std::ffi::c_void,
     nt_handle: *mut std::ffi::c_void,
     width: u32,
     height: u32,
     dxgi_format: u32,
+    status: i32,
 );
 
 /// Sender preview callback. Invoked synchronously inside `spout_bridge_send` /

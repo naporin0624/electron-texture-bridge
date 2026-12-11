@@ -4,8 +4,15 @@
 // Two state machines, each a pure reducer whose edges are the TS
 // `defineTransition`s (one `pure def` per edge, same name):
 //
+//   plugin:          SourcePhase = Open | Disposed      (sender-source-lifecycle.ts)
 //   shared receiver: ReceiverPhase = Idle | Receiving(connections) | Stopped(connections) | Released
 //   connection:      ConnectionPhase = Pending | Attached | Detached
+//
+// The plugin machine's `open.receivers` map is the `registry` field below;
+// its register / forget rows are folded into `acquire` and the `Forget`
+// effect, and only the connect / dispose edges are modelled as a reducer
+// (`reduceSource`). Its events carry the machine name (SourceConnect /
+// SourceDispose), because `Dispose` is already a connection event.
 //
 // TS event / effect kinds are scoped per machine; Quint constructors are
 // module-global, so the two `fps` / `error` events carry the machine name
@@ -44,18 +51,22 @@
 //   eventsReachOnlyAttached      | holds   | bugDeliversToDetached
 //   staleDisposeHarmless         | holds   | bugDisposeIgnoresPhase
 //   nothingLiveAfterPluginDispose| holds   | bugNoSeverOnRelease
+//   noReceiverAfterPluginDispose | holds   | bugConnectAfterDispose
 //   noReceiverLeak (forward throws)| holds  | bugAdmitBeforeForward
 //   noReceiverLeak (first forward throws)| holds | bugKeepIdleAfterFailedForward
-//   reattachRestarts / noReceiverLeak (re-entrant reconnect during the stop broadcast)
+//   reattachRestarts (re-entrant reconnect during the stop broadcast)
+//                                | holds   | bugEffectsBeforeAssign
+//   noReceiverLeak (onError disposes the last connection mid-broadcast)
 //                                | holds   | bugEffectsBeforeAssign
 //   noUnmatchedPair              | holds   | (none: totality check)
 //   drained                      | holds   | (none: MAX_WORK sanity)
-//   neverReentered               | VIOLATED on correct: reachability witness for the re-entrant reconnect
+//   neverRestartedByReentry      | VIOLATED on correct (by design, not a bug): reachability witness
+//                                |         | that a re-entrant reconnect is restarted by restartOnAttach
 //
 // Holds (expect "[ok] No violation found"):
 //   for inv in noReceiverLeak oneReceiverPerKey noStartWhileRunning reattachRestarts \
 //     eventsReachOnlyAttached staleDisposeHarmless nothingLiveAfterPluginDispose \
-//     noUnmatchedPair drained; do
+//     noReceiverAfterPluginDispose noUnmatchedPair drained; do
 //     pnpm exec quint run specs/frame_source_sender.qnt --main=correct \
 //       --invariant=$inv --max-steps=12 --max-samples=30000 --seed=1; done
 //
@@ -67,11 +78,12 @@
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugDeliversToDetached --invariant=eventsReachOnlyAttached --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugDisposeIgnoresPhase --invariant=staleDisposeHarmless --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugNoSeverOnRelease --invariant=nothingLiveAfterPluginDispose --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/frame_source_sender.qnt --main=bugConnectAfterDispose --invariant=noReceiverAfterPluginDispose --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugAdmitBeforeForward --invariant=noReceiverLeak --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugKeepIdleAfterFailedForward --invariant=noReceiverLeak --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugEffectsBeforeAssign --invariant=reattachRestarts --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugEffectsBeforeAssign --invariant=noReceiverLeak --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/frame_source_sender.qnt --main=correct --invariant=neverReentered --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/frame_source_sender.qnt --main=correct --invariant=neverRestartedByReentry --max-steps=12 --max-samples=30000 --seed=1
 module frame_source_sender {
   // joinWhileReceiving also starts the receiver. Correct: false.
   const START_ON_EVERY_ATTACH: bool
@@ -97,11 +109,20 @@ module frame_source_sender {
   // False leaves the idle entry (and its receiver) behind. Correct: true.
   const RELEASE_IDLE_ON_FAILED_FORWARD: bool
   // SharedReceiver.dispatch broadcasts the stop (stopWhileReceiving's
-  // deliver-error effects) before it assigns Stopped. An onError callback
-  // that re-enters plugin.connect for the same key then reduces against
-  // Receiving: it joins without a restart, and the late assignment drops it
-  // from the connection set. Correct: false (assign first, then run effects).
+  // deliver-error effects) before it assigns Stopped. Two paths break:
+  // - reattachRestarts: an onError callback that re-enters plugin.connect for
+  //   the same key reduces against Receiving, joins without a restart, and the
+  //   late assignment drops it from the connection set.
+  // - noReceiverLeak (no re-entry needed): an onError callback that disposes
+  //   the last connection releases the receiver mid-broadcast, then the late
+  //   assignment overwrites Released with Stopped and the receiver leaks.
+  // Correct: false (assign first, then run effects).
   const EFFECTS_BEFORE_ASSIGN: bool
+  // A disposed plugin refuses connect (refuseConnectWhenDisposed) and a
+  // second dispose does nothing. False is the behaviour before #251: the
+  // plugin has no phase, so a connect after dispose builds a fresh receiver
+  // that nothing ever releases. Correct: true.
+  const REFUSE_CONNECT_AFTER_DISPOSE: bool
 
   pure val NONE = -1
   pure val MAX_CONNECTIONS = 4
@@ -321,6 +342,35 @@ module frame_source_sender {
 
   // ---- the plugin (sender.ts) and the drivers ----
 
+  // ---- plugin machine (sender-source-lifecycle.ts) ----
+
+  type SourcePhase = Open | Disposed
+  type SourceEvent = SourceConnect | SourceDispose
+  type SourceEffect = UseRegistry | RefuseConnect | ReleaseEntries
+  type SourceStep = { next: SourcePhase, effects: List[SourceEffect], edge: str }
+
+  // open + connect: look the receiver up in (or add it to) the registry
+  pure def acquireWhileOpen: SourceStep = { next: Open, effects: [UseRegistry], edge: "acquireWhileOpen" }
+  // disposed + connect: throw FrameSourceDisposedError, touch nothing
+  pure def refuseConnectWhenDisposed: SourceStep =
+    if (REFUSE_CONNECT_AFTER_DISPOSE) { next: Disposed, effects: [RefuseConnect], edge: "refuseConnectWhenDisposed" }
+    else { next: Disposed, effects: [UseRegistry], edge: "refuseConnectWhenDisposed" }
+  // open + dispose: release every registered receiver
+  pure def disposeOpen: SourceStep = { next: Disposed, effects: [ReleaseEntries], edge: "disposeOpen" }
+  // disposed + dispose: nothing left to release
+  pure def ignoreDisposeWhenDisposed: SourceStep =
+    if (REFUSE_CONNECT_AFTER_DISPOSE) { next: Disposed, effects: List(), edge: "ignoreDisposeWhenDisposed" }
+    else { next: Disposed, effects: [ReleaseEntries], edge: "ignoreDisposeWhenDisposed" }
+
+  pure def hasEffect(effects: List[SourceEffect], wanted: SourceEffect): bool =
+    effects.foldl(false, (acc, eff) => acc or eff == wanted)
+
+  pure def reduceSource(p: SourcePhase, e: SourceEvent): SourceStep =
+    match p {
+      | Open => match e { | SourceConnect => acquireWhileOpen | SourceDispose => disposeOpen }
+      | Disposed => match e { | SourceConnect => refuseConnectWhenDisposed | SourceDispose => ignoreDisposeWhenDisposed }
+    }
+
   type Receiver = { choice: FlipYChoice, phase: ReceiverPhase }
   type Connection = { receiver: int, choice: FlipYChoice, phase: ConnectionPhase }
 
@@ -333,7 +383,8 @@ module frame_source_sender {
     | AssignReceiver({ rid: int, phase: ReceiverPhase })
 
   type State = {
-    registry: FlipYChoice -> int, // SenderFrameSource.receivers (NONE = no entry)
+    source: SourcePhase, // the plugin's phase
+    registry: FlipYChoice -> int, // the open phase's receivers (NONE = no entry)
     receivers: int -> Receiver,
     connections: int -> Connection,
     nextReceiver: int,
@@ -355,6 +406,8 @@ module frame_source_sender {
     notifiedUnattached: bool,
     unmatched: bool,
     reentered: bool, // an onError callback re-entered plugin.connect during a stop broadcast
+    reentrantConnection: int, // the connection that re-entrant connect created (NONE until then)
+    restartedReentrant: bool, // restartOnAttach admitted that connection: the re-entrant path restarted a stopped receiver
     receiverWatermark: int, // receivers below it existed at the last plugin dispose
     connectionWatermark: int,
   }
@@ -371,7 +424,12 @@ module frame_source_sender {
   // In the EFFECTS_BEFORE_ASSIGN bug the stop's assignment runs after its effects.
   pure def dispatchReceiver(st: State, rid: int, e: ReceiverEvent): State = {
     val step = reduceReceiver(st.receivers.get(rid).phase, e)
-    val flagged = { ...st, unmatched: st.unmatched or step.edge == "unmatched" }
+    val admitsReentrant = match e { | Admit(c) => c == st.reentrantConnection | _ => false }
+    val flagged = {
+      ...st,
+      unmatched: st.unmatched or step.edge == "unmatched",
+      restartedReentrant: st.restartedReentrant or (step.edge == "restartOnAttach" and admitsReentrant),
+    }
     val effects = step.effects.foldl(List(), (acc, eff) => acc.append(RunReceiverEffect({ rid: rid, effect: eff })))
     if (EFFECTS_BEFORE_ASSIGN and step.edge == "stopWhileReceiving") push(flagged, effects.append(AssignReceiver({ rid: rid, phase: step.next })))
     else push({ ...flagged, receivers: flagged.receivers.setBy(rid, r => { ...r, phase: step.next }) }, effects)
@@ -441,7 +499,7 @@ module frame_source_sender {
       if (seen.victim == NONE) seen
       else push({ ...seen, victim: NONE }, [ToConnection({ cid: seen.victim, event: Dispose })])
     if (not(disposed.reconnect) or disposed.nextConnection >= MAX_CONNECTIONS) { ...disposed, reconnect: false }
-    else beginConnect({ ...disposed, reconnect: false, reentered: true }, disposed.reconnectChoice)
+    else pluginConnect({ ...disposed, reconnect: false, reentered: true, reentrantConnection: disposed.nextConnection }, disposed.reconnectChoice)
   }
 
   // SenderConnection's runEffect
@@ -477,6 +535,7 @@ module frame_source_sender {
 
   action init = all {
     s' = {
+      source: Open,
       registry: CHOICES.mapBy(_ => NONE),
       receivers: Map(),
       connections: Map(),
@@ -498,6 +557,8 @@ module frame_source_sender {
       notifiedUnattached: false,
       unmatched: false,
       reentered: false,
+      reentrantConnection: NONE,
+      restartedReentrant: false,
       receiverWatermark: 0,
       connectionWatermark: 0,
     },
@@ -541,13 +602,22 @@ module frame_source_sender {
     push(created, [ToReceiver({ rid: acquired.rid, event: Attach(cid) })])
   }
 
+  // plugin.connect: the plugin machine first; a refused connect (a disposed
+  // plugin) throws before acquiring anything.
+  pure def pluginConnect(st: State, choice: FlipYChoice): State = {
+    val step = reduceSource(st.source, SourceConnect)
+    val assigned = { ...st, source: step.next }
+    if (hasEffect(step.effects, RefuseConnect)) assigned
+    else beginConnect(assigned, choice)
+  }
+
   // plugin.connect(id, target, { flipY })
   action connect = {
     nondet choice = CHOICES.oneOf()
     nondet forwardThrows = Set(true, false).oneOf()
     all {
       s.nextConnection < MAX_CONNECTIONS,
-      s' = { ...drain(beginConnect({ ...s, forwardThrows: forwardThrows }, choice)), forwardThrows: false },
+      s' = { ...drain(pluginConnect({ ...s, forwardThrows: forwardThrows }, choice)), forwardThrows: false },
     }
   }
 
@@ -558,15 +628,21 @@ module frame_source_sender {
     s' = drain(push(s, [ToConnection({ cid: cid, event: Dispose })])),
   }
 
-  // plugin.dispose(): empty the registry first, then release every entry.
+  // plugin.dispose(): the plugin machine assigns Disposed (the registry goes
+  // with the open phase), then its release effect releases every entry.
   action disposePlugin = {
-    val entries = CHOICES.map(k => s.registry.get(k)).filter(rid => rid != NONE)
-    val cleared = {
-      ...s,
-      registry: CHOICES.mapBy(_ => NONE),
-      receiverWatermark: s.nextReceiver,
-      connectionWatermark: s.nextConnection,
-    }
+    val step = reduceSource(s.source, SourceDispose)
+    val releases = hasEffect(step.effects, ReleaseEntries)
+    val entries = if (releases) CHOICES.map(k => s.registry.get(k)).filter(rid => rid != NONE) else Set()
+    val assigned = { ...s, source: step.next }
+    val cleared =
+      if (not(releases)) assigned
+      else {
+        ...assigned,
+        registry: CHOICES.mapBy(_ => NONE),
+        receiverWatermark: s.nextReceiver,
+        connectionWatermark: s.nextConnection,
+      }
     s' = drain(push(cleared, toList(entries).foldl(List(), (acc, rid) => acc.append(ToReceiver({ rid: rid, event: Release })))))
   }
 
@@ -665,57 +741,72 @@ module frame_source_sender {
     s.orphans.forall(c => s.connections.get(c).phase == Pending and not(s.forwardsLive.get(c))),
   }
 
+  // A disposed plugin builds nothing: no receiver or connection exists that
+  // was created after the plugin's (first) dispose.
+  val noReceiverAfterPluginDispose =
+    s.source == Open or and {
+      s.receivers.keys().forall(rid => rid < s.receiverWatermark),
+      s.connections.keys().forall(c => c < s.connectionWatermark),
+    }
+
   // Every (phase, event) pair that happens has a TS row.
   val noUnmatchedPair = not(s.unmatched)
 
   // MAX_WORK is enough to finish every public call.
   val drained = s.stack.length() == 0
 
-  // Reachability witness, expected to be VIOLATED on `correct`: the search
-  // does reach a re-entrant reconnect from the stop broadcast's onError.
-  val neverReentered = not(s.reentered)
+  // Reachability witness, expected to be VIOLATED on `correct` (not a bug):
+  // the search reaches a re-entrant reconnect from the stop broadcast's
+  // onError AND restartOnAttach admits that very connection, restarting the
+  // stopped receiver. A violation proves the path reattachRestarts guards is
+  // explored; "[ok]" here would mean the search never got there.
+  val neverRestartedByReentry = not(s.restartedReentrant)
 }
 
 module correct {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false, REFUSE_CONNECT_AFTER_DISPOSE = true).*
 }
 
 module bugStartOnEveryAttach {
-  import frame_source_sender(START_ON_EVERY_ATTACH = true, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = true, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false, REFUSE_CONNECT_AFTER_DISPOSE = true).*
 }
 
 module bugKeyMergesDefault {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = true, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = true, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false, REFUSE_CONNECT_AFTER_DISPOSE = true).*
 }
 
 module bugKeepsEmptyReceiver {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = false, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = false, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false, REFUSE_CONNECT_AFTER_DISPOSE = true).*
 }
 
 module bugNoSeverOnRelease {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = false, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = false, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false, REFUSE_CONNECT_AFTER_DISPOSE = true).*
 }
 
 module bugDeliversToDetached {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = true, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = true, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false, REFUSE_CONNECT_AFTER_DISPOSE = true).*
 }
 
 module bugDisposeIgnoresPhase {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = true, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = true, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false, REFUSE_CONNECT_AFTER_DISPOSE = true).*
 }
 
 module bugAdmitBeforeForward {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = true, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = true, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false, REFUSE_CONNECT_AFTER_DISPOSE = true).*
 }
 
 module bugNoRestartAfterStop {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = false, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = false, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false, REFUSE_CONNECT_AFTER_DISPOSE = true).*
 }
 
 module bugKeepIdleAfterFailedForward {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = false, EFFECTS_BEFORE_ASSIGN = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = false, EFFECTS_BEFORE_ASSIGN = false, REFUSE_CONNECT_AFTER_DISPOSE = true).*
 }
 
 module bugEffectsBeforeAssign {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = true).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = true, REFUSE_CONNECT_AFTER_DISPOSE = true).*
+}
+
+module bugConnectAfterDispose {
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true, EFFECTS_BEFORE_ASSIGN = false, REFUSE_CONNECT_AFTER_DISPOSE = false).*
 }

@@ -28,7 +28,7 @@ impl PreviewGate {
     /// Reserve a slot for one frame. `false` means drop the frame.
     pub fn try_acquire(&self) -> bool {
         self.pending
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < self.cap).then_some(n + 1)
             })
             .is_ok()
@@ -38,7 +38,7 @@ impl PreviewGate {
     pub fn release(&self) {
         let _ = self
             .pending
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
     }
 }
 

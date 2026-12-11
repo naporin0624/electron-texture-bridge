@@ -11,7 +11,7 @@ pub struct Sender {
     /// Boxed so its address (the C callback context) stays stable. Freed only
     /// after the C side guarantees the callback is no longer running: on
     /// replacement (the C setter swaps under the preview mutex) and after
-    /// `syphon_bridge_destroy` in `Drop` (fields drop after `drop()` runs).
+    /// `syphon_bridge_destroy`, which `Drop` runs before freeing it.
     preview_callback: Option<Box<PreviewCallback>>,
 }
 
@@ -151,11 +151,26 @@ impl Sender {
     }
 }
 
+impl Sender {
+    /// Release the sender: destroy the native handle, then free the preview
+    /// sink box (see `Drop`). The same as dropping it; the name makes the
+    /// teardown visible where it runs.
+    pub fn destroy(self) {
+        drop(self);
+    }
+}
+
 impl Drop for Sender {
+    /// Ordered teardown, written out instead of left to field drop order:
+    /// 1. `syphon_bridge_destroy` waits for in-flight sends and clears the
+    ///    preview callback under the preview mutex, so once it returns the
+    ///    trampoline is not running and cannot start;
+    /// 2. only then is the boxed callback freed.
     fn drop(&mut self) {
         unsafe {
             ffi::syphon_bridge_destroy(self.handle);
         }
+        self.preview_callback = None;
     }
 }
 
@@ -543,6 +558,52 @@ mod tests {
             rgba_at(&pixels, width, WIDTH - 8, y),
             [10, 150, 240, 255],
             "right half must be RGBA"
+        );
+    }
+
+    /// A callback that only holds `token`, so `Arc::strong_count` shows
+    /// whether the receiver still owns it.
+    fn counting_callback(token: &std::sync::Arc<()>) -> receiver::FrameCallback {
+        let token = std::sync::Arc::clone(token);
+        Box::new(move |_| {
+            let _ = &token;
+        })
+    }
+
+    #[test]
+    fn receiver_frees_its_callback_on_replace_and_destroy() {
+        let sender = Sender::new("etb-receiver-slot-test").expect("create Syphon sender");
+        let mut receiver = receiver_for(&sender);
+        let first = std::sync::Arc::new(());
+        let second = std::sync::Arc::new(());
+
+        receiver.set_frame_callback(Some(counting_callback(&first)));
+        assert_eq!(std::sync::Arc::strong_count(&first), 2);
+
+        receiver.set_frame_callback(Some(counting_callback(&second)));
+        assert_eq!(
+            std::sync::Arc::strong_count(&first),
+            1,
+            "replaced callback freed"
+        );
+        assert_eq!(std::sync::Arc::strong_count(&second), 2);
+
+        receiver.destroy();
+        assert_eq!(
+            std::sync::Arc::strong_count(&second),
+            1,
+            "destroy frees the callback"
+        );
+        assert!(!receiver.is_valid());
+        assert_eq!((receiver.width(), receiver.height()), (0, 0));
+
+        receiver.destroy();
+        let late = std::sync::Arc::new(());
+        receiver.set_frame_callback(Some(counting_callback(&late)));
+        assert_eq!(
+            std::sync::Arc::strong_count(&late),
+            1,
+            "no-op after destroy"
         );
     }
 

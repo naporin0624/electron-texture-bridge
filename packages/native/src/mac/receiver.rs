@@ -1,37 +1,42 @@
 use super::ffi;
+use crate::push_rejection::{PushEvent, PushRejection};
+use crate::receiver_slot::ReceiverSlot;
 use std::ffi::CString;
 
-/// Push-path frame sink. Invoked on a Metal completion thread; the
-/// `SharedIoSurfaceInfo` carries one CFRetain the sink now owns.
-pub type FrameCallback = Box<dyn Fn(SharedIoSurfaceInfo) + Send + Sync>;
+/// Push-path frame sink. A `PushEvent::Frame` arrives on a Metal completion
+/// thread and its `SharedIoSurfaceInfo` carries one CFRetain the sink now
+/// owns; a `PushEvent::Rejected` reports a frame the push path dropped.
+pub type FrameCallback = Box<dyn Fn(PushEvent<SharedIoSurfaceInfo>) + Send + Sync>;
 
 pub struct Receiver {
-    handle: Option<ffi::SyphonReceiverHandle>,
-    /// Boxed twice so the C side gets a thin pointer. Freed only after the C
-    /// side has been told to stop calling it (unsubscribe or destroy).
-    frame_callback: Option<Box<FrameCallback>>,
+    /// The native handle and the push callback (see [`ReceiverSlot`]).
+    slot: ReceiverSlot<ffi::SyphonReceiverHandle, FrameCallback>,
 }
 
 /// `extern "C"` trampoline handed to `syphon_receiver_set_frame_callback`.
-/// `ctx` is the `*const FrameCallback` owned by `Receiver::frame_callback`.
+/// `ctx` is the `*const FrameCallback` owned by `Receiver::slot`.
 unsafe extern "C" fn frame_callback_trampoline(
     ctx: *mut std::ffi::c_void,
     iosurface: *mut std::ffi::c_void,
     width: u32,
     height: u32,
     pixel_format_code: u32,
+    status: i32,
 ) {
-    let info = SharedIoSurfaceInfo {
-        iosurface_ptr: iosurface as u64,
-        width,
-        height,
-        pixel_format_code,
+    let event = match PushRejection::from_status(status) {
+        Some(rejection) => PushEvent::Rejected(rejection),
+        None => PushEvent::Frame(SharedIoSurfaceInfo {
+            iosurface_ptr: iosurface as u64,
+            width,
+            height,
+            pixel_format_code,
+        }),
     };
     let callback = unsafe { &*(ctx as *const FrameCallback) };
     // Never unwind across the FFI boundary. A panicking sink may already have
     // passed the surface on, so leaking its retain is the safe choice over a
     // possible double CFRelease.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(info)));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(event)));
 }
 
 /// Metadata + raw IOSurfaceRef pointer for a Syphon frame received as a shared
@@ -132,8 +137,7 @@ impl Receiver {
         }
 
         Ok(Self {
-            handle: Some(handle),
-            frame_callback: None,
+            slot: ReceiverSlot::live(handle),
         })
     }
 
@@ -145,56 +149,46 @@ impl Receiver {
             return None;
         }
         Some(Self {
-            handle: Some(handle),
-            frame_callback: None,
+            slot: ReceiverSlot::live(handle),
         })
     }
 
     pub fn destroy(&mut self) {
-        if let Some(h) = self.handle.take() {
-            // Destroy flips the bridge into shutdown under its callback mutex
-            // and waits for in-flight staging, so once it returns no
-            // trampoline call can be running or start — only then is it safe
-            // to free the boxed callback.
-            unsafe {
-                ffi::syphon_receiver_destroy(h);
-            }
-        }
-        self.frame_callback = None;
+        // Destroy flips the bridge into shutdown under its callback mutex
+        // and waits for in-flight staging, so once it returns no
+        // trampoline call can be running or start — only then is it safe
+        // to free the boxed callback.
+        self.slot
+            .destroy(|h| unsafe { ffi::syphon_receiver_destroy(h) });
     }
 
     /// Subscribe (`Some`) or unsubscribe (`None`) the push path. Replacing an
     /// existing callback swaps it atomically on the C side before the old one
     /// is freed. No-op after `destroy`.
     pub fn set_frame_callback(&mut self, callback: Option<FrameCallback>) {
-        let Some(h) = self.handle else {
-            return;
-        };
-        let next = callback.map(Box::new);
-        match &next {
-            Some(boxed) => unsafe {
-                let ctx = &**boxed as *const FrameCallback as *mut std::ffi::c_void;
+        // The C setter takes the same mutex the completion handler holds while
+        // invoking the callback, so once it returns the previous callback is
+        // no longer running and `set_callback` can free it.
+        self.slot.set_callback(callback, |h, next| match next {
+            Some(callback) => unsafe {
+                let ctx = callback as *const FrameCallback as *mut std::ffi::c_void;
                 ffi::syphon_receiver_set_frame_callback(h, Some(frame_callback_trampoline), ctx);
             },
             None => unsafe {
                 ffi::syphon_receiver_set_frame_callback(h, None, std::ptr::null_mut());
             },
-        }
-        // The C setter takes the same mutex the completion handler holds while
-        // invoking the callback, so the previous callback is no longer running
-        // and can be dropped here.
-        self.frame_callback = next;
+        });
     }
 
     pub fn has_new_frame(&self) -> bool {
-        match self.handle {
+        match self.slot.handle() {
             Some(h) => unsafe { ffi::syphon_receiver_has_new_frame(h) != 0 },
             None => false,
         }
     }
 
     pub fn receive_rgba(&self) -> Result<Option<(Vec<u8>, u32, u32)>, String> {
-        let handle = match self.handle {
+        let handle = match self.slot.handle() {
             Some(h) => h,
             None => return Ok(None),
         };
@@ -249,7 +243,7 @@ impl Receiver {
     /// and must `CFRelease` it exactly once, whether or not it was passed to
     /// Electron's `importSharedTexture` (which retains its own reference).
     pub fn receive_shared_iosurface(&self) -> Result<Option<SharedIoSurfaceInfo>, String> {
-        let handle = match self.handle {
+        let handle = match self.slot.handle() {
             Some(h) => h,
             None => return Ok(None),
         };
@@ -273,21 +267,21 @@ impl Receiver {
     }
 
     pub fn is_valid(&self) -> bool {
-        match self.handle {
+        match self.slot.handle() {
             Some(h) => unsafe { ffi::syphon_receiver_is_valid(h) != 0 },
             None => false,
         }
     }
 
     pub fn width(&self) -> u32 {
-        match self.handle {
+        match self.slot.handle() {
             Some(h) => unsafe { ffi::syphon_receiver_get_width(h) },
             None => 0,
         }
     }
 
     pub fn height(&self) -> u32 {
-        match self.handle {
+        match self.slot.handle() {
             Some(h) => unsafe { ffi::syphon_receiver_get_height(h) },
             None => 0,
         }
@@ -298,7 +292,7 @@ impl Receiver {
     /// applies the fullscreen Y-flip render pipeline; `false` falls back to
     /// a straight blit that preserves the upstream Syphon orientation.
     pub fn set_flip_y(&self, flip: bool) {
-        if let Some(h) = self.handle {
+        if let Some(h) = self.slot.handle() {
             unsafe { ffi::syphon_receiver_set_flip_y(h, if flip { 1 } else { 0 }) };
         }
     }

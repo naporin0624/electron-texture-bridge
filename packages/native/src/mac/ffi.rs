@@ -111,14 +111,17 @@ extern "C" {
 
 pub type SyphonReceiverHandle = *mut std::ffi::c_void;
 
-/// Push-path frame callback. Invoked on a Metal completion thread with an
-/// IOSurfaceRef that carries exactly one CFRetain owned by the callee.
+/// Push-path frame callback. With `status == 0`, invoked on a Metal
+/// completion thread with an IOSurfaceRef that carries exactly one CFRetain
+/// owned by the callee. Any other `status` is a dropped frame
+/// (`PushRejection` discriminant) with a null surface and zero dimensions.
 pub type SyphonFrameCallback = unsafe extern "C" fn(
     ctx: *mut std::ffi::c_void,
     iosurface: *mut std::ffi::c_void,
     width: u32,
     height: u32,
     pixel_format_code: u32,
+    status: i32,
 );
 
 /// Sender preview callback. Invoked on a Metal completion thread with

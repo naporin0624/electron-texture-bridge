@@ -68,6 +68,7 @@ const forwardSharedTextureMock = vi.fn(
   async (..._args: unknown[]): Promise<ForwardDefect | undefined> => undefined,
 );
 vi.mock("@napolab/texture-bridge-core/electron", () => ({
+  importTexture: vi.fn(),
   forwardSharedTexture: (...args: unknown[]) => forwardSharedTextureMock(...args),
 }));
 

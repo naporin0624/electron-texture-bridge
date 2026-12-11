@@ -123,11 +123,26 @@ impl Sender {
     }
 }
 
+impl Sender {
+    /// Release the sender: destroy the native handle, then free the preview
+    /// sink box (see `Drop`). The same as dropping it; the name makes the
+    /// teardown visible where it runs.
+    pub fn destroy(self) {
+        drop(self);
+    }
+}
+
 impl Drop for Sender {
+    /// Ordered teardown, written out instead of left to field drop order:
+    /// 1. `spout_bridge_destroy` clears the preview callback first. The
+    ///    callback only runs synchronously inside `send` / `poll_preview`, so
+    ///    once it returns the trampoline is not running and cannot start;
+    /// 2. only then is the boxed callback freed.
     fn drop(&mut self) {
         unsafe {
             ffi::spout_bridge_destroy(self.handle);
         }
+        self.preview_callback = None;
     }
 }
 
@@ -148,7 +163,9 @@ pub fn close_shared_handle(raw_handle: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::SharedSourceTexture;
+    use super::test_support::{
+        LegacySharedMipTexture, LegacySharedMsaaTexture, SharedSourceTexture,
+    };
     use super::*;
 
     fn pick(src_w: u32, src_h: u32, max_w: u32, max_h: u32, levels: u32) -> (u32, u32, u32) {
@@ -384,6 +401,328 @@ mod tests {
             rgba_at(&pixels, width, WIDTH - 8, y),
             [10, 150, 240, 255],
             "right half must hold the sent pixels"
+        );
+    }
+
+    // Electron imports only BGRA8 / RGBA8 UNORM (and RGBA16 FLOAT), so the
+    // shared-texture receive path copies an sRGB sender into the UNORM member
+    // of its family. Passing B8G8R8A8_UNORM_SRGB through made every frame of
+    // an sRGB sender fail in Rust with "Unsupported DXGI_FORMAT" (#206).
+    #[test]
+    fn receive_shared_texture_reports_an_srgb_sender_as_unorm() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+        };
+
+        const WIDTH: u32 = 64;
+        const HEIGHT: u32 = 32;
+        let frame = split_frame(WIDTH, HEIGHT, [50, 100, 200, 255], [240, 150, 10, 255]);
+        let source = SharedSourceTexture::with_format(
+            &frame,
+            WIDTH,
+            HEIGHT,
+            DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+            4,
+        );
+
+        let name = "etb-receive-shared-srgb-test";
+        let sender = Sender::new(name, WIDTH, HEIGHT).expect("create Spout sender");
+        let receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        // receive_shared_texture returns Ok(None) for "no new frame" and for
+        // "staging (re)allocated", and Err while the sender is not yet in
+        // Spout's sender map.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let info = loop {
+            sender
+                .send(source.raw_handle())
+                .expect("send sRGB texture via Spout");
+            match receiver.receive_shared_texture() {
+                Ok(Some(info)) => break info,
+                Ok(None) | Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Ok(None) => panic!("no frame received from {name} within 5 s"),
+                Err(e) => panic!("Spout receiver never connected to {name}: {e}"),
+            }
+        };
+        close_shared_handle(info.nt_handle).expect("close the received NT handle");
+
+        assert_eq!((info.width, info.height), (WIDTH, HEIGHT));
+        assert_eq!(
+            info.format, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+            "an sRGB sender must be reported as B8G8R8A8_UNORM"
+        );
+        assert_eq!(
+            crate::pixel_format::dxgi_format_to_pixel_format(info.format),
+            Ok("bgra")
+        );
+    }
+
+    // The receive copy format for a typeless texture follows the typed format
+    // the sender declares in the same group, and falls back to the UNORM /
+    // FLOAT member only when the declaration does not help (#207). sRGB maps
+    // onto UNORM (#206).
+    #[test]
+    fn copy_format_uses_the_declared_type_for_a_typeless_texture() {
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let pick = |real: DXGI_FORMAT, declared: DXGI_FORMAT| unsafe {
+            ffi::spout_debug_copy_format(real.0 as u32, declared.0 as u32)
+        };
+        let id = |f: DXGI_FORMAT| f.0 as u32;
+
+        // A typeless texture takes the declared typed member of its group.
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                DXGI_FORMAT_R16G16B16A16_UNORM
+            ),
+            id(DXGI_FORMAT_R16G16B16A16_UNORM)
+        );
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                DXGI_FORMAT_R16G16B16A16_FLOAT
+            ),
+            id(DXGI_FORMAT_R16G16B16A16_FLOAT)
+        );
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_B8G8R8A8_TYPELESS,
+                DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+            ),
+            id(DXGI_FORMAT_B8G8R8A8_UNORM)
+        );
+        // No usable declaration (typeless, another group, unknown): the guess.
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                DXGI_FORMAT_R16G16B16A16_TYPELESS
+            ),
+            id(DXGI_FORMAT_R16G16B16A16_FLOAT)
+        );
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                DXGI_FORMAT_B8G8R8A8_UNORM
+            ),
+            id(DXGI_FORMAT_R16G16B16A16_FLOAT)
+        );
+        assert_eq!(
+            pick(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_UNKNOWN),
+            id(DXGI_FORMAT_R8G8B8A8_UNORM)
+        );
+        // A typed texture keeps its own format whatever the sender declares.
+        assert_eq!(
+            pick(DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM),
+            id(DXGI_FORMAT_B8G8R8A8_UNORM)
+        );
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+            ),
+            id(DXGI_FORMAT_R8G8B8A8_UNORM)
+        );
+        assert_eq!(
+            pick(DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM),
+            id(DXGI_FORMAT_R8_UNORM)
+        );
+    }
+
+    // A sender that shares its own texture can give it a mip chain. Our
+    // copies have one mip, and CopyResource between textures with different
+    // mip counts silently copies nothing, so the receiver returned blank
+    // pixels as a new frame. It must copy mip 0 instead (#208).
+    //
+    // SpoutDX always shares a single-mip copy, so the test publishes its own
+    // mipmapped texture in Spout's sender map.
+    #[test]
+    fn receive_rgba_reads_mip_0_of_a_mipmapped_sender_texture() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+        const WIDTH: u32 = 64;
+        const HEIGHT: u32 = 32;
+        // Same logical colours as receive_rgba_returns_rgba_byte_order.
+        let frame = split_frame(WIDTH, HEIGHT, [50, 100, 200, 255], [240, 150, 10, 255]);
+        let source = LegacySharedMipTexture::bgra(&frame, WIDTH, HEIGHT, 2);
+
+        let name = "etb-receive-rgba-mipmapped-test";
+        let c_name = CString::new(name).expect("sender name has no NUL");
+        let publication = unsafe {
+            ffi::spout_debug_publish_sender(
+                c_name.as_ptr(),
+                WIDTH,
+                HEIGHT,
+                source.legacy_handle(),
+                DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+            )
+        };
+        assert!(
+            !publication.is_null(),
+            "publish {name} in Spout's sender map"
+        );
+        let mut receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        // The published sender keeps no frame count, so every poll after the
+        // staging allocation reads the texture.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let received = loop {
+            match receiver.receive_rgba() {
+                Ok(Some(received)) => break Ok(received),
+                Ok(None) | Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Ok(None) => break Err(format!("no frame received from {name} within 5 s")),
+                Err(e) => break Err(format!("Spout receiver never connected to {name}: {e}")),
+            }
+        };
+        receiver.destroy();
+        unsafe { ffi::spout_debug_unpublish_sender(publication, c_name.as_ptr()) };
+        let (pixels, width, height) = received.unwrap_or_else(|e| panic!("{e}"));
+
+        assert_eq!((width, height), (WIDTH, HEIGHT));
+        let y = HEIGHT / 2;
+        assert_eq!(
+            rgba_at(&pixels, width, 8, y),
+            [200, 100, 50, 255],
+            "left half must hold mip 0's pixels"
+        );
+        assert_eq!(
+            rgba_at(&pixels, width, WIDTH - 8, y),
+            [10, 150, 240, 255],
+            "right half must hold mip 0's pixels"
+        );
+    }
+
+    /// Publish a 4x multisampled sRGB texture cleared to opaque blue as a
+    /// Spout sender. When this device cannot create or share one, the test
+    /// is skipped (None, with the reason printed) so a local GPU without the
+    /// capability does not fail the suite — unless `ETB_REQUIRE_MSAA_TESTS=1`
+    /// (set by platform-smoke), where a skip would hide that the resolve path
+    /// never ran, so it panics with the reason instead.
+    fn publish_msaa_srgb_sender(
+        name: &str,
+        width: u32,
+        height: u32,
+    ) -> Option<(LegacySharedMsaaTexture, *mut std::ffi::c_void, CString)> {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        let source = match LegacySharedMsaaTexture::cleared(
+            width,
+            height,
+            DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+            4,
+            [0.0, 0.0, 1.0, 1.0],
+        ) {
+            Ok(source) => source,
+            Err(e) if std::env::var("ETB_REQUIRE_MSAA_TESTS").as_deref() == Ok("1") => {
+                panic!("{name}: ETB_REQUIRE_MSAA_TESTS=1 but the MSAA sender cannot be set up: {e}")
+            }
+            Err(e) => {
+                eprintln!("skipped {name}: {e}");
+                return None;
+            }
+        };
+        let c_name = CString::new(name).expect("sender name has no NUL");
+        let publication = unsafe {
+            ffi::spout_debug_publish_sender(
+                c_name.as_ptr(),
+                width,
+                height,
+                source.legacy_handle(),
+                DXGI_FORMAT_B8G8R8A8_UNORM_SRGB.0 as u32,
+            )
+        };
+        assert!(
+            !publication.is_null(),
+            "publish {name} in Spout's sender map"
+        );
+        eprintln!("{name}: published a 4x multisampled sRGB sender");
+        Some((source, publication, c_name))
+    }
+
+    // A multisampled sRGB sender cannot be resolved straight into the UNORM
+    // copies (#219) nor into the CPU staging texture. It is resolved as sRGB
+    // into an intermediate texture and then copied, so the RGBA readback
+    // returns the cleared colour instead of failing with -3.
+    #[test]
+    fn receive_rgba_resolves_a_multisampled_srgb_sender() {
+        use std::time::{Duration, Instant};
+
+        const WIDTH: u32 = 64;
+        const HEIGHT: u32 = 32;
+        let name = "etb-receive-rgba-msaa-srgb-test";
+        let Some((_source, publication, c_name)) = publish_msaa_srgb_sender(name, WIDTH, HEIGHT)
+        else {
+            return;
+        };
+        let mut receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let received = loop {
+            match receiver.receive_rgba() {
+                Ok(Some(received)) => break Ok(received),
+                Ok(None) | Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Ok(None) => break Err(format!("no frame received from {name} within 5 s")),
+                Err(e) => break Err(format!("receive_rgba from {name} kept failing: {e}")),
+            }
+        };
+        receiver.destroy();
+        unsafe { ffi::spout_debug_unpublish_sender(publication, c_name.as_ptr()) };
+        let (pixels, width, height) = received.unwrap_or_else(|e| panic!("{e}"));
+
+        assert_eq!((width, height), (WIDTH, HEIGHT));
+        assert_eq!(
+            rgba_at(&pixels, width, WIDTH / 2, HEIGHT / 2),
+            [0, 0, 255, 255],
+            "the resolved frame must hold the cleared colour"
+        );
+    }
+
+    // The GPU receive path resolves the same sender through the intermediate
+    // texture and reports it as B8G8R8A8_UNORM, like a single-sample sRGB
+    // sender (#206), instead of failing with -3.
+    #[test]
+    fn receive_shared_texture_resolves_a_multisampled_srgb_sender() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+        const WIDTH: u32 = 64;
+        const HEIGHT: u32 = 32;
+        let name = "etb-receive-shared-msaa-srgb-test";
+        let Some((_source, publication, c_name)) = publish_msaa_srgb_sender(name, WIDTH, HEIGHT)
+        else {
+            return;
+        };
+        let receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let info = loop {
+            match receiver.receive_shared_texture() {
+                Ok(Some(info)) => break Ok(info),
+                Ok(None) | Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Ok(None) => break Err(format!("no frame received from {name} within 5 s")),
+                Err(e) => {
+                    break Err(format!(
+                        "receive_shared_texture from {name} kept failing: {e}"
+                    ))
+                }
+            }
+        };
+        unsafe { ffi::spout_debug_unpublish_sender(publication, c_name.as_ptr()) };
+        let info = info.unwrap_or_else(|e| panic!("{e}"));
+        close_shared_handle(info.nt_handle).expect("close the received NT handle");
+
+        assert_eq!((info.width, info.height), (WIDTH, HEIGHT));
+        assert_eq!(
+            info.format, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+            "a multisampled sRGB sender must be reported as B8G8R8A8_UNORM"
         );
     }
 

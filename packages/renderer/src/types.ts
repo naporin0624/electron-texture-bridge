@@ -126,6 +126,22 @@ export interface BridgeEvents {
    * black indefinitely while paint, sender and preview all stay healthy.
    */
   forwardStatus: [status: ForwardStatusEvent];
+  /**
+   * The preview window could not be fed a frame. Preview delivery is
+   * best-effort: the main sender keeps sending, and the failure never
+   * surfaces as an `"error"` event. The error is a `TextureImportError` (the
+   * shared texture could not be imported) or a `TextureDeliveryError` (it
+   * could not be sent to the preview page), with the original as `cause`.
+   *
+   * Fires once per failure streak: on the first failure, and again only
+   * when the failure changes (import ↔ send) or recurs after a successful
+   * frame — never per frame. A failure reported before the listener was
+   * attached (the preview opens before `createTextureBridge()` resolves) is
+   * not emitted again while it persists; read
+   * {@link TextureBridge.previewFailure} for the current state. A throwing
+   * listener is logged and does not stop later reports.
+   */
+  previewError: [error: Error];
   disposed: [];
   resize: [width: number, height: number];
 }
@@ -308,6 +324,16 @@ export interface TextureBridge {
    * the renderer page was still loading).
    */
   readonly droppedReason: PaintDefect["reason"] | null;
+
+  /**
+   * The preview failure last emitted as `previewError` while it persists
+   * (the first error of the streak), or `null` after a frame reached the
+   * preview again, before any failure, and while no preview window is open
+   * (never opened, closed, re-opened, or the bridge disposed). Lets callers
+   * observe a failure that latched before their `previewError` listener was
+   * attached (e.g. while the renderer page was still loading).
+   */
+  readonly previewFailure: Error | null;
 
   /**
    * Tear down all resources. The offscreen window is `destroy()`ed

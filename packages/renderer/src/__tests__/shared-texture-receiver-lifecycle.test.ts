@@ -23,10 +23,18 @@ type SendCall = {
 };
 
 const mockReceiver = {
+  /** Records each native `new TextureReceiver(...)` call. */
+  construct: vi.fn<(senderName: string, appName?: string, serverUuid?: string) => void>(),
   receiveSharedTexture: vi.fn<() => MockFrame | null>().mockReturnValue(null),
   stop: vi.fn(),
   setFlipY: vi.fn<(flip: boolean) => void>(),
-  onSharedTexture: vi.fn<(callback: ((frame: MockFrame) => void) | null) => void>(),
+  onSharedTexture:
+    vi.fn<
+      (
+        callback: ((frame: MockFrame) => void) | null,
+        onError?: ((error: Error) => void) | null,
+      ) => void
+    >(),
 };
 
 /** Every imported texture minted by the mock, in import order. */
@@ -71,6 +79,9 @@ const mockCloseNativeHandle = vi.fn<(handle: Buffer) => void>();
 
 vi.mock("@napolab/texture-bridge-core", () => ({
   TextureReceiver: class MockTextureReceiver {
+    constructor(senderName: string, appName?: string, serverUuid?: string) {
+      mockReceiver.construct(senderName, appName, serverUuid);
+    }
     receiveSharedTexture = mockReceiver.receiveSharedTexture;
     stop = mockReceiver.stop;
     setFlipY = mockReceiver.setFlipY;
@@ -183,6 +194,20 @@ const capturedCallback = (): ((frame: MockFrame) => void) => {
   return last;
 };
 
+/** The `onError` most recently registered with a push callback (#220). */
+const capturedOnError = (): ((error: Error) => void) => {
+  const last = mockReceiver.onSharedTexture.mock.calls
+    .filter(([callback]) => callback !== null)
+    .at(-1);
+  const onError = last?.[1];
+  if (!onError) throw new Error("onSharedTexture was never called with an onError callback");
+  return onError;
+};
+
+/** A native push rejection as the addon hands it to `onError`. */
+const nativeRejection = (code: string): Error =>
+  Object.assign(new Error(`onSharedTexture: dropping frames (${code})`), { code });
+
 /** How many times the push subscription was dropped (`onSharedTexture(null)`). */
 const unsubscribeCount = (): number =>
   mockReceiver.onSharedTexture.mock.calls.filter(([callback]) => callback === null).length;
@@ -277,6 +302,21 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     await vi.advanceTimersByTimeAsync(15);
 
     expect(sendsTo(target)).toHaveLength(1);
+    bridge.dispose();
+  });
+
+  it("leaves no poll timer behind after stop()", () => {
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "poll",
+      pollIntervalMs: 10,
+    });
+    bridge.start();
+    expect(vi.getTimerCount()).toBe(1);
+
+    bridge.stop();
+
+    expect(vi.getTimerCount()).toBe(0);
     bridge.dispose();
   });
 
@@ -904,6 +944,20 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     expect(() => createSharedTextureReceiver({ senderName: "test", pollIntervalMs: 0 })).toThrow(
       "pollIntervalMs must be a positive finite number",
     );
+    expect(mockReceiver.construct).not.toHaveBeenCalled();
+  });
+
+  it("constructs the native receiver with the sender identity once the options are valid", () => {
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      appName: "app",
+      serverUuid: "uuid",
+      mode: "poll",
+    });
+
+    expect(mockReceiver.construct).toHaveBeenCalledTimes(1);
+    expect(mockReceiver.construct).toHaveBeenCalledWith("test", "app", "uuid");
+    bridge.dispose();
   });
 
   it("rejects a mode outside push / poll at construction", () => {
@@ -914,6 +968,7 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
 
     expect(create).toThrow(TypeError);
     expect(create).toThrow('mode must be "push" or "poll", got "pull"');
+    expect(mockReceiver.construct).not.toHaveBeenCalled();
     expect(mockReceiver.setFlipY).not.toHaveBeenCalled();
   });
 
@@ -1000,6 +1055,238 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     const [error] = errors.mock.calls[0] ?? [];
     expect(error).toBeInstanceOf(TextureDeliveryError);
     expect(error).toHaveProperty("cause", cause);
+    bridge.dispose();
+  });
+});
+
+describe("SharedTextureReceiverBridge native push rejections (#220)", () => {
+  beforeEach(() => {
+    setPlatform("darwin");
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    importedTextures.length = 0;
+    sendCalls.length = 0;
+    autoResolveFrames.clear();
+    mockImportSharedTexture.mockImplementation(mintImported);
+    mockReceiver.receiveSharedTexture.mockReturnValue(null);
+    mockReceiver.onSharedTexture.mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    setPlatform(originalPlatform);
+  });
+
+  const startPushBridge = (target: TargetStub) => {
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: target.webContents,
+    });
+    return bridge;
+  };
+
+  it("subscribes with an onError callback next to the frame callback", () => {
+    const bridge = startPushBridge(makeTarget());
+    bridge.on("error", () => undefined);
+    bridge.start();
+
+    expect(capturedOnError()).toBeTypeOf("function");
+    bridge.dispose();
+  });
+
+  it("surfaces a native rejection on 'error' as a FrameReceiveError caused by the native error", async () => {
+    const bridge = startPushBridge(makeTarget());
+    const errors = vi.fn();
+    bridge.on("error", errors);
+    bridge.start();
+    const rejection = nativeRejection("COPY_FAILED");
+
+    capturedOnError()(rejection);
+    await flushPromises();
+
+    expect(errors).toHaveBeenCalledTimes(1);
+    const [error] = errors.mock.calls[0] ?? [];
+    expect(error).toBeInstanceOf(FrameReceiveError);
+    expect(error).toMatchObject({ message: rejection.message, cause: rejection });
+    bridge.dispose();
+  });
+
+  it("counts rejections toward the circuit breaker like poll receive errors", async () => {
+    const bridge = startPushBridge(makeTarget());
+    const errors = vi.fn();
+    bridge.on("error", errors);
+    bridge.start();
+
+    for (const _ of Array.from({ length: 10 })) capturedOnError()(nativeRejection("COPY_FAILED"));
+    await flushPromises();
+
+    expect(errors.mock.calls.filter(([e]) => e instanceof FrameReceiveError)).toHaveLength(10);
+    expect(errors.mock.calls.filter(([e]) => e instanceof ReceiverStoppedError)).toHaveLength(1);
+    expect(unsubscribeCount()).toBe(1);
+    bridge.dispose();
+  });
+
+  it("a delivered frame resets the breaker count between rejections", async () => {
+    const primary = makeTarget();
+    autoResolveFrames.add(primary.mainFrame);
+    const bridge = startPushBridge(primary);
+    const errors = vi.fn();
+    bridge.on("error", errors);
+    bridge.start();
+    const onError = capturedOnError();
+
+    for (const _ of Array.from({ length: 9 })) onError(nativeRejection("COPY_FAILED"));
+    capturedCallback()(makeFrame(0x1));
+    await flushPromises();
+    for (const _ of Array.from({ length: 9 })) onError(nativeRejection("COPY_FAILED"));
+    await flushPromises();
+
+    expect(errors.mock.calls.filter(([e]) => e instanceof ReceiverStoppedError)).toHaveLength(0);
+    expect(unsubscribeCount()).toBe(0);
+    bridge.dispose();
+  });
+
+  it("ignores a rejection that arrives after stop()", async () => {
+    const bridge = startPushBridge(makeTarget());
+    const errors = vi.fn();
+    bridge.on("error", errors);
+    bridge.start();
+    const onError = capturedOnError();
+    bridge.stop();
+
+    onError(nativeRejection("COPY_FAILED"));
+    await flushPromises();
+
+    expect(errors).not.toHaveBeenCalled();
+    bridge.dispose();
+  });
+
+  it("ignores a rejection that arrives after dispose()", async () => {
+    const bridge = startPushBridge(makeTarget());
+    const errors = vi.fn();
+    bridge.on("error", errors);
+    bridge.start();
+    const onError = capturedOnError();
+    bridge.dispose();
+
+    onError(nativeRejection("COPY_FAILED"));
+    await flushPromises();
+
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("never throws into the native callback: with no 'error' listener the rejection is unhandled", async () => {
+    const bridge = startPushBridge(makeTarget());
+    bridge.start();
+    const onError = capturedOnError();
+    const rejections = captureUnhandledRejections();
+
+    try {
+      expect(() => onError(nativeRejection("COPY_FAILED"))).not.toThrow();
+      await flushPromises();
+      await nextMacrotask();
+    } finally {
+      rejections.restore();
+    }
+
+    expect(rejections.reasons).toHaveLength(1);
+    expect(rejections.reasons[0]).toBeInstanceOf(FrameReceiveError);
+    bridge.dispose();
+  });
+});
+
+describe("SharedTextureReceiverBridge edges out of a stopped breaker (#255)", () => {
+  beforeEach(() => {
+    setPlatform("darwin");
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    importedTextures.length = 0;
+    sendCalls.length = 0;
+    autoResolveFrames.clear();
+    mockImportSharedTexture.mockImplementation(mintImported);
+    mockReceiver.receiveSharedTexture.mockReturnValue(null);
+    mockReceiver.onSharedTexture.mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    setPlatform(originalPlatform);
+  });
+
+  type Started = {
+    readonly primary: TargetStub;
+    readonly forward: TargetStub;
+    readonly errors: ReturnType<typeof vi.fn>;
+    readonly bridge: ReturnType<typeof createSharedTextureReceiver>;
+  };
+
+  /** A pushing receiver with one frame in flight to the primary and to a forward. */
+  const startWithSendsInFlight = async (): Promise<Started> => {
+    const primary = makeTarget();
+    const forward = makeTarget();
+    const bridge = createSharedTextureReceiver({
+      senderName: "test",
+      mode: "push",
+      target: primary.webContents,
+    });
+    const errors = vi.fn();
+    bridge.on("error", errors);
+    bridge.forwardFrames(forward.webContents);
+    bridge.start();
+    capturedCallback()(makeFrame(0x1));
+    await flushPromises();
+    return { primary, forward, errors, bridge };
+  };
+
+  const rejectPushes = async (count: number): Promise<void> => {
+    const onError = capturedOnError();
+    for (const _ of Array.from({ length: count })) onError(nativeRejection("COPY_FAILED"));
+    await flushPromises();
+  };
+
+  const stopNotices = (errors: ReturnType<typeof vi.fn>): number =>
+    errors.mock.calls.filter(([e]) => e instanceof ReceiverStoppedError).length;
+
+  it("(i) a stop() after the trip keeps it tripped: a late primary failure announces the stop again", async () => {
+    const { primary, errors, bridge } = await startWithSendsInFlight();
+    await rejectPushes(10);
+    expect(stopNotices(errors)).toBe(1);
+
+    bridge.stop();
+    sendAt(sendsTo(primary), 0).reject(new Error("late send failure"));
+    await flushPromises();
+
+    expect(errors.mock.calls.at(-2)?.[0]).toBeInstanceOf(TextureDeliveryError);
+    expect(stopNotices(errors)).toBe(2);
+    bridge.dispose();
+  });
+
+  it("(ii) a send in flight at the trip that lands resets the count: a later late failure does not announce", async () => {
+    const { primary, forward, errors, bridge } = await startWithSendsInFlight();
+    await rejectPushes(10);
+
+    sendAt(sendsTo(forward), 0).resolve();
+    await flushPromises();
+    sendAt(sendsTo(primary), 0).reject(new Error("late send failure"));
+    await flushPromises();
+
+    expect(errors.mock.calls.at(-1)?.[0]).toBeInstanceOf(TextureDeliveryError);
+    expect(stopNotices(errors)).toBe(1);
+    bridge.dispose();
+  });
+
+  it("(iii) #287: a late primary failure trips a receiver stopped one failure short", async () => {
+    const { primary, errors, bridge } = await startWithSendsInFlight();
+    await rejectPushes(9);
+    bridge.stop();
+    expect(stopNotices(errors)).toBe(0);
+
+    sendAt(sendsTo(primary), 0).reject(new Error("late send failure"));
+    await flushPromises();
+
+    expect(stopNotices(errors)).toBe(1);
+    expect(unsubscribeCount()).toBe(1);
     bridge.dispose();
   });
 });

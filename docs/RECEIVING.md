@@ -85,13 +85,16 @@ In `mode: "push"` (the default on macOS / Windows) the native side stages each n
 ```typescript
 // renderer process (or preload with nodeIntegration: true, contextIsolation: false)
 import { sharedTexture } from "electron";
-import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
+import { bindSharedTextureReceiver, createSharedTextureBindingRegistry } from "@napolab/texture-bridge-renderer/client";
 
 // Call once at startup. Binds Electron's single
 // sharedTexture.setSharedTextureReceiver slot to a pool so multiple consumers
-// can coexist. Binding the same sharedTexture twice (without dispose) throws
-// SharedTextureReceiverAlreadyBoundError.
-const receiver = bindSharedTextureReceiver(sharedTexture);
+// can coexist. Binding the same sharedTexture twice through the same registry
+// (without dispose) throws SharedTextureReceiverAlreadyBoundError. Use one
+// registry per renderer process: a second registry is not detected, and
+// Electron's slot is last-wins.
+const registry = createSharedTextureBindingRegistry(); // one per renderer process
+const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
 
 const canvas = document.getElementById("canvas") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d")!;
@@ -164,6 +167,6 @@ For continuous change notifications, use `SenderDiscovery` (see [API Reference](
 
 Electron's `sharedTexture` module is only accessible from the main and renderer processes that have `electron` resolvable at runtime. Importing `@napolab/texture-bridge-renderer/client` directly from a Vite-driven renderer can fail during dev pre-bundle (`path.join is not a function`), because Vite cannot pre-bundle the `electron` CJS module. Two ways out:
 
-1. **Recommended for simple cases:** put `bindSharedTextureReceiver(sharedTexture)` and `receiver.consume()` in a **preload script** (bundled by electron-vite / electron-builder with `externalizeDepsPlugin`), and run the receiver window with `nodeIntegration: true, contextIsolation: false`. The example app does this — see [`packages/example/src/preload/receiver.ts`](../packages/example/src/preload/receiver.ts).
+1. **Recommended for simple cases:** put `bindSharedTextureReceiver(sharedTexture, { registry })` and `receiver.consume()` in a **preload script** (bundled by electron-vite / electron-builder with `externalizeDepsPlugin`), and run the receiver window with `nodeIntegration: true, contextIsolation: false`. The example app does this — see [`packages/example/src/preload/receiver.ts`](../packages/example/src/preload/receiver.ts).
 2. **Context-isolated setups:** bind the consumer in the preload, then forward each `VideoFrame` to the isolated renderer world via `window.postMessage(videoFrame, "*", [videoFrame])` (the `VideoFrame` is a transferable). Close it on the renderer side after use.
 

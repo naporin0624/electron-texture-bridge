@@ -64,6 +64,7 @@ interface TextureBridge {
   on(event: "ready", listener: () => void): this;
   on(event: "error", listener: (error: Error) => void): this;
   on(event: "frameDropped", listener: (defect: PaintDefect) => void): this;
+  on(event: "previewError", listener: (error: Error) => void): this;
   on(event: "resize", listener: (width: number, height: number) => void): this;
   on(event: "disposed", listener: () => void): this;
 
@@ -77,6 +78,7 @@ interface TextureBridge {
   readonly previewWindow: BrowserWindow | null;
   readonly isDisposed: boolean;
   readonly droppedReason: PaintDefect["reason"] | null;
+  readonly previewFailure: Error | null;
 }
 ```
 
@@ -88,6 +90,22 @@ interface TextureBridge {
 ドロップが確定していた場合（例: レンダラーページがまだロード中の場合）は、
 `bridge.droppedReason` を読んでください — 最新のドロップ理由、または成功した送信の後は
 `null` を保持します。
+
+`previewError` は、プレビューウィンドウ（`preview` オプションまたは
+`openPreview()`）にフレームを届けられなかったことを知らせます。エラーは
+`TextureImportError`（共有テクスチャを import できなかった）か
+`TextureDeliveryError`（プレビューのページに送れなかった）で、元のエラーを
+`cause` に持ちます。プレビューへの配信はベストエフォートなので、Syphon/Spout
+への出力は止まらず、失敗が `"error"` イベントになることもありません。
+フレームごとではなく、失敗が続いている間に一度だけ発火します。最初の失敗、import と
+送信の失敗が入れ替わったとき、フレームが一度届いた後にまた失敗したとき、です。
+プレビューは `createTextureBridge()` が resolve する前に開くので、リスナーを
+アタッチする前に失敗が通知されることがあり、その失敗が続く間は再度 emit されません。
+今の状態は `bridge.previewFailure` を読んでください — 最後に `previewError` で
+通知したエラー（失敗が続いている間は最初のもの）を保持し、フレームがプレビューに
+再び届いた後と、プレビューのウィンドウが開いていない間は `null` です（プレビューを
+閉じる・開き直す、`dispose()` でリセットされます）。リスナーが無くても emit は安全で、
+リスナーが throw しても log に出すだけで、その後の通知は止まりません。
 
 `dispose()` は、オフスクリーンの `renderWindow` を `close()` ではなく
 `destroy()` で同期的に破棄します。これにより、Electron の `before-quit` との
@@ -128,7 +146,7 @@ forward.dispose(); // 冪等
 
 `FrameForward.dispose()` はその 1 件の登録だけを解除し、冪等です — 2 回呼んでも、あるいは `bridge.dispose()` が先に全登録を解除した後に呼んでも no-op です。`bridge.dispose()` は登録済みの転送をすべて解除します。
 
-受け取り側は新たに何も必要ありません: 転送先の target は Syphon/Spout レシーバーとまったく同じ方法でフレームを受け取ります — renderer 起動時に一度 `bindSharedTextureReceiver(sharedTexture)` を呼び、`receiver.consume({ onFrame: (frame, ...extraArgs) => ... })` で受信します。`forwardFrames(target, { extraArgs })` に渡した `extraArgs` はハンドラの末尾引数としてそのまま届くため、1 つの target が複数ソースからの転送を（例えばスロット番号で）判別できます。
+受け取り側は新たに何も必要ありません: 転送先の target は Syphon/Spout レシーバーとまったく同じ方法でフレームを受け取ります — renderer 起動時に一度 `bindSharedTextureReceiver(sharedTexture, { registry })` を呼び、`receiver.consume({ onFrame: (frame, ...extraArgs) => ... })` で受信します。`forwardFrames(target, { extraArgs })` に渡した `extraArgs` はハンドラの末尾引数としてそのまま届くため、1 つの target が複数ソースからの転送を（例えばスロット番号で）判別できます。
 
 現在の実装は、フレームごとに登録済み target の数だけテクスチャを import します。複数 target が同一ソースフレームを共有する場合は「フレームごとに import は 1 回 → 全 target へ send → 全 send の settle 後に release」へ最適化する余地がありますが、現時点でその需要のある呼び出し元がないため（multiviewer は 1 ソース = 1 target）、将来のオプションとして記録するに留め、実装はしていません。
 
@@ -179,15 +197,21 @@ createWorkerRenderer({
 });
 ```
 
-### `bindSharedTextureReceiver(sharedTexture)`（`renderer/client` から）
+### `bindSharedTextureReceiver(sharedTexture, { registry })`（`renderer/client` から）
 
 ```typescript
 import { sharedTexture } from "electron";
-import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
+import {
+  bindSharedTextureReceiver,
+  createSharedTextureBindingRegistry,
+} from "@napolab/texture-bridge-renderer/client";
+
+// レンダラープロセスごとに 1 つ。有効なバインディングを持つ target を記録します。
+const registry = createSharedTextureBindingRegistry();
 
 // Electron の単一の sharedTexture.setSharedTextureReceiver スロットを束縛します。
 // 副作用はこれだけです。レンダラー起動時に一度だけ呼び出してください。
-const receiver = bindSharedTextureReceiver(sharedTexture);
+const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
 
 const registration = receiver.consume({
   onFrame: ({ textureId, videoFrame }, ...extraArgs) => {
@@ -204,21 +228,42 @@ receiver.dispose();       // バインディングを破棄（冪等）
 
 Electron の単一の `sharedTexture.setSharedTextureReceiver` スロットを新しいコンシューマープールに束縛し、`BoundSharedTextureReceiver` ハンドルを返します。Electron の `sharedTexture` モジュールは内部で import せず引数で受け取るため、バインディングの持ち主と寿命がコード上で明確になります（テストでは `{ setSharedTextureReceiver: vi.fn() }` を渡せます）。Electron 40+ が必要です。
 
+`registry` は、有効なバインディングを持つ target を記録します。ライブラリ自身はモジュールレベルの状態を持ちません。`createSharedTextureBindingRegistry()` でレンダラープロセスごとに 1 つ作り、そのプロセスのすべての bind に同じものを渡してください。`SharedTextureBindingRegistry` は target の `WeakSet`（`has` / `add` / `delete`）なので、テストで中身を確かめたり、自前のものを渡したりできます。
+
+> **registry はプロセスごとに 1 つにしてください。** registry どうしは独立しています。同じ `sharedTexture` を別々の registry でバインドしても検出されず、エラーにもなりません。Electron のスロットは後勝ちなので、2 回目の bind が 1 回目のコールバックを置き換え、1 回目のバインディングのコンシューマーには何も知らされないままフレームが届かなくなります。
+
 ハンドルのメソッドは 2 つです。
 
 - **`consume(handlers)`** — このバインディングのプールにコンシューマーを 1 つ登録し、`{ dispose() }`（冪等）を返します。登録するだけで、Electron のスロットには触れません。複数のコンシューマーが共存でき、アクティブな各コンシューマーは届いた import 済みテクスチャごとに専用の `VideoFrame` を受け取ります。ラッパーは `onFrame` が完了した後にその `VideoFrame` を close し、全コンシューマーの処理が終わった後に一度だけ、元の import 済みテクスチャを release します。main プロセス側で渡した `extraArgs`（`forwardFrames(target, { extraArgs })`、`createSharedTextureReceiver({ extraArgs })`）は、ハンドラの末尾引数としてそのまま届きます。
-- **`dispose()`** — 冪等です。登録済みのコンシューマーをすべて破棄し、`sharedTexture` を再びバインドできる状態に戻します。Electron にはレシーバーを解除する API がないため、設置済みのコールバックは残り、その後に届いたフレームも引き続き受け取って release します。同じ target に対して再度 `bindSharedTextureReceiver` を呼ぶと、そのコールバックが置き換わります（Electron のスロットは後勝ちです）。
+- **`dispose()`** — 冪等です。登録済みのコンシューマーをすべて破棄し、target を registry から外し、再びバインドできる状態に戻します。Electron にはレシーバーを解除する API がないため、設置済みのコールバックは残り、その後に届いたフレームも引き続き受け取って release します。同じ target に対して再度 `bindSharedTextureReceiver` を呼ぶと、そのコールバックが置き換わります（Electron のスロットは後勝ちです）。
 
 エラー（どちらも `renderer/client` からエクスポートされています）:
 
 | エラー | 発生条件 |
 | ------ | -------- |
-| `SharedTextureReceiverAlreadyBoundError` | すでに有効なバインディングを持つ `sharedTexture` に対して `bindSharedTextureReceiver` を呼んだとき。先に既存のバインディングを `dispose()` してください。 |
+| `SharedTextureReceiverAlreadyBoundError` | 同じ `registry` ですでに有効なバインディングを持つ `sharedTexture` に対して `bindSharedTextureReceiver` を呼んだとき。先に既存のバインディングを `dispose()` してください。 |
 | `SharedTextureReceiverDisposedError` | `dispose()` 済みのハンドルで `consume()` を呼んだとき。 |
 
-ハンドラの型 `SharedTextureConsumerFrame`、`SharedTextureConsumerHandlers`、`SharedTextureConsumerRegistration` と、`BoundSharedTextureReceiver`、`SharedTextureReceiverTarget` は `renderer/client` から型としてエクスポートされています。
+ハンドラの型 `SharedTextureConsumerFrame`、`SharedTextureConsumerHandlers`、`SharedTextureConsumerRegistration` と、`BoundSharedTextureReceiver`、`BindSharedTextureReceiverOptions`、`SharedTextureBindingRegistry`、`SharedTextureReceiverTarget` は `renderer/client` から型としてエクスポートされています。
 
-> 以前のグローバルな「install してから consume する」関数ペアはこの API に置き換えられ、削除されました。移行するには、一度だけ `const receiver = bindSharedTextureReceiver(sharedTexture);` でバインドし、これまでコンシューマーを登録していた箇所で `receiver.consume(h)` を呼んでください。
+> 以前のグローバルな「install してから consume する」関数ペアはこの API に置き換えられ、削除されました。移行するには、一度だけ `const receiver = bindSharedTextureReceiver(sharedTexture, { registry });` でバインドし、これまでコンシューマーを登録していた箇所で `receiver.consume(h)` を呼んでください。
+
+#### `bindSharedTextureReceiver(sharedTexture)` からの移行
+
+registry 引数が必須になりました（破壊的変更）。以前は有効なバインディングをモジュール内の隠れた集合で記録していました。その集合が、呼び出し側で渡す registry になりました。
+
+```diff
+-import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
+-const receiver = bindSharedTextureReceiver(sharedTexture);
++import {
++  bindSharedTextureReceiver,
++  createSharedTextureBindingRegistry,
++} from "@napolab/texture-bridge-renderer/client";
++const registry = createSharedTextureBindingRegistry();
++const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
+```
+
+registry は preload のトップレベルで bind と並べて作り、同じプロセスで後から bind し直すときもそれを使い回してください。TypeScript では、省略すると型エラーになります。素の JS（CJS）で省略すると、呼び出した時点で `TypeError`（`undefined` から `registry` を分割代入できない）が発生します。
 
 ### `createMultiDispatcher(options)`（`renderer/client` から）
 
@@ -257,6 +302,8 @@ interface SharedTextureReceiverBridge {
 ```
 
 `dispose()` は終端かつ冪等です。`"error"` イベントが 10 回連続すると、ブリッジは自動的に停止し（サーキットブレーカー）、シャットダウン理由を説明する最終エラーを 1 回発火します。
+
+push モードでは、native の receiver が届けずに捨てたフレームも `"error"` に `FrameReceiveError` として届き、サーキットブレーカーにも数えます。poll モードで `receiveSharedTexture()` が失敗したときと同じ扱いです。捨てる理由は、sender のピクセルフォーマットを Electron が import できない、Spout の multisample テクスチャを GPU が resolve できない、GPU でのコピーが失敗した、のいずれかです。通知はフレームごとではなく状態が変わったときだけです。最初に捨てたとき、理由が変わったとき、フレームがまた届いたあとで最初に捨てたときに 1 回ずつ届きます。native のエラーは `cause` に入り、その `code` は `"UNSUPPORTED_PIXEL_FORMAT"`、`"UNRESOLVABLE_MULTISAMPLE"`、`"COPY_FAILED"` のどれかです。フレーム（と `"fps"`）がまた届けば回復です。同じ理由でフレームを捨て続ける sender は 1 回だけ通知され、サーキットブレーカーは作動しません。native のレベルでは `TextureReceiver.onSharedTexture(callback, onError)` です。
 
 #### `SharedTextureReceiverBridge.forwardFrames(target, options?)`
 
@@ -376,7 +423,7 @@ router.dispose(); // 全 plugin を登録と逆の順で dispose する
 | Plugin | prefix / group | 説明 |
 | --- | --- | --- |
 | `createLocalFrameSource(bridges)` | `local:` / `local` | `bridges: ReadonlyMap<id, { label, bridge }>` は参照のまま持つので、後から足した bridge も見えます。`extraArgs` / `onStatus` だけを使います。bridge は dispose しません。 |
-| `createSenderFrameSource({ pollIntervalMs? })` | `sender:` / `sender` | `listSenders()` の外部 sender（macOS は Syphon、Windows は Spout）。label は `appName` があれば `name (appName)` です。同じ sender・同じ `flipY` の接続は `createSharedTextureReceiver` を 1 つ共有します。`flipY` を省くと receiver に渡さないので、receiver のプラットフォーム既定（macOS は反転、Windows は何もしない）が使われます。省いた接続どうしだけが共有し、明示した `true` / `false` とは共有しません。fps とエラーはつながっている全接続に届き、最後の接続の dispose で receiver も dispose されます。plugin の `dispose()` は全 receiver を解放し、残っている handle をすべて外します（`active` は `false` になり、後から dispose しても何もしません）。`pollIntervalMs` の既定は 8 です。`onFps` / `onError` の callback が throw しても、`onStatus` と同じくログに出して握りつぶすので、他の接続には届きます。receiver の circuit breaker が receiver を止めると、つながっている全接続の `onError` に `ReceiverStoppedError` が届き、接続はそのまま残ります。同じ sender・同じ `flipY` への次の `connect` で receiver はもう一度 start します。sender への最初の `connect` で `forwardFrames` が throw すると、`connect` はそのエラーを投げ直し、そのために作った receiver は dispose されるので、何も登録に残りません。 |
+| `createSenderFrameSource({ pollIntervalMs? })` | `sender:` / `sender` | `listSenders()` の外部 sender（macOS は Syphon、Windows は Spout）。label は `appName` があれば `name (appName)` です。同じ sender・同じ `flipY` の接続は `createSharedTextureReceiver` を 1 つ共有します。`flipY` を省くと receiver に渡さないので、receiver のプラットフォーム既定（macOS は反転、Windows は何もしない）が使われます。省いた接続どうしだけが共有し、明示した `true` / `false` とは共有しません。fps とエラーはつながっている全接続に届き、最後の接続の dispose で receiver も dispose されます。plugin の `dispose()` は全 receiver を解放し、残っている handle をすべて外します（`active` は `false` になり、後から dispose しても何もしません）。`dispose()` の後の plugin はもう使えません。`connect` は `FrameSourceDisposedError` を投げ（`ref` に断られた ref が入ります）、receiver を作りません。`dispose()` の実行中に callback から呼んだ `connect` も同じです。2 回目の `dispose()` は何もしません。`pollIntervalMs` の既定は 8 です。`onFps` / `onError` の callback が throw しても、`onStatus` と同じくログに出して握りつぶすので、他の接続には届きます。receiver の circuit breaker が receiver を止めると、つながっている全接続の `onError` に `ReceiverStoppedError` が届き、接続はそのまま残ります。同じ sender・同じ `flipY` への次の `connect` で receiver はもう一度 start します。sender への最初の `connect` で `forwardFrames` が throw すると、`connect` はそのエラーを投げ直し、そのために作った receiver は dispose されるので、何も登録に残りません。 |
 
 `createSenderFrameSourceWith(deps, options?)`（上級者向け）は、依存を注入できる `createSenderFrameSource` です。DI の形は [`createTextureBridgeWith`](#createtexturebridgewithdeps上級者向け) と同じです。`createSenderFrameSource` は、実際の `listSenders` / `createSharedTextureReceiver` に束縛した `createSenderFrameSourceWith` にすぎません。テストや組み込み側は、sender の一覧取得と receiver の生成をテストダブルに差し替えられます。
 
@@ -435,6 +482,9 @@ self.onmessage = (e: MessageEvent<WorkerMessage>) => {
 `frameDropped` イベントで行っているのと同様に、自前の paint ループでも表面化させてください。
 ネイティブの送信失敗は `TextureSendError`（両パッケージからエクスポートされます）として
 throw されます — メッセージはそのまま保持され、元の throw 値は `error.cause` から参照できます。
+Windows で NT ハンドルが `±Number.MAX_SAFE_INTEGER` の範囲外の場合も、丸めずに `TextureSendError` を
+throw します。このときの `cause` は `NtHandleRangeError`（`RangeError` のサブクラスで、両パッケージから
+エクスポートされます）で、`value: bigint` に範囲外のハンドルが入ります。
 `createTextureBridge` を使っている場合、これらはブリッジの `error` イベントとして表面化するため、
 `instanceof TextureSendError` で判別できます。
 
@@ -558,9 +608,12 @@ try {
 }
 
 // `using` 宣言で使うための Symbol.dispose にも対応しています。
-// Node.js 22+（または Symbol.dispose 対応ランタイム）と、
-// tsconfig.json の `"lib": ["ESNext.Disposable"]` が必要です。
-// ランタイムの Symbol.dispose パッチには @napolab/texture-bridge-core からインポートしてください。
+// native アドオンが読み込まれるときに、TextureSender と TextureReceiver に
+// [Symbol.dispose]()（stop() と同じ）を定義します。そのため
+// @napolab/texture-bridge と @napolab/texture-bridge-core のどちらから import しても使えます。
+// Symbol.dispose のあるランタイム（Node.js 20+ / Electron 29+）が必要です。無いランタイムでは定義されません。
+// 型定義が Symbol.dispose を参照するので、skipLibCheck を使わない場合は
+// tsconfig.json に `"lib": ["ESNext.Disposable"]`（または Symbol.dispose を宣言する @types/node）が必要です。
 using sender = new TextureSender("MyApp", 1920, 1080);
 ```
 

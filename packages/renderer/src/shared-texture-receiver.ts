@@ -16,8 +16,9 @@ import { sharedTexture } from "electron";
 import type { WebContents } from "electron";
 import { TextureReceiver, closeNativeHandle } from "@napolab/texture-bridge-core";
 import type { SharedTextureFrame } from "@napolab/texture-bridge-core";
+import { importTexture } from "@napolab/texture-bridge-core/electron";
 import type { ForwardDefect } from "@napolab/texture-bridge-core/electron";
-import { Result, ResultAsync, ok, err, okAsync, errAsync } from "neverthrow";
+import { Result, ResultAsync, ok, err, okAsync } from "neverthrow";
 import {
   FrameReceiveError,
   ReceiverStoppedError,
@@ -27,6 +28,19 @@ import {
 } from "./errors";
 import { FpsCounter } from "./fps-counter";
 import { notifyForwardObserver, toForwardStatus, unhookDestroyedListener } from "./forward-status";
+import {
+  IDLE_SLOT,
+  MAX_CONSECUTIVE_TICK_ERRORS,
+  reduceReceiver,
+  reduceSlot,
+} from "./shared-texture-receiver-phase";
+import type {
+  ReceiverEffect,
+  ReceiverEvent,
+  ReceiverPhase,
+  SlotEvent,
+  SlotPhase,
+} from "./shared-texture-receiver-phase";
 import { toError } from "./to-error";
 import type { ForwardStatus, FrameForward, FrameForwardOptions } from "./types";
 
@@ -66,13 +80,6 @@ const isValidPixelFormat = (value: string): value is SharedTexturePixelFormat =>
 };
 
 /**
- * After this many consecutive `_tick` errors, the receiver gives up and stops
- * itself. Prevents flooding the error channel at 60Hz when the native side is
- * permanently broken.
- */
-const MAX_CONSECUTIVE_TICK_ERRORS = 10;
-
-/**
  * Throwable native/Electron calls, each bound once to a named
  * `Result.fromThrowable` wrapper (arguments are forwarded — no per-call
  * wrapping, no IIFE-style immediate invocation).
@@ -83,8 +90,11 @@ const safeReceiveSharedTexture = Result.fromThrowable(
 );
 
 const safeSubscribeSharedTexture = Result.fromThrowable(
-  (receiver: InstanceType<typeof TextureReceiver>, callback: (frame: SharedTextureFrame) => void) =>
-    receiver.onSharedTexture(callback),
+  (
+    receiver: InstanceType<typeof TextureReceiver>,
+    callback: (frame: SharedTextureFrame) => void,
+    onError: (error: Error) => void,
+  ) => receiver.onSharedTexture(callback, onError),
   (cause) => new FrameReceiveError(toError(cause).message, { cause }),
 );
 
@@ -103,8 +113,7 @@ const unsubscribeSharedTexture = (receiver: InstanceType<typeof TextureReceiver>
 };
 
 const safeImportSharedTexture = Result.fromThrowable(
-  (textureInfo: Electron.SharedTextureImportTextureInfo) =>
-    sharedTexture.importSharedTexture({ textureInfo }),
+  importTexture,
   (cause) => new TextureImportError(toError(cause).message, { cause }),
 );
 
@@ -185,17 +194,16 @@ class SharedImport {
 }
 
 /**
- * Per-target delivery state shared by both registration kinds. `inFlight`
- * and `pending` give every target its own latest-wins slot: while its send
- * is in flight, only the newest frame is kept (as a reference to that
- * frame's {@link SharedImport}); a slow target drops its own frames without
- * holding back the others.
+ * Per-target delivery state shared by both registration kinds. `delivery`
+ * gives every target its own latest-wins slot (`SlotPhase`, driven only by
+ * `reduceSlot`): while its send is in flight, only the newest frame is kept
+ * (as a reference to that frame's {@link SharedImport}); a slow target drops
+ * its own frames without holding back the others.
  */
 interface DeliverySlot {
   readonly target: WebContents;
   readonly extraArgs: readonly unknown[];
-  inFlight: boolean;
-  pending: SharedImport | null;
+  delivery: SlotPhase<SharedImport>;
 }
 
 /**
@@ -223,23 +231,35 @@ interface ForwardSlot extends DeliverySlot {
 
 type TargetSlot = PrimarySlot | ForwardSlot;
 
-/** Release a slot's queued frame reference, if any. */
-const dropSlotPending = (slot: TargetSlot): void => {
-  const pending = slot.pending;
-  if (!pending) return;
-  slot.pending = null;
-  pending.release();
-};
-
-/** Queue `shared` as the slot's next frame, superseding (releasing) the older one. */
-const replaceSlotPending = (slot: TargetSlot, shared: SharedImport): void => {
-  dropSlotPending(slot);
-  slot.pending = shared.retain();
+/** The values the bridge's reducers carry. */
+type BridgeValues = {
+  readonly timer: ReturnType<typeof setInterval>;
+  readonly frame: SharedTextureFrame;
+  readonly slot: TargetSlot;
+  readonly forward: ForwardSlot;
+  readonly shared: SharedImport;
 };
 
 const isLive = (slot: TargetSlot): boolean => !slot.target.isDestroyed();
 
-const isBusy = (slot: TargetSlot): boolean => slot.inFlight;
+const isBusy = (slot: TargetSlot): boolean => slot.delivery.phase === "sending";
+
+/**
+ * Where one received frame goes: nowhere (no new frame), released unimported
+ * (no live target), held (every live target busy), or imported once and
+ * fanned out to `live`.
+ */
+type FrameRoute =
+  | { readonly kind: "none" }
+  | { readonly kind: "untargeted"; readonly frame: SharedTextureFrame }
+  | { readonly kind: "held"; readonly frame: SharedTextureFrame }
+  | {
+      readonly kind: "fan-out";
+      readonly shared: SharedImport;
+      readonly live: readonly TargetSlot[];
+    };
+
+const NO_FRAME: FrameRoute = { kind: "none" };
 
 const INERT_FORWARD: FrameForward = { dispose: () => {}, active: false };
 
@@ -378,19 +398,10 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
   /** Every registered destination: the optional primary and each forward. */
   private readonly slots = new Set<TargetSlot>();
   private fpsCounter = new FpsCounter();
-  private _disposed = false;
-  private _started = false;
-  private _timer: ReturnType<typeof setInterval> | null = null;
-  private _consecutiveErrors = 0;
-  private _subscribed = false;
-  /**
-   * Push mode: newest native frame that arrived while EVERY live target was
-   * busy. Held unimported (nothing could send it yet); the first target to
-   * free up imports it for everyone.
-   */
-  private _pending: SharedTextureFrame | null = null;
+  /** The lifecycle. Only `_dispatch` assigns it. */
+  private _phase: ReceiverPhase<BridgeValues> = { phase: "idle", errors: 0 };
   private pollIntervalMs: number;
-  private mode: SharedTextureReceiveMode;
+  private readonly mode: SharedTextureReceiveMode;
 
   constructor(
     receiver: InstanceType<typeof TextureReceiver>,
@@ -404,57 +415,24 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
     this.pollIntervalMs = pollIntervalMs;
     this.mode = mode;
     if (target) {
-      this.slots.add({ kind: "primary", target, extraArgs, inFlight: false, pending: null });
+      this.slots.add({ kind: "primary", target, extraArgs, delivery: IDLE_SLOT });
     }
   }
 
   get isDisposed(): boolean {
-    return this._disposed;
+    return this._phase.phase === "disposed";
   }
 
   start(): void {
-    if (this._disposed || this._started) return;
-    this._started = true;
-    this._consecutiveErrors = 0;
-    this.fpsCounter.reset();
-    switch (this.mode) {
-      case "push":
-        this._startPush();
-        return;
-      case "poll":
-        this._startPolling();
-        return;
-      default: {
-        const _exhaustive: never = this.mode;
-        throw new Error(`unhandled receive mode: ${JSON.stringify(_exhaustive)}`);
-      }
-    }
+    this._dispatch({ kind: "start" });
   }
 
   stop(): void {
-    this._started = false;
-    this._stopPolling();
-    this._stopPush();
-    this._dropPending();
-    for (const slot of this.slots) {
-      dropSlotPending(slot);
-    }
+    this._dispatch({ kind: "stop" });
   }
 
   dispose(): void {
-    if (this._disposed) return;
-    this._disposed = true;
-    this.stop();
-    // Unhook every forward's "destroyed" listener before clearing — it sits
-    // on a caller-owned, possibly long-lived WebContents and would retain
-    // this disposed bridge forever.
-    for (const slot of this.slots) {
-      if (slot.kind === "forward") unhookDestroyedListener(slot);
-    }
-    this.slots.clear();
-    this.receiver.stop();
-    this.emit("disposed");
-    this.removeAllListeners();
+    this._dispatch({ kind: "dispose" });
   }
 
   [Symbol.dispose](): void {
@@ -462,15 +440,14 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
   }
 
   setFlipY(flip: boolean): void {
-    if (this._disposed) return;
-    this.receiver.setFlipY(flip);
+    this._dispatch({ kind: "set-flip-y", flip });
   }
 
   forwardFrames(target: WebContents, options?: FrameForwardOptions): FrameForward {
-    // Registering after dispose — or against a target whose "destroyed"
-    // event already fired — could never self-prune: refuse with an inert
-    // handle whose `active: false` makes the refusal visible.
-    if (this._disposed || target.isDestroyed()) return INERT_FORWARD;
+    // A target whose "destroyed" event already fired could never self-prune:
+    // refuse it with an inert handle whose `active: false` makes the refusal
+    // visible. A disposed receiver refuses through its reducer row below.
+    if (target.isDestroyed()) return INERT_FORWARD;
 
     // `slot` closes over itself via `onDestroyed` — safe: the closure only
     // runs once `target` fires "destroyed", long after the assignment.
@@ -483,15 +460,14 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
         this._removeSlot(slot);
       },
       lastStatus: null,
-      inFlight: false,
-      pending: null,
+      delivery: IDLE_SLOT,
     };
-    this.slots.add(slot);
-    target.once("destroyed", slot.onDestroyed);
+    this._dispatch({ kind: "add-target", forward: slot });
 
     // Membership is liveness; captured as a local because an object-literal
     // getter does not inherit the enclosing `this`.
     const slots = this.slots;
+    if (!slots.has(slot)) return INERT_FORWARD;
 
     return {
       dispose: () => {
@@ -505,62 +481,191 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
   }
 
   /**
+   * The driver: the only place the phase is assigned. The phase is assigned
+   * before any effect runs, so an effect that re-enters (an `"error"`
+   * listener calling `stop()` or `start()`, a follow-up event) sees it.
+   */
+  private _dispatch(event: ReceiverEvent<BridgeValues>): void {
+    const { next, effects } = reduceReceiver(this._phase, event);
+    this._phase = next;
+    for (const effect of effects) this._runEffect(effect);
+  }
+
+  /**
+   * `_dispatch` for native callbacks and the poll timer: a throw (an
+   * `"error"` emit with no listener) becomes a rejected promise instead of a
+   * throw into the caller.
+   */
+  private async _dispatchDetached(event: ReceiverEvent<BridgeValues>): Promise<void> {
+    this._dispatch(event);
+  }
+
+  private _runEffect(effect: ReceiverEffect<BridgeValues>): void {
+    switch (effect.kind) {
+      case "reset-fps":
+        this.fpsCounter.reset();
+        return;
+      case "open-source":
+        this._openSource();
+        return;
+      case "create-timer":
+        this._createTimer();
+        return;
+      case "clear-timer":
+        clearInterval(effect.timer);
+        return;
+      case "unsubscribe":
+        unsubscribeSharedTexture(this.receiver);
+        return;
+      case "release-handle":
+        releaseNativeHandle(effect.frame.handle);
+        return;
+      case "drop-queues":
+        for (const slot of this.slots) this._slotStep(slot, { kind: "drop" });
+        return;
+      case "poll":
+        this._poll();
+        return;
+      case "route-frame":
+        void this._routeFrame(effect.frame);
+        return;
+      case "count-fps":
+        this._countFPS(effect.shared);
+        return;
+      case "emit-error":
+        this.emit("error", effect.error);
+        return;
+      case "trip":
+        this._announceTrip(effect.error);
+        return;
+      case "advance-slot":
+        this._slotStep(effect.slot, { kind: "advance" });
+        return;
+      case "finish-slot":
+        this._slotStep(effect.slot, { kind: "finish" });
+        return;
+      case "add-target":
+        this.slots.add(effect.forward);
+        effect.forward.target.once("destroyed", effect.forward.onDestroyed);
+        return;
+      case "set-flip-y":
+        this.receiver.setFlipY(effect.flip);
+        return;
+      case "release-targets":
+        this._releaseTargets();
+        return;
+      case "stop-receiver":
+        this.receiver.stop();
+        return;
+      case "emit-disposed":
+        this.emit("disposed");
+        return;
+      case "remove-listeners":
+        this.removeAllListeners();
+        return;
+      default: {
+        const _exhaustive: never = effect;
+        throw new Error(`unhandled receiver effect: ${JSON.stringify(_exhaustive)}`);
+      }
+    }
+  }
+
+  /** Assign one slot's next phase, then run its effects. */
+  private _slotStep(slot: TargetSlot, event: SlotEvent<SharedImport>): void {
+    const { next, effects } = reduceSlot(slot.delivery, event);
+    slot.delivery = next;
+    for (const effect of effects) {
+      switch (effect.kind) {
+        case "send":
+          void this._deliverTo(slot, effect.shared);
+          break;
+        case "release":
+          effect.shared.release();
+          break;
+        default: {
+          const _exhaustive: never = effect;
+          throw new Error(`unhandled slot effect: ${JSON.stringify(_exhaustive)}`);
+        }
+      }
+    }
+  }
+
+  /**
+   * Unhook every forward's "destroyed" listener before clearing — it sits on
+   * a caller-owned, possibly long-lived WebContents and would retain this
+   * disposed bridge forever.
+   */
+  private _releaseTargets(): void {
+    for (const slot of this.slots) {
+      if (slot.kind === "forward") unhookDestroyedListener(slot);
+    }
+    this.slots.clear();
+  }
+
+  /**
    * Unregister one forward: drop its queued frame reference now. An in-flight
    * send still settles and releases its own reference; its outcome is not
    * reported because the slot is no longer registered.
    */
   private _removeSlot(slot: ForwardSlot): void {
     if (!this.slots.delete(slot)) return;
-    dropSlotPending(slot);
+    this._slotStep(slot, { kind: "drop" });
   }
 
-  private _startPolling(): void {
-    this._timer = setInterval(() => {
-      void this._tick();
+  /** The `open-source` effect: the mode's frame source, reported back as a follow-up event. */
+  private _openSource(): void {
+    switch (this.mode) {
+      case "push":
+        this._startPush();
+        return;
+      case "poll":
+        this._createTimer();
+        return;
+      default: {
+        const _exhaustive: never = this.mode;
+        throw new Error(`unhandled receive mode: ${JSON.stringify(_exhaustive)}`);
+      }
+    }
+  }
+
+  private _createTimer(): void {
+    const timer = setInterval(() => {
+      void this._dispatchDetached({ kind: "tick" });
     }, this.pollIntervalMs);
-  }
-
-  private _stopPolling(): void {
-    if (!this._timer) return;
-    clearInterval(this._timer);
-    this._timer = null;
+    this._dispatch({ kind: "timer-started", timer });
   }
 
   /**
    * Subscribe to native pushed frames — the single consumer of
    * `_subscribePush()`'s `Result`. A subscription failure (e.g. a native
-   * build without push support) is surfaced on `"error"` and the bridge
-   * falls back to polling so frames keep flowing.
+   * build without push support) becomes `subscribe-failed`, whose row starts
+   * the polling fallback and surfaces the error on `"error"`.
    */
   private _startPush(): void {
     this._subscribePush().match(
-      () => {
-        this._subscribed = true;
-      },
-      (error) => {
-        // Start the fallback before emitting: an unhandled "error" throws,
-        // and the bridge must not be left started-but-dead.
-        this._startPolling();
-        this.emit("error", error);
-      },
+      () => this._dispatch({ kind: "subscribed" }),
+      (error) => this._dispatch({ kind: "subscribe-failed", error }),
     );
   }
 
+  /**
+   * Native push callbacks (JS thread). A frame's handle is released exactly
+   * once: right after its import attempt (`_prepare`), or unimported when it
+   * is superseded, dropped, has no live target, or arrives after stop. A
+   * rejection (#220) — the addon dropped new sender frames and reports it
+   * once per state change — counts like a poll receive failure while
+   * running, with the native error as the `FrameReceiveError` cause.
+   */
   private _subscribePush(): Result<void, FrameReceiveError> {
-    return safeSubscribeSharedTexture(this.receiver, (frame) => this._onPushedFrame(frame));
-  }
-
-  private _stopPush(): void {
-    if (!this._subscribed) return;
-    this._subscribed = false;
-    unsubscribeSharedTexture(this.receiver);
-  }
-
-  /** Release the handle of the held (unimported) native frame, if any. */
-  private _dropPending(): void {
-    if (!this._pending) return;
-    releaseNativeHandle(this._pending.handle);
-    this._pending = null;
+    return safeSubscribeSharedTexture(
+      this.receiver,
+      (frame) => void this._dispatchDetached({ kind: "frame-pushed", frame }),
+      (error) =>
+        void this._dispatchDetached({
+          kind: "push-rejected",
+          error: new FrameReceiveError(error.message, { cause: error }),
+        }),
+    );
   }
 
   /** Live targets — registered and not destroyed. */
@@ -569,45 +674,88 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
   }
 
   /**
-   * Native push callback (JS thread). Every handle is released exactly once
-   * via `releaseNativeHandle` — right after its import attempt (`_prepare`),
-   * or unimported when it is superseded, dropped, has no live target, or
-   * arrives after stop.
+   * The `poll` effect (one timer tick in Polling) — the single consumer of
+   * `_receiveFrame()`'s `Result`.
+   *
+   * Drop-latest: if every live target's send is still in flight, there is no
+   * native receive at all. That keeps imported-texture references bounded
+   * and prevents frame pile-up when renderers are slow.
+   *
+   * The receive and the routing chain into one `Result` and are matched once:
+   * a receive failure counts toward the breaker, an import failure is a
+   * frame-level error (forward statuses first).
    */
-  private _onPushedFrame(frame: SharedTextureFrame): void {
-    if (this._disposed || !this._started) {
-      releaseNativeHandle(frame.handle);
+  private _poll(): void {
+    const live = this._liveSlots();
+    if (live.length > 0 && live.every(isBusy)) return;
+    this._receiveFrame()
+      .andThen((frame) => (frame === null ? ok(NO_FRAME) : this._route(frame, live)))
+      .match(
+        (route) => this._take(route),
+        (error) => this._recordPollError(error, live),
+      );
+  }
+
+  private _recordPollError(
+    error: FrameReceiveError | UnsupportedPixelFormatError | TextureImportError,
+    live: readonly TargetSlot[],
+  ): void {
+    if (error instanceof FrameReceiveError) {
+      this._dispatch({ kind: "failed", error });
       return;
     }
-    void this._dispatchFrame(frame);
+    this._recordFrameError(error, live);
   }
 
   /**
-   * Route one received frame (push and poll share this path). Any older
-   * held frame is closed first: it must never be delivered after this one
-   * (#115). Then: no live target → close the handle without importing.
-   * Every live target busy → hold the frame unimported (latest-wins).
-   * Otherwise import once and fan out — the single consumer of `_prepare`'s
-   * `Result`.
+   * The `route-frame` effect for a pushed or held frame — the single
+   * consumer of `_route`'s `Result`.
    *
    * `async` only so an `"error"` emit with no listener becomes a rejected
-   * promise instead of a throw into the native callback, as before.
+   * promise instead of a throw into the caller.
    */
-  private async _dispatchFrame(frame: SharedTextureFrame): Promise<void> {
-    this._dropPending();
+  private async _routeFrame(frame: SharedTextureFrame): Promise<void> {
     const live = this._liveSlots();
-    if (live.length === 0) {
-      releaseNativeHandle(frame.handle);
-      return;
-    }
-    if (live.every(isBusy)) {
-      this._pending = frame;
-      return;
-    }
-    this._prepare(frame).match(
-      (imported) => this._fanOut(new SharedImport(imported), live),
+    this._route(frame, live).match(
+      (route) => this._take(route),
       (error) => this._recordFrameError(error, live),
     );
+  }
+
+  /**
+   * Decide where one received frame goes (push and poll share this): no live
+   * target → release it unimported; every live target busy → hold it
+   * unimported (latest-wins); otherwise import it once for `live`.
+   */
+  private _route(
+    frame: SharedTextureFrame,
+    live: readonly TargetSlot[],
+  ): Result<FrameRoute, UnsupportedPixelFormatError | TextureImportError> {
+    if (live.length === 0) return ok({ kind: "untargeted", frame });
+    if (live.every(isBusy)) return ok({ kind: "held", frame });
+    return this._prepare(frame).map(
+      (imported): FrameRoute => ({ kind: "fan-out", shared: new SharedImport(imported), live }),
+    );
+  }
+
+  private _take(route: FrameRoute): void {
+    switch (route.kind) {
+      case "none":
+        return;
+      case "untargeted":
+        releaseNativeHandle(route.frame.handle);
+        return;
+      case "held":
+        this._dispatch({ kind: "frame-held", frame: route.frame });
+        return;
+      case "fan-out":
+        this._fanOut(route.shared, route.live);
+        return;
+      default: {
+        const _exhaustive: never = route;
+        throw new Error(`unhandled frame route: ${JSON.stringify(_exhaustive)}`);
+      }
+    }
   }
 
   /**
@@ -618,23 +766,16 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
    */
   private _fanOut(shared: SharedImport, live: readonly TargetSlot[]): void {
     for (const slot of live) {
-      if (slot.inFlight) {
-        replaceSlotPending(slot, shared);
-        continue;
-      }
-      // Defensive: an idle target holds no queued frame (#165), but if one
-      // ever did, it must not be sent after this newer frame (#115).
-      dropSlotPending(slot);
-      void this._deliverTo(slot, shared.retain());
+      this._slotStep(slot, { kind: "offer", shared: shared.retain() });
     }
     shared.release();
   }
 
   /**
    * A frame-level failure (unsupported pixel format, import throw): reported
-   * to every live forward's `onStatus` as `import-failed`, then on `"error"`
-   * with circuit-breaker accounting as before. Statuses go first because an
-   * `"error"` emit with no listener throws.
+   * to every live forward's `onStatus` as `import-failed`, then counted and
+   * emitted on `"error"`. Statuses go first because an `"error"` emit with no
+   * listener throws.
    */
   private _recordFrameError(
     error: UnsupportedPixelFormatError | TextureImportError,
@@ -644,68 +785,37 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
       if (slot.kind === "forward")
         this._settleForward(slot, { reason: "import-failed", cause: error });
     }
-    this._recordTickError(error);
+    this._dispatch({ kind: "failed", error });
   }
 
   /**
    * Send one frame to one target and consume the outcome. Owns one
    * reference on `shared` for the duration of the send and releases it on
-   * every outcome — including after dispose. Then hands the now-idle target
-   * its next frame (latest-wins).
+   * every outcome — including after dispose. The slot stays `sending` (its
+   * queued frame with it) until `send-settled`, so a stop, trip or
+   * unregister during the settle still finds and drops that queue.
    *
    * Releasing the import and consuming the outcome can both throw (a native
    * release failure; `"error"` / `"fps"` listeners, or an `"error"` emit with
    * no listener). Each step runs even when an earlier one threw: a throwing
    * release does not hide the outcome from FPS / the breaker / `onStatus`
-   * (#175), and the hand-off still runs, so the target's queued frame is not
-   * stranded (#171). The throw still rejects this call (#165) — one throw as
-   * is, two as an `AggregateError` of `[release, settle]`.
-   * `_deliverNext` does nothing once disposed, so it is safe after dispose.
+   * (#175), and `send-settled` still runs, so the target's queued frame is
+   * not stranded (#171). The throw still rejects this call (#165) — one
+   * throw as is, two as an `AggregateError` of `[release, settle]`.
    */
   private async _deliverTo(slot: TargetSlot, shared: SharedImport): Promise<void> {
-    slot.inFlight = true;
     const sent = await this._send(slot, shared.imported);
-    slot.inFlight = false;
-
     try {
-      runEach([
-        () => shared.release(),
-        () => {
-          if (this._disposed) return;
-          this._settleSend(slot, shared, sent);
-        },
-      ]);
+      runEach([() => shared.release(), () => this._settleSend(slot, shared, sent)]);
     } finally {
-      this._deliverNext(slot);
+      this._dispatch({ kind: "send-settled", slot });
     }
-  }
-
-  /**
-   * After a target's send settles: a held native frame is newer than
-   * anything queued, so it is imported and fanned out to every idle target;
-   * otherwise the target's own queued frame goes next. Nothing is sent once
-   * the receiver has been stopped or the slot unregistered.
-   */
-  private _deliverNext(slot: TargetSlot): void {
-    if (this._disposed || !this._started) return;
-    const held = this._pending;
-    if (held) {
-      this._pending = null;
-      // The held frame is newer than this slot's queued one; drop it now so
-      // it does not outlive a failed import of the held frame.
-      dropSlotPending(slot);
-      void this._dispatchFrame(held);
-      return;
-    }
-    const next = slot.pending;
-    if (!next || !this.slots.has(slot)) return;
-    slot.pending = null;
-    void this._deliverTo(slot, next);
   }
 
   /**
    * Consume one send's `Result` — the single place a send outcome becomes
-   * FPS / breaker / `"error"` (primary) or `onStatus` (forward) bookkeeping.
+   * a `delivered` / `failed` event (primary) or `onStatus` (forward). Once
+   * disposed, the reducer ignores both events and no forward is registered.
    */
   private _settleSend(
     slot: TargetSlot,
@@ -716,10 +826,10 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
       (result) => {
         switch (result) {
           case "delivered":
-            // Forward status first: `_recordDelivered` emits `"fps"`, and a
+            // Forward status first: `delivered` emits `"fps"`, and a
             // throwing listener must not swallow the recovery (#169).
             if (slot.kind === "forward") this._settleForward(slot, undefined);
-            this._recordDelivered(shared);
+            this._dispatch({ kind: "delivered", shared });
             return;
           case "skipped":
             // Not a failure (destroyed target / no mainFrame). Neither counts
@@ -735,7 +845,7 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
       (error) => {
         switch (slot.kind) {
           case "primary":
-            this._recordTickError(error);
+            this._dispatch({ kind: "failed", error });
             return;
           case "forward":
             this._settleForward(slot, { reason: "send-failed", cause: error });
@@ -749,13 +859,8 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
     );
   }
 
-  /**
-   * A send resolved: reset the consecutive-error counter and tick FPS once
-   * per frame (the first target to receive it), however many targets there
-   * are.
-   */
-  private _recordDelivered(shared: SharedImport): void {
-    this._consecutiveErrors = 0;
+  /** The `count-fps` effect: tick FPS once per frame (the first target to receive it). */
+  private _countFPS(shared: SharedImport): void {
     if (!shared.markDelivered()) return;
     const fps = this.fpsCounter.tick();
     if (fps !== null) this.emit("fps", fps);
@@ -777,13 +882,9 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
   }
 
   /**
-   * Count the error toward the circuit breaker, then emit it on `"error"`. If
-   * the consecutive count crosses `MAX_CONSECUTIVE_TICK_ERRORS`, the receiver
-   * is stopped and a final shutdown error follows. Counting comes first
-   * because an `"error"` emit with no listener throws, and the breaker must
-   * trip either way (#168). Does NOT call `dispose()` — releasing native
-   * resources is the caller's responsibility. Counts receive / prepare
-   * errors and primary-target send errors; forward failures never land here.
+   * The `trip` effect, the last of the edge to `tripped`: emit the failure
+   * that tripped the breaker, then announce `ReceiverStoppedError`. Does NOT
+   * dispose — releasing native resources is the caller's responsibility.
    *
    * If emitting the triggering error throws (a listener throws, or there is
    * no `"error"` listener), the shutdown error is still announced before the
@@ -791,15 +892,9 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
    *
    * A listener of the shutdown error may call `start()` before that emit
    * returns (the frame source plugins restart a stopped receiver when a
-   * connection rejoins, #176). So nothing may touch receiver state after the
-   * shutdown emit: anything done there would undo or race the restart.
+   * connection rejoins, #176), so nothing runs after it.
    */
-  private _recordTickError(error: Error): void {
-    const tripped = this._countTickError();
-    if (!tripped) {
-      this.emit("error", error);
-      return;
-    }
+  private _announceTrip(error: Error): void {
     try {
       this.emit("error", error);
     } catch (triggerThrow) {
@@ -825,50 +920,10 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
   }
 
   /**
-   * Bump the consecutive-error counter and, once it crosses the threshold,
-   * stop the receiver. Returns whether it tripped, so the caller can announce
-   * it after the error itself.
-   */
-  private _countTickError(): boolean {
-    this._consecutiveErrors += 1;
-    if (this._consecutiveErrors < MAX_CONSECUTIVE_TICK_ERRORS) return false;
-    this.stop();
-    return true;
-  }
-
-  /**
-   * One poll tick — the single consumer of `_receiveFrame()`'s `Result`.
-   *
-   * Drop-latest: if every live target's send is still in flight, this tick
-   * is a no-op (no native receive at all). That keeps imported-texture
-   * references bounded and prevents frame pile-up when renderers are slow.
-   *
-   * Receive errors are consumed synchronously (same-tick circuit-breaker
-   * accounting); the frame then goes through the same `_dispatchFrame` path
-   * as push mode.
-   */
-  private async _tick(): Promise<void> {
-    if (this._disposed) return;
-    const live = this._liveSlots();
-    if (live.length > 0 && live.every(isBusy)) return;
-
-    const frame = this._receiveFrame().match(
-      (value) => value,
-      (error) => {
-        this._recordTickError(error);
-        return null;
-      },
-    );
-    if (!frame) return;
-
-    await this._dispatchFrame(frame);
-  }
-
-  /**
    * Poll the native receiver once. Returns `Ok(frame | null)` on the success
    * channel — `null` means no new frame, not a failure — or the typed
    * `FrameReceiveError` on the `Err` side. A pure producer: consumption
-   * happens once, in `_tick`.
+   * happens once, in `_poll`.
    */
   private _receiveFrame(): Result<SharedTextureFrame | null, FrameReceiveError> {
     return safeReceiveSharedTexture(this.receiver);
@@ -911,8 +966,8 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
   /**
    * Send one imported texture to one target. Never releases `imported` —
    * the caller's {@link SharedImport} reference owns that. A destroyed
-   * target or missing mainFrame is `"skipped"`; disposal mid-send maps the
-   * rejection to `"skipped"` instead of an error, as before.
+   * target or missing mainFrame is `"skipped"`. A rejection after dispose
+   * is still an `Err`; the disposed rows ignore it.
    */
   private _send(
     slot: TargetSlot,
@@ -924,13 +979,7 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
     return ResultAsync.fromPromise(
       sendRetainedTexture(targetFrame, imported, slot.extraArgs),
       (cause) => new TextureDeliveryError(toError(cause).message, { cause }),
-    )
-      .map((): SendResult => "delivered")
-      .orElse((error) =>
-        this._disposed
-          ? okAsync<SendResult, TextureDeliveryError>("skipped")
-          : errAsync<SendResult, TextureDeliveryError>(error),
-      );
+    ).map((): SendResult => "delivered");
   }
 }
 
@@ -942,7 +991,7 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
  * - `"delivered"`: frame reached `sendSharedTexture` and resolved. Resets the
  *   circuit-breaker counter and ticks FPS (once per frame).
  * - `"skipped"`: an expected non-error path (target webContents destroyed, no
- *   mainFrame, disposed mid-send). Neither counts nor resets.
+ *   mainFrame). Neither counts nor resets.
  */
 type SendResult = "delivered" | "skipped";
 
@@ -954,7 +1003,7 @@ type SendResult = "delivered" | "skipped";
  * `pollIntervalMs` (`mode: "poll"`) — and delivers each frame as a GPU-shared
  * texture to `options.target`'s renderer and to every target registered with
  * `forwardFrames()`, importing each frame once. The renderer must register a
- * handler via `bindSharedTextureReceiver(sharedTexture).consume()` from
+ * handler via `bindSharedTextureReceiver(sharedTexture, { registry }).consume()` from
  * `@napolab/texture-bridge-renderer/client`.
  *
  * @throws {TypeError} `pollIntervalMs` was passed and is not a positive

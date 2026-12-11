@@ -70,10 +70,15 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
+      # Installs the toolchain pinned in rust-toolchain.toml, plus this job's
+      # target (bash so $TARGET is the env var on the Windows runner too).
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
 
       # macOS: Build Syphon.framework from source
       - name: Build Syphon.framework
@@ -128,7 +133,8 @@ jobs:
           path: packages/native/index.*.node
           if-no-files-found: error
 
-      # Upload napi-rs generated loader (index.js + index.d.ts) from one build
+      # Upload napi-rs generated loader (index.js + native.d.ts) from one build.
+      # index.d.ts is hand-written and committed, so it is not uploaded.
       # These are platform-independent so we only need them once
       - name: Upload JS loader
         if: matrix.name == 'darwin-arm64'
@@ -137,7 +143,7 @@ jobs:
           name: js-loader
           path: |
             packages/native/index.js
-            packages/native/index.d.ts
+            packages/native/native.d.ts
           if-no-files-found: error
 
       # macOS: Upload Syphon.framework for bundling in platform packages
@@ -188,10 +194,10 @@ jobs:
         with:
           path: packages/native/artifacts
 
-      # Copy napi-rs generated loader files (index.js + index.d.ts) to package root
+      # Copy napi-rs generated loader files (index.js + native.d.ts) to package root
       - name: Copy JS loader
         working-directory: packages/native
-        run: cp artifacts/js-loader/index.js artifacts/js-loader/index.d.ts .
+        run: cp artifacts/js-loader/index.js artifacts/js-loader/native.d.ts .
 
       # Generate npm/ platform dirs, then move .node binaries into them
       - name: Create platform package dirs

@@ -11,6 +11,14 @@ jobs:
   macos-native-smoke:
     runs-on: macos-15
     name: macOS Native Smoke
+    # The bench build below only checks that the criterion benches compile and
+    # link. The release profile's fat LTO made that step take ~30-40s (each bench
+    # binary is LTO-linked); without it the warm step takes ~12s (macOS) / ~18s
+    # (Windows), mostly the crate and build.rs. Job-level so
+    # rust-cache hashes it into its key and caches the matching dependency
+    # builds. Local `cargo bench` and the pre-push A/B keep LTO.
+    env:
+      CARGO_PROFILE_BENCH_LTO: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -24,11 +32,8 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-
-        with:
-
-          toolchain: stable
+      # Installs the toolchain pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
 
       # cargo test, cargo bench --no-run and the release addon build each
       # compile from scratch (~60s + ~55s + ~15s per job); reuse target/ and
@@ -68,12 +73,50 @@ jobs:
       - name: Native cargo tests
         run: cargo test --manifest-path packages/native/Cargo.toml
 
-      # Compiles and links the criterion benches (pre-push A/B) without running them.
+      # Compiles and links the criterion benches (pre-push A/B) without running them (the next step runs them).
       - name: Native bench build
         run: cargo bench --no-run --manifest-path packages/native/Cargo.toml
 
+      # Starts each bench executable and runs every benchmark body once
+      # (criterion's --test mode, no measuring), reusing the binaries built
+      # above. Catches what --no-run cannot: a bench that fails to load its
+      # native libraries (rpath / framework / DLL) or fails at Syphon/Spout
+      # init. A few seconds on the runners (about 1s locally).
+      - name: Native bench run (one iteration each)
+        run: cargo bench --manifest-path packages/native/Cargo.toml -- --test
+
+      # Checks tests and benches with the crate's declared rust-version; ci.yml
+      # only cross-checks the library from ubuntu (#294). The target dir is
+      # outside target/ so rust-cache does not also store this toolchain's build.
+      - name: Native check with rust-version
+        shell: bash
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' packages/native/Cargo.toml)
+          if [ -z "$msrv" ]; then
+            echo "::error file=packages/native/Cargo.toml::no rust-version found"
+            exit 1
+          fi
+          rustup toolchain install "$msrv" --profile minimal
+          CARGO_TARGET_DIR="$RUNNER_TEMP/msrv-target" cargo "+$msrv" check --locked --all-targets --manifest-path packages/native/Cargo.toml
+
       - name: Build native addon
         run: pnpm build:native
+
+      # Loads the addon built above. REQUIRE_NATIVE_ADDON makes a missing
+      # build fail instead of skipping the suite.
+      - name: Native addon tests
+        run: pnpm exec vitest run --project native
+        env:
+          REQUIRE_NATIVE_ADDON: "1"
+
+      # `napi build --dts` rewrote native.d.ts from the Rust doc comments. No
+      # #[napi] export is OS-gated, so the macOS output is the committed file.
+      - name: Check native typings are up to date
+        run: |
+          if ! git diff --exit-code -- packages/native/native.d.ts; then
+            echo "::error file=packages/native/native.d.ts::native.d.ts is stale. Run pnpm build:native on macOS and commit packages/native/native.d.ts."
+            exit 1
+          fi
 
       - name: Example typecheck
         run: pnpm --filter @napolab/texture-bridge-example typecheck
@@ -93,6 +136,14 @@ jobs:
   windows-native-smoke:
     runs-on: windows-latest
     name: Windows Native Smoke
+    # The bench build below only checks that the criterion benches compile and
+    # link. The release profile's fat LTO made that step take ~30-40s (each bench
+    # binary is LTO-linked); without it the warm step takes ~12s (macOS) / ~18s
+    # (Windows), mostly the crate and build.rs. Job-level so
+    # rust-cache hashes it into its key and caches the matching dependency
+    # builds. Local `cargo bench` and the pre-push A/B keep LTO.
+    env:
+      CARGO_PROFILE_BENCH_LTO: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -105,11 +156,8 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-
-        with:
-
-          toolchain: stable
+      # Installs the toolchain pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
 
       # cargo test, cargo bench --no-run and the release addon build each
       # compile from scratch (~60s + ~55s + ~15s per job); reuse target/ and
@@ -139,15 +187,70 @@ jobs:
       - name: Build core and renderer (types needed by example)
         run: pnpm build:core && pnpm build:renderer
 
+      # The MSAA resolve tests (#219) skip on a device that cannot share a
+      # multisampled texture; here a skip must fail so a green run proves
+      # they ran. --nocapture keeps their output in the log.
       - name: Native cargo tests
-        run: cargo test --manifest-path packages/native/Cargo.toml
+        env:
+          ETB_REQUIRE_MSAA_TESTS: "1"
+        run: cargo test --manifest-path packages/native/Cargo.toml -- --nocapture
 
-      # Compiles and links the criterion benches (pre-push A/B) without running them.
+      # Compiles and links the criterion benches (pre-push A/B) without running them (the next step runs them).
       - name: Native bench build
         run: cargo bench --no-run --manifest-path packages/native/Cargo.toml
 
+      # Starts each bench executable and runs every benchmark body once
+      # (criterion's --test mode, no measuring), reusing the binaries built
+      # above. Catches what --no-run cannot: a bench that fails to load its
+      # native libraries (rpath / framework / DLL) or fails at Syphon/Spout
+      # init. A few seconds on the runners (about 1s locally).
+      - name: Native bench run (one iteration each)
+        run: cargo bench --manifest-path packages/native/Cargo.toml -- --test
+
+      # Checks tests and benches with the crate's declared rust-version; ci.yml
+      # only cross-checks the library from ubuntu (#294). The target dir is
+      # outside target/ so rust-cache does not also store this toolchain's build.
+      - name: Native check with rust-version
+        shell: bash
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' packages/native/Cargo.toml)
+          if [ -z "$msrv" ]; then
+            echo "::error file=packages/native/Cargo.toml::no rust-version found"
+            exit 1
+          fi
+          rustup toolchain install "$msrv" --profile minimal
+          CARGO_TARGET_DIR="$RUNNER_TEMP/msrv-target" cargo "+$msrv" check --locked --all-targets --manifest-path packages/native/Cargo.toml
+
       - name: Build native addon
         run: pnpm build:native
+
+      # The addon must carry its own Common-Controls v6 manifest at resource
+      # ID 2 (#306): Spout imports comctl32 v6 ordinals, and only a DLL's
+      # embedded ID 2 manifest is used to resolve its static imports.
+      - name: Check embedded addon manifest
+        shell: pwsh
+        run: |
+          $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $mt) { throw "mt.exe was not found in the Windows SDK" }
+          $out = Join-Path $env:RUNNER_TEMP "addon.manifest"
+          & $mt.FullName -nologo "-inputresource:packages\native\index.win32-x64-msvc.node;#2" "-out:$out"
+          if ($LASTEXITCODE -ne 0) { throw "index.win32-x64-msvc.node has no manifest at resource ID 2" }
+          Get-Content $out
+          if (-not (Select-String -Path $out -Pattern "Microsoft.Windows.Common-Controls" -Quiet)) {
+            throw "the embedded manifest does not depend on Common-Controls v6"
+          }
+
+      # Electron's exe manifest already activates Common-Controls v6, so the
+      # example run cannot catch #306. Plain node.exe does not.
+      - name: Load addon in plain Node
+        run: node -e "const m = require('./packages/native'); if (typeof m.TextureSender !== 'function') throw new Error('TextureSender missing'); console.log(Object.keys(m).join(', '))"
+
+      # Loads the addon built above. REQUIRE_NATIVE_ADDON makes a missing
+      # build fail instead of skipping the suite.
+      - name: Native addon tests
+        run: pnpm exec vitest run --project native
+        env:
+          REQUIRE_NATIVE_ADDON: "1"
 
       - name: Example typecheck
         run: pnpm --filter @napolab/texture-bridge-example typecheck
