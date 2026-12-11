@@ -112,7 +112,7 @@ In Rust, layer 1 is an `enum` whose variants carry their data, and layer 2
 is a `match` on the `(phase, event)` pair. The state moves into the reducer,
 and the next state moves out.
 
-**List every pair, with no `_` or catch-all binding.** A `match` without
+**List every pair, with no `_` in place of a whole phase or event, and no catch-all binding.** A `match` without
 `_` is checked by the compiler: a forgotten pair fails to build with
 `E0004 non-exhaustive patterns`. A trailing `(phase, _) => (phase, vec![])`
 turns that check off, so a new `Event` variant silently becomes a no-op.
@@ -171,7 +171,9 @@ impl Phase {
     }
 }
 
+// in `impl Machine`
 fn dispatch(&mut self, event: Event) {
+    // If `reduce` panics, the machine is left `Released`; `Drop` is the safety net (see below).
     let phase = std::mem::replace(&mut self.phase, Phase::Released);
     let (next, effects) = reduce(phase, event);
     self.phase = next;
@@ -193,7 +195,9 @@ fn run_effect(phase: &mut Phase, effect: Effect) {
 
 **An effect that uses a resource the next phase keeps** (`Start` on the
 receiver that `Receiving` now owns) cannot carry the resource, because the
-phase owns it. The driver may reach it in exactly one way:
+phase owns it. This is the one driver-side read of the phase that the
+"no guard reads the state outside the reducer" rule allows: it locates the
+resource and decides nothing. The driver may reach it in exactly one way:
 
 - through **one exhaustive accessor** on the phase (`receiver_mut`), with an
   `expect` whose message states the reducer's guarantee;
@@ -401,7 +405,8 @@ interface. Genovese uses it this way: `defineTranscodeTarget`,
 - **The Quint spec** uses the same names as the code:
   - one sum-type constructor per variant, for example
     `type Phase = Idle | Receiving(Set[int]) | Released`
-  - one action per transition definition (or reducer case), named after it
+  - one action per transition definition (or reducer arm), named after it; an
+    or-pattern arm may stay one action
   - effects recorded as ghost state, so invariants such as "`start` happens
     exactly once per receiver" can be stated directly
 
@@ -421,7 +426,7 @@ interface. Genovese uses it this way: `defineTranscodeTarget`,
 | a driver that ignores unmatched events by kind (`isLateEvent`) | an explicit no-op row for each legal late event; unmatched → throw |
 | a local `for` loop over `TRANSITIONS` | the shared `createRunner` |
 | Rust: `(phase, _) => (phase, vec![])` at the end of the reducer | one arm per legal no-op; list event variants with `\|`, never `_` |
-| Rust: `inner: Option<A>` next to `push: Option<B>` | one enum: `Polling { inner } \| Pushing { inner, push } \| Disposed` |
+| Rust: `inner: Option<A>` next to `push: Option<B>` | one enum: `Polling { native } \| Pushing { native, tsfn } \| Disposed` |
 | Rust: relying on struct field drop order for an FFI release | effects in order (`AbortTsfn(tsfn)`, then `ReleaseNative(native)`) |
 | Rust: routes for edges that one crate owns | a single exhaustive `match` (compile-time coverage) |
 | Rust: a route that returns `Err(())` or panics on a non-matching input | `let Pattern = input else { return Err(input) };` (hand ownership back) |
