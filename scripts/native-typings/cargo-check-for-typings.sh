@@ -7,7 +7,9 @@
 # before type checking, so `cargo check --lib` is enough to fill
 # TYPE_DEF_TMP_PATH. The definitions do not depend on the target: no
 # `#[napi]` export is behind `#[cfg(target_os)]`, and a Linux and a macOS
-# expansion produce the same lines.
+# expansion produce the same lines. check-napi-cfg.mts enforces that rule
+# (run by `pnpm lint` and before generation in CI; see
+# .claude/rules/native-napi-exports.md).
 #
 # The crate does not type-check on Linux (the platform modules are mac/win
 # only), so a failing `cargo check` is reported but not fatal. What gates the
