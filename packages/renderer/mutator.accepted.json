@@ -12,8 +12,8 @@
     "where": "src/shared-texture-receiver.ts:655:9 this._disposed || !this._started -> (this._disposed && !this._started)"
   },
   "150woxxqnjd": {
-    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/shared-texture-receiver.ts:421:25 `unhandled receive mode: ${JSON.stringify(_exhaustive)}` -> ``"
+    "reason": "start()'s never default for this.mode: createSharedTextureReceiver rejects any mode other than push / poll with a TypeError before it constructs the (unexported) bridge, and the constructor is the only write to this.mode, so no input reaches it",
+    "where": "src/shared-texture-receiver.ts:429:25 `unhandled receive mode: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "162mzdnhnzr": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
@@ -28,8 +28,8 @@
     "where": "src/preview-manager.ts:104:18 false -> true"
   },
   "1bv9vm8o4yd": {
-    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/shared-texture-receiver.ts:419:16 { const _exhaustive: never = this.mode; throw new Error(`un… -> {}"
+    "reason": "start()'s never default for this.mode: createSharedTextureReceiver rejects any mode other than push / poll with a TypeError before it constructs the (unexported) bridge, and the constructor is the only write to this.mode, so no input reaches it",
+    "where": "src/shared-texture-receiver.ts:427:16 { const _exhaustive: never = this.mode; throw new Error(`un… -> {}"
   },
   "1c23q39d1at": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
