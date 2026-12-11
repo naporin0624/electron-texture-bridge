@@ -22,10 +22,23 @@ export type ForwardDefect =
 const toCauseError = (value: unknown): Error =>
   value instanceof Error ? value : new Error(`${value}`, { cause: value });
 
-const safeImportSharedTexture = Result.fromThrowable(
-  (textureInfo: TextureInfo) => sharedTexture.importSharedTexture({ textureInfo }),
-  toCauseError,
-);
+/**
+ * Import a paint frame's shared texture. Throws whatever Electron throws.
+ *
+ * The one place the import call lives: `forwardSharedTexture` below and the
+ * renderer package's shared-texture receiver and preview manager each wrap it
+ * with their own `Result.fromThrowable` and error mapping, bound once at
+ * module scope. Kept throwing on purpose so no `Result` crosses the package
+ * boundary.
+ *
+ * @internal
+ */
+export const importTexture = (
+  textureInfo: Electron.SharedTextureImportTextureInfo,
+): ReturnType<typeof sharedTexture.importSharedTexture> =>
+  sharedTexture.importSharedTexture({ textureInfo });
+
+const safeImportSharedTexture = Result.fromThrowable(importTexture, toCauseError);
 
 /**
  * Deliver an imported shared texture to a frame, releasing the import in all
