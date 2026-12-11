@@ -13,8 +13,11 @@ const getPrimaryDisplayMock = vi.fn(() => ({ scaleFactor: 1 }));
 // args, so the `options !== undefined` guard keeps those unaffected.
 const constructedWindowOptions: Electron.BrowserWindowConstructorOptions[] = [];
 
+// Lets a test flip `app.isReady()` to exercise the not-ready guard.
+const appState = { ready: true };
+
 vi.mock("electron", () => ({
-  app: { isReady: () => true },
+  app: { isReady: () => appState.ready },
   BrowserWindow: class MockBrowserWindow {
     setSize = vi.fn();
     webContents = { on: vi.fn(), setFrameRate: vi.fn() };
@@ -83,13 +86,14 @@ import { TextureSender, sendTextureFromPaintEvent } from "@napolab/texture-bridg
 import type { PaintDefect, PaintTexture } from "@napolab/texture-bridge-core";
 import type { ForwardDefect } from "@napolab/texture-bridge-core/electron";
 import type { ForwardStatus, ForwardStatusEvent, TextureBridgeOptions } from "../types";
-import type { PreviewManager } from "../preview-manager";
+import { PreviewManager } from "../preview-manager";
 
 // Module-scope so both `TextureBridgeImpl.handlePaint — frameDropped` and
 // `TextureBridgeImpl.forwardFrames` describe blocks can drive the same mock.
 const sendMock = vi.mocked(sendTextureFromPaintEvent);
 
 afterEach(() => {
+  appState.ready = true;
   getPrimaryDisplayMock.mockReturnValue({ scaleFactor: 1 });
   senderCtorBehavior.throwsRemaining = 0;
   senderCtorArgs.length = 0;
@@ -1218,5 +1222,160 @@ describe("TextureBridgeImpl.forwardFrames — status observability", () => {
     bridge.dispose();
 
     expect(bridge.forwardFrames(makeWebContentsStub("b")).active).toBe(false);
+  });
+});
+
+describe("createTextureBridgeWith — startup", () => {
+  type MockWindow = InstanceType<typeof BrowserWindow>;
+
+  const makeDeps = () => {
+    const windows: MockWindow[] = [];
+    const senders: InstanceType<typeof TextureSender>[] = [];
+    const createWindow = vi.fn((options: Electron.BrowserWindowConstructorOptions) => {
+      const win = new BrowserWindow(options);
+      windows.push(win);
+      return win;
+    });
+    const createSender = vi.fn((name: string, width: number, height: number) => {
+      const sender = new TextureSender(name, width, height);
+      senders.push(sender);
+      return sender;
+    });
+    return { windows, senders, deps: { createWindow, createSender } };
+  };
+
+  it("rejects when called before app.whenReady()", async () => {
+    appState.ready = false;
+    const { deps } = makeDeps();
+
+    await expect(createTextureBridgeWith(deps)(baseOpts)).rejects.toThrow("app.whenReady()");
+    expect(deps.createWindow).not.toHaveBeenCalled();
+  });
+
+  it("loads http(s):// and file:// URLs with loadURL", async () => {
+    for (const rendererUrl of [
+      "http://localhost:5173/",
+      "https://example.com/",
+      "file:///r.html",
+    ]) {
+      const { windows, deps } = makeDeps();
+      await createTextureBridgeWith(deps)({ ...baseOpts, rendererUrl });
+      const [win] = windows;
+      expect(win?.loadURL).toHaveBeenCalledWith(rendererUrl);
+      expect(win?.loadFile).not.toHaveBeenCalled();
+    }
+  });
+
+  it("loads a plain path with loadFile", async () => {
+    const { windows, deps } = makeDeps();
+    await createTextureBridgeWith(deps)({ ...baseOpts, rendererUrl: "dist/renderer/index.html" });
+    const [win] = windows;
+    expect(win?.loadFile).toHaveBeenCalledWith("dist/renderer/index.html");
+    expect(win?.loadURL).not.toHaveBeenCalled();
+  });
+
+  it("emits ready only after the renderer has loaded", async () => {
+    const { windows, deps } = makeDeps();
+    const ready = vi.fn();
+    const loaded = vi.fn();
+    deps.createWindow.mockImplementation((options) => {
+      const win = new BrowserWindow(options);
+      vi.mocked(win.loadURL).mockImplementation(async () => {
+        await Promise.resolve();
+        loaded();
+      });
+      windows.push(win);
+      return win;
+    });
+    // "ready" fires before the promise resolves, so listen through the prototype.
+    const emitSpy = vi.spyOn(TextureBridgeImpl.prototype, "emit");
+    emitSpy.mockImplementation(function (this: TextureBridgeImpl, event, ...args) {
+      if (event === "ready") ready();
+      return EventEmitter.prototype.emit.call(this, event, ...args);
+    });
+    try {
+      await createTextureBridgeWith(deps)(baseOpts);
+    } finally {
+      emitSpy.mockRestore();
+    }
+
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(loaded.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+      ready.mock.invocationCallOrder[0] ?? 0,
+    );
+  });
+
+  it("sets the frame rate, defaulting to 60", async () => {
+    const first = makeDeps();
+    await createTextureBridgeWith(first.deps)(baseOpts);
+    expect(first.windows[0]?.webContents.setFrameRate).toHaveBeenCalledWith(60);
+
+    const second = makeDeps();
+    await createTextureBridgeWith(second.deps)({ ...baseOpts, frameRate: 30 });
+    expect(second.windows[0]?.webContents.setFrameRate).toHaveBeenCalledWith(30);
+  });
+
+  it("subscribes to paint on the render window", async () => {
+    const { windows, deps } = makeDeps();
+    await createTextureBridgeWith(deps)(baseOpts);
+    expect(windows[0]?.webContents.on).toHaveBeenCalledWith("paint", expect.any(Function));
+  });
+
+  it("destroys the window and stops the sender when the renderer fails to load, then rejects", async () => {
+    const { windows, senders, deps } = makeDeps();
+    deps.createWindow.mockImplementation((options) => {
+      const win = new BrowserWindow(options);
+      vi.mocked(win.loadURL).mockRejectedValue(new Error("ERR_CONNECTION_REFUSED"));
+      windows.push(win);
+      return win;
+    });
+
+    await expect(createTextureBridgeWith(deps)(baseOpts)).rejects.toThrow("ERR_CONNECTION_REFUSED");
+
+    expect(windows[0]?.destroy).toHaveBeenCalledTimes(1);
+    expect(senders[0]?.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("destroys the window and stops the sender when loadFile rejects", async () => {
+    const { windows, senders, deps } = makeDeps();
+    deps.createWindow.mockImplementation((options) => {
+      const win = new BrowserWindow(options);
+      vi.mocked(win.loadFile).mockRejectedValue(new Error("ENOENT"));
+      windows.push(win);
+      return win;
+    });
+
+    await expect(
+      createTextureBridgeWith(deps)({ ...baseOpts, rendererUrl: "missing.html" }),
+    ).rejects.toThrow("ENOENT");
+
+    expect(windows[0]?.destroy).toHaveBeenCalledTimes(1);
+    expect(senders[0]?.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the preview and disposes it when the renderer fails to load", async () => {
+    const open = vi.spyOn(PreviewManager.prototype, "open").mockImplementation(() => undefined);
+    const dispose = vi
+      .spyOn(PreviewManager.prototype, "dispose")
+      .mockImplementation(() => undefined);
+    try {
+      const { windows, deps } = makeDeps();
+      deps.createWindow.mockImplementation((options) => {
+        const win = new BrowserWindow(options);
+        vi.mocked(win.loadURL).mockRejectedValue(new Error("ERR_FAILED"));
+        windows.push(win);
+        return win;
+      });
+
+      await expect(
+        createTextureBridgeWith(deps)({ ...baseOpts, preview: { enabled: true } }),
+      ).rejects.toThrow("ERR_FAILED");
+
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      open.mockRestore();
+      dispose.mockRestore();
+    }
   });
 });
