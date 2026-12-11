@@ -1,0 +1,2 @@
+refs=$(cat)
+printf '%s\n' "$refs" | pnpm -s bench:push || exit 1

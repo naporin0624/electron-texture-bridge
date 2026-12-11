@@ -6,5 +6,7 @@ import { defineConfig } from "@mizchi/mutator";
 // Vitest test executes it.
 export default defineConfig({
   include: ["src/**/*.ts"],
+  // *.bench.ts runs only under `vitest bench`, so no test reaches its mutants.
+  exclude: ["src/**/*.bench.ts"],
   reporters: ["text", "html"],
 });
