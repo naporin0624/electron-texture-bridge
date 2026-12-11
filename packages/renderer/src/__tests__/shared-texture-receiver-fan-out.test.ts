@@ -346,6 +346,31 @@ describe("SharedTextureReceiverBridge.forwardFrames (fan-out)", () => {
     bridge.dispose();
   });
 
+  it("closes the held frame when a newer frame arrives with no live target", async () => {
+    const a = makeTarget();
+    const bridge = createSharedTextureReceiver({ senderName: "test", mode: "push" });
+    const forward = bridge.forwardFrames(a.webContents);
+    bridge.start();
+    const push = capturedCallback();
+
+    const f1 = makeFrame(0x1);
+    const f2 = makeFrame(0x2);
+    const f3 = makeFrame(0x3);
+    push(f1); // a sends f1
+    push(f2); // a busy -> f2 held unimported
+    forward.dispose(); // no live target left
+    push(f3); // no live target -> f3 closed; the older f2 must not stay held
+    await flushPromises();
+
+    const closed = mockCloseNativeHandle.mock.calls.map(([handle]) => handle);
+    expect(closed).toContainEqual(f2.handle);
+    expect(closed).toContainEqual(f3.handle);
+
+    sendAt(sendsTo(a), 0).resolve();
+    await flushPromises();
+    bridge.dispose();
+  });
+
   it("drops the held frame once a newer frame is fanned out, so no target gets an older frame (#115)", async () => {
     const a = makeTarget();
     const b = makeTarget();
