@@ -1,0 +1,21 @@
+{
+  "name": "@napolab/texture-bridge-bench",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./ab-bench": "./src/ab-bench.ts",
+    "./ab-outcome": "./src/ab-outcome.ts",
+    "./fake-electron": "./src/fake-electron.ts",
+    "./fake-native": "./src/fake-native.ts"
+  },
+  "scripts": {
+    "typecheck": "tsgo --noEmit"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.9"
+  }
+}

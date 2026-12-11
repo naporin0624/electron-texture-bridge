@@ -67,16 +67,19 @@ module shared_texture_receiver {
   pure def with_pending(st: State, slot: str, f: int): State =
     { ...st, pending: st.pending.set(slot, f) }
 
-  // _dispatchFrame(frame) (all present slots are live targets)
+  // _dispatchFrame(frame) (all present slots are live targets).
+  // this._dropPending() runs first on every path, so an older held frame
+  // is never delivered after `f` (#115).
   pure def dispatch(st: State, f: int): State = {
-    val live = st.present
-    if (live.size() == 0) st // releaseNativeHandle
-    else if (live.forall(sl => st.inFlight.get(sl) != NONE))
-      // this._dropPending(); this._pending = frame
-      { ...st, held: f }
+    val cleared = { ...st, held: NONE }
+    val live = cleared.present
+    if (live.size() == 0) cleared // releaseNativeHandle
+    else if (live.forall(sl => cleared.inFlight.get(sl) != NONE))
+      // this._pending = frame
+      { ...cleared, held: f }
     else {
       // _prepare imported the frame: new SharedImport (refs = 1)
-      val imported = { ...st, refs: st.refs.put(f, 1) }
+      val imported = { ...cleared, refs: cleared.refs.put(f, 1) }
       val fanned = live.fold(imported, (acc, sl) => fanOutOne(acc, sl, f))
       release(fanned, f) // shared.release()
     }

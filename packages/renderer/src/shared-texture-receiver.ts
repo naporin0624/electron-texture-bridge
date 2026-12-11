@@ -555,9 +555,10 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
   }
 
   /**
-   * Route one received frame (push and poll share this path). No live
-   * target → close the handle without importing. Every live target busy →
-   * hold the frame unimported (latest-wins, older held frame closed).
+   * Route one received frame (push and poll share this path). Any older
+   * held frame is closed first: it must never be delivered after this one
+   * (#115). Then: no live target → close the handle without importing.
+   * Every live target busy → hold the frame unimported (latest-wins).
    * Otherwise import once and fan out — the single consumer of `_prepare`'s
    * `Result`.
    *
@@ -565,13 +566,13 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
    * promise instead of a throw into the native callback, as before.
    */
   private async _dispatchFrame(frame: SharedTextureFrame): Promise<void> {
+    this._dropPending();
     const live = this._liveSlots();
     if (live.length === 0) {
       releaseNativeHandle(frame.handle);
       return;
     }
     if (live.every(isBusy)) {
-      this._dropPending();
       this._pending = frame;
       return;
     }

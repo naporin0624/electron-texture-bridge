@@ -717,6 +717,20 @@ export const buildBrowserWindowOptions = (
   };
 };
 
+const isURLScheme = (rendererUrl: string): boolean =>
+  rendererUrl.startsWith("http://") ||
+  rendererUrl.startsWith("https://") ||
+  rendererUrl.startsWith("file://");
+
+/** Load `rendererUrl` as a URL when it has a scheme, otherwise as a file path. */
+const loadRenderer = async (renderWindow: BrowserWindow, rendererUrl: string): Promise<void> => {
+  if (isURLScheme(rendererUrl)) {
+    await renderWindow.loadURL(rendererUrl);
+    return;
+  }
+  await renderWindow.loadFile(rendererUrl);
+};
+
 /**
  * Create a fully-wired texture bridge: offscreen window, native sender,
  * optional preview, and FPS tracking.
@@ -728,7 +742,8 @@ export const buildBrowserWindowOptions = (
  * - called before `app.whenReady()`
  * - the native `TextureSender` cannot be constructed (name collision, device
  *   failure)
- * - `rendererUrl` fails to load
+ * - `rendererUrl` fails to load (the window, sender and preview created
+ *   so far are disposed before the promise rejects)
  *
  * Once the bridge exists, per-frame failures no longer reject or throw: they
  * arrive on `"error"` (`TextureSendError`) and `"frameDropped"`
@@ -783,14 +798,14 @@ export const createTextureBridgeWith =
     renderWindow.webContents.setFrameRate(frameRate);
 
     // ---- Load renderer URL ----
-    const isUrlScheme =
-      rendererUrl.startsWith("http://") ||
-      rendererUrl.startsWith("https://") ||
-      rendererUrl.startsWith("file://");
-    if (isUrlScheme) {
-      await renderWindow.loadURL(rendererUrl);
-    } else {
-      await renderWindow.loadFile(rendererUrl);
+    // The caller never receives the bridge when loading fails, so it has
+    // nothing to dispose(): tear down the window, sender and preview here
+    // before rethrowing, or they outlive the rejected promise.
+    try {
+      await loadRenderer(renderWindow, rendererUrl);
+    } catch (error) {
+      bridge.dispose();
+      throw error;
     }
 
     bridge.emit("ready");

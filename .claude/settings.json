@@ -1,1 +1,25 @@
-{}
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(gh pr merge*)",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/ci-pr-merged.sh\"",
+            "timeout": 30,
+            "statusMessage": "CI 関連 PR のマージか確認中..."
+          },
+          {
+            "type": "command",
+            "if": "Bash(gh pr merge*)",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pr-merged-cleanup.sh\"",
+            "timeout": 30,
+            "statusMessage": "マージ済み PR の片付けを確認中..."
+          }
+        ]
+      }
+    ]
+  }
+}

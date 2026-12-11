@@ -6,15 +6,22 @@
     "build:renderer": "pnpm --filter @napolab/texture-bridge-renderer run build",
     "build": "pnpm run build:native && pnpm run build:core && pnpm run build:renderer",
     "dev:example": "pnpm --filter @napolab/texture-bridge-example run dev",
-    "lint": "oxfmt --check --ignore-path .gitignore packages/*/src && oxlint packages/*/src",
-    "fmt": "oxfmt --write --ignore-path .gitignore packages/*/src",
-    "test": "pnpm -r --filter '!@napolab/texture-bridge' --filter '!@napolab/texture-bridge-example' run test",
-    "typecheck": "pnpm -r --filter '!@napolab/texture-bridge' run typecheck",
+    "lint": "oxfmt --check --ignore-path .gitignore packages/*/src scripts/bench vitest.config.ts && oxlint packages/*/src scripts/bench vitest.config.ts",
+    "fmt": "oxfmt --write --ignore-path .gitignore packages/*/src scripts/bench vitest.config.ts && oxlint --fix packages/*/src scripts/bench vitest.config.ts",
+    "test": "vitest run",
+    "mutation": "pnpm -r --filter '!@napolab/texture-bridge' --filter '!@napolab/texture-bridge-example' run mutation",
+    "typecheck": "pnpm -r --filter '!@napolab/texture-bridge' run typecheck && tsgo --noEmit -p scripts/bench/tsconfig.json",
     "prepare": "husky",
-    "spec:typecheck": "for f in specs/*.qnt; do quint typecheck \"$f\" || exit 1; done"
+    "spec:typecheck": "for f in specs/*.qnt; do quint typecheck \"$f\" || exit 1; done",
+    "bench": "vitest bench --project 'unit (bench)'",
+    "bench:push": "tsx scripts/bench/pre-push.mts"
   },
   "lint-staged": {
-    "packages/*/src/**/*.{ts,tsx}": [
+    "{packages/*/src,scripts/bench}/**/*.{ts,tsx,mts}": [
+      "oxfmt --check",
+      "oxlint"
+    ],
+    "vitest.config.ts": [
       "oxfmt --check",
       "oxlint"
     ]
@@ -29,11 +36,13 @@
   "license": "MIT",
   "devDependencies": {
     "@informalsystems/quint": "^0.35.0",
+    "@napolab/texture-bridge-bench": "workspace:*",
     "@typescript/native-preview": "7.0.0-dev.20260207.1",
     "husky": "^9.1.7",
     "lint-staged": "^16.2.7",
     "oxfmt": "^0.28.0",
     "oxlint": "^1.43.0",
-    "vitest": "^4.1.0"
+    "tsx": "^4.23.15",
+    "vitest": "^5.1.2"
   }
 }
