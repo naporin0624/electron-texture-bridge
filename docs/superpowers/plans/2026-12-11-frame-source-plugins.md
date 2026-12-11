@@ -218,3 +218,31 @@ packages/renderer/src/frame-source/
    - 起動した electron は必ず kill する
 2. review agent
 3. ready なら PR → CI → merge
+
+## 追加タスク（ユーザー確認済み：2026-12-11）
+
+state の持ち方は `.claude/skills/modeling-state-transitions` に従う。
+
+- 状態は判別共用体にする
+- 遷移は純粋な reducer にする
+- 副作用は effect を値で返す
+- 辺は `defineTransition` で定義し、routing 配列に並べる
+
+CLAUDE.md の spec 駆動開発の節に従い、次の順で進める。
+
+9. **Quint の spec を先に書く**（`checking-lifecycles-with-quint`）
+   - `specs/frame_source_sender.qnt`：共有 receiver の phase（`Idle` / `Receiving` / `Released`）と接続の state（`Attached` / `Detached`）。TS の名前と 1 対 1 にし、遷移 1 つを action 1 つにする。effect は ghost state として記録する
+   - `specs/frame_source_router.qnt`：最長の prefix が勝つ、一致しなければ拒否する、重複と空の prefix を拒否する、dispose はすべての plugin を試す
+   - 不変条件ごとに 2 方向を確かめる
+     - 正しい構成で保たれる
+     - bug 構成で破れる（spec の検出力）
+10. **reducer 化**
+    - sender plugin の共有 receiver と接続、router の lifecycle を、`reduce` / `defineTransition` + `TRANSITIONS` + driver の `dispatch` に書き直す
+    - runner は `src/frame-source/runner.ts` の `createRunner` を共有する
+    - 一致しない組は、名前付きの Error class で throw する
+    - 遅れて届いてよいイベントは、何も変えない行として明示する
+    - reducer は mock なしの表形式でテストする
+11. **mutator**
+    - `pnpm --filter ./packages/renderer exec mutator --since origin/main` を実行し、生き残った mutant をテストで潰す
+    - 等価な mutant は `mutator accept` で記録する
+    - CI の job は #130 の担当なので、この PR では足さない
