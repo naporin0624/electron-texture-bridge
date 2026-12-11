@@ -1,5 +1,6 @@
 use super::ffi;
 use crate::push_rejection::{PushEvent, PushRejection};
+use crate::receiver_slot::ReceiverSlot;
 use std::ffi::CString;
 
 /// Push-path frame sink. Invoked on the receiver's native push worker thread;
@@ -8,17 +9,15 @@ use std::ffi::CString;
 pub type FrameCallback = Box<dyn Fn(PushEvent<SharedTextureHandleInfo>) + Send + Sync>;
 
 pub struct Receiver {
-    handle: Option<ffi::SpoutReceiverHandle>,
+    /// The native handle and the push callback (see [`ReceiverSlot`]).
+    slot: ReceiverSlot<ffi::SpoutReceiverHandle, FrameCallback>,
     buffer: Vec<u8>,
     #[allow(dead_code)]
     sender_name: String,
-    /// Boxed twice so the C side gets a thin pointer. Freed only after the C
-    /// side has joined the worker that calls it (unsubscribe or destroy).
-    frame_callback: Option<Box<FrameCallback>>,
 }
 
 /// `extern "C"` trampoline handed to `spout_receiver_set_frame_callback`.
-/// `ctx` is the `*const FrameCallback` owned by `Receiver::frame_callback`.
+/// `ctx` is the `*const FrameCallback` owned by `Receiver::slot`.
 unsafe extern "C" fn frame_callback_trampoline(
     ctx: *mut std::ffi::c_void,
     nt_handle: *mut std::ffi::c_void,
@@ -68,10 +67,9 @@ impl Receiver {
             return Err("Failed to create Spout receiver".into());
         }
         Ok(Self {
-            handle: Some(handle),
+            slot: ReceiverSlot::live(handle),
             buffer: Vec::new(),
             sender_name: sender_name.to_string(),
-            frame_callback: None,
         })
     }
 
@@ -81,15 +79,11 @@ impl Receiver {
     }
 
     pub fn destroy(&mut self) {
-        if let Some(h) = self.handle.take() {
-            // Destroy signals the push worker and joins it before releasing
-            // anything, so once it returns no trampoline call can be running
-            // or start — only then is it safe to free the boxed callback.
-            unsafe {
-                ffi::spout_receiver_destroy(h);
-            }
-        }
-        self.frame_callback = None;
+        // Destroy signals the push worker and joins it before releasing
+        // anything, so once it returns no trampoline call can be running
+        // or start — only then is it safe to free the boxed callback.
+        self.slot
+            .destroy(|h| unsafe { ffi::spout_receiver_destroy(h) });
     }
 
     /// Subscribe (`Some`) or unsubscribe (`None`) the push path. The C side
@@ -97,31 +91,26 @@ impl Receiver {
     /// the previous callback is no longer running when this returns and can
     /// be dropped. No-op after `destroy`.
     pub fn set_frame_callback(&mut self, callback: Option<FrameCallback>) {
-        let Some(h) = self.handle else {
-            return;
-        };
-        let next = callback.map(Box::new);
-        match &next {
-            Some(boxed) => unsafe {
-                let ctx = &**boxed as *const FrameCallback as *mut std::ffi::c_void;
+        self.slot.set_callback(callback, |h, next| match next {
+            Some(callback) => unsafe {
+                let ctx = callback as *const FrameCallback as *mut std::ffi::c_void;
                 ffi::spout_receiver_set_frame_callback(h, Some(frame_callback_trampoline), ctx);
             },
             None => unsafe {
                 ffi::spout_receiver_set_frame_callback(h, None, std::ptr::null_mut());
             },
-        }
-        self.frame_callback = next;
+        });
     }
 
     pub fn has_new_frame(&self) -> bool {
-        match self.handle {
+        match self.slot.handle() {
             Some(h) => unsafe { ffi::spout_receiver_has_new_frame(h) != 0 },
             None => false,
         }
     }
 
     pub fn receive_rgba(&mut self) -> Result<Option<(Vec<u8>, u32, u32)>, String> {
-        let handle = match self.handle {
+        let handle = match self.slot.handle() {
             Some(h) => h,
             None => return Ok(None),
         };
@@ -187,7 +176,7 @@ impl Receiver {
     /// Electron's `importSharedTexture` (which duplicates its own copy), to
     /// avoid leaking a kernel handle.
     pub fn receive_shared_texture(&self) -> Result<Option<SharedTextureHandleInfo>, String> {
-        let handle = match self.handle {
+        let handle = match self.slot.handle() {
             Some(h) => h,
             None => return Ok(None),
         };
@@ -241,21 +230,21 @@ impl Receiver {
     }
 
     pub fn is_connected(&self) -> bool {
-        match self.handle {
+        match self.slot.handle() {
             Some(h) => unsafe { ffi::spout_receiver_is_connected(h) != 0 },
             None => false,
         }
     }
 
     pub fn width(&self) -> u32 {
-        match self.handle {
+        match self.slot.handle() {
             Some(h) => unsafe { ffi::spout_receiver_get_width(h) },
             None => 0,
         }
     }
 
     pub fn height(&self) -> u32 {
-        match self.handle {
+        match self.slot.handle() {
             Some(h) => unsafe { ffi::spout_receiver_get_height(h) },
             None => 0,
         }
