@@ -10,6 +10,12 @@ command="$(jq -r '.tool_input.command // ""' <<<"$input")"
 # PR number: first bare number or /pull/<n> URL after "gh pr merge"; else the current branch's PR.
 args="${command#*gh pr merge}"
 pr="$(grep -oE '(^|[[:space:]])[0-9]+([[:space:]]|$)|/pull/[0-9]+' <<<"$args" | grep -oE '[0-9]+' | head -n1 || true)"
+# Without a number, gh switches back to the default branch after merging, so read
+# gh's own "... pull request owner/repo#N" line (digits only) before asking the branch.
+if [[ -z "$pr" ]]; then
+  output="$(jq -r '[.tool_response.stdout?, .tool_response.stderr?] | map(strings) | join("\n")' <<<"$input" 2>/dev/null || true)"
+  pr="$(grep -oE 'pull request [^[:space:]]*#[0-9]+' <<<"$output" | grep -oE '[0-9]+$' | head -n1 || true)"
+fi
 if [[ -z "$pr" ]]; then
   pr="$(gh pr view --json number --jq .number 2>/dev/null || true)"
 fi
