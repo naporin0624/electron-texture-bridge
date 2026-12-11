@@ -295,4 +295,22 @@ describe("createSenderFrameSourceWith", () => {
     expect(harness.receivers[0]?.dispose).toHaveBeenCalledOnce();
     expect(harness.receivers[1]?.dispose).not.toHaveBeenCalled();
   });
+
+  it("gives a connect made while the plugin disposes a fresh receiver that later connects share", () => {
+    const harness = createHarness();
+    const plugin = createSenderFrameSourceWith(harness.deps);
+    plugin.connect("Resolume", target, {});
+    const reconnected: FrameForward[] = [];
+    harness.receivers[0]?.forwards[0]?.dispose.mockImplementation(() => {
+      reconnected.push(plugin.connect("Resolume", target, {}));
+    });
+
+    plugin.dispose?.();
+    plugin.connect("Resolume", target, {});
+
+    expect(reconnected.map((forward) => forward.active)).toEqual([true]);
+    expect(harness.receivers).toHaveLength(2);
+    expect(harness.receivers[1]?.forwards).toHaveLength(2);
+    expect(harness.receivers[1]?.dispose).not.toHaveBeenCalled();
+  });
 });

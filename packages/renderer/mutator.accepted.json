@@ -3,9 +3,17 @@
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
     "where": "src/bridge.ts:256:59 \"forwardFrames onStatus\" -> \"\""
   },
+  "12v27g9hud1": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/frame-source/sender.ts:73:23 `unhandled flipY choice: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "14vrthovh0f": {
     "reason": "stop() (also run by dispose()) drops the held frame and every slot queue, and nothing can be queued while stopped or disposed, so _deliverNext — which _deliverTo's finally calls even after dispose (#171) — has nothing to send without this guard",
     "where": "src/shared-texture-receiver.ts:645:9 this._disposed || !this._started -> (this._disposed && !this._started)"
+  },
+  "162mzdnhnzr": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/frame-source/sender.ts:55:23 `unhandled flipY choice: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "19bwyf6577f": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
@@ -35,6 +43,10 @@
     "reason": "\"ok\" is only the internal dedupe key stored in entry.lastStatus; any constant distinct from every failure reason (\"\" included) dedupes the same way and nothing outside settleForward reads it",
     "where": "src/bridge.ts:251:36 \"ok\" -> \"\""
   },
+  "1rq139lkka0": {
+    "reason": "machine name only appears in UnmatchedTransitionError; the receiver table has a row for every (phase, event) pair (3x5), so the reducer never throws",
+    "where": "src/frame-source/shared-receiver.ts:232:45 \"shared receiver\" -> \"\""
+  },
   "1tt9oiy9x0p": {
     "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
     "where": "src/preview-manager.ts:143:18 false -> true"
@@ -47,9 +59,17 @@
     "reason": "equivalent because retain() is called only from _fanOut and replaceSlotPending while the creator reference is still held, so refs never rises again after reaching 0; a further release without the guard takes refs below 0, which never equals 0, so imported.release() still runs exactly once",
     "where": "src/shared-texture-receiver.ts:154:9 this.refs === 0 -> false"
   },
+  "21xcbi9wt5e": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/frame-source/shared-receiver.ts:294:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "234169klb4i": {
     "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
     "where": "src/bridge.ts:75:41 \"\" -> \"Stryker was here!\""
+  },
+  "274s8wfkaai": {
+    "reason": "machine name only appears in UnmatchedTransitionError; the router table has a row for its only pair per phase (open/disposed x dispose), so the reducer never throws",
+    "where": "src/frame-source/router-lifecycle.ts:41:43 \"frame source router\" -> \"\""
   },
   "2a9qs96uazt": {
     "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
@@ -67,6 +87,10 @@
     "reason": "handlePreviewFrame after dispose: dispose() clears previewEntries, so the fan-out loop has no target even without the guard",
     "where": "src/bridge.ts:522:9 this._disposed -> false"
   },
+  "bdg3n6fwuf": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/frame-source/sender-connection.ts:190:25 `unhandled connection effect: ${JSON.stringify(_exhaustive)… -> ``"
+  },
   "dd90cqyxdm": {
     "reason": "_tick runs only from the poll interval, which dispose() clears through stop(), so no tick starts after dispose",
     "where": "src/shared-texture-receiver.ts:769:9 this._disposed -> false"
@@ -82,5 +106,17 @@
   "lkwepnops5": {
     "reason": "_deliverTo returns on _disposed as soon as the send settles, before the result is consumed, so mapping a post-dispose rejection to skipped is unobservable",
     "where": "src/shared-texture-receiver.ts:848:9 this._disposed -> false"
+  },
+  "lqimb4g4sd": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/frame-source/sender-connection.ts:155:25 `unhandled connection state: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "rkomk5h2js": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/frame-source/shared-receiver.ts:292:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+  },
+  "vk42s07k1l": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/frame-source/sender-connection.ts:188:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   }
 }
