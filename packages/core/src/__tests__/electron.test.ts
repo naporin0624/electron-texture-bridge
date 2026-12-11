@@ -11,7 +11,7 @@ vi.mock("electron", () => ({
   },
 }));
 
-import { forwardSharedTexture } from "../electron";
+import { forwardSharedTexture, sendImportedTexture } from "../electron";
 
 const textureInfo = {
   pixelFormat: "bgra" as const,
@@ -53,6 +53,18 @@ describe("forwardSharedTexture", () => {
       3,
     );
     expect(imported.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends no extra arguments when extraArgs is left out", async () => {
+    const imported = makeImported();
+    mockImportSharedTexture.mockReturnValue(imported);
+    mockSendSharedTexture.mockResolvedValue(undefined);
+
+    await forwardSharedTexture(textureInfo, makeTarget());
+
+    expect(mockSendSharedTexture.mock.calls).toEqual([
+      [{ frame: { id: 1 }, importedSharedTexture: imported }],
+    ]);
   });
 
   it("returns target-destroyed without importing when the target is destroyed", async () => {
@@ -107,5 +119,30 @@ describe("forwardSharedTexture", () => {
     expect(mockSendSharedTexture).toHaveBeenCalledTimes(1);
 
     await p;
+  });
+});
+
+type SendFrame = Parameters<typeof sendImportedTexture>[0];
+type SendImported = Parameters<typeof sendImportedTexture>[1];
+
+describe("sendImportedTexture", () => {
+  beforeEach(() => {
+    mockSendSharedTexture.mockReset();
+  });
+
+  it("sends no extra arguments when extraArgs is left out, and releases the import", async () => {
+    const imported = makeImported();
+    mockSendSharedTexture.mockResolvedValue(undefined);
+    const frame = { id: 2 };
+    // Structural stubs for Electron's frame / imported texture (two-step cast, as in makeTarget)
+    const frameStub: unknown = frame;
+    const importedStub: unknown = imported;
+
+    await sendImportedTexture(frameStub as SendFrame, importedStub as SendImported);
+
+    expect(mockSendSharedTexture.mock.calls).toEqual([
+      [{ frame, importedSharedTexture: imported }],
+    ]);
+    expect(imported.release).toHaveBeenCalledTimes(1);
   });
 });

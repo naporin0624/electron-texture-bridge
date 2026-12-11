@@ -122,6 +122,20 @@ describe("TextureBridgeImpl.forwardPreviewFrames", () => {
     expect(b.send).toHaveBeenCalledWith(PREVIEW_FRAME_CHANNEL, message, "P2", 9);
   });
 
+  it("sends only the channel and message when extraArgs is left out", () => {
+    const sender = new TextureSender("t", 1920, 1080);
+    const bridge = makeBridge(sender);
+    const a = makeTarget();
+    bridge.forwardPreviewFrames(a.wc, { width: 384, height: 216 });
+
+    const frame = makeFrame();
+    lastPreviewCallback(sender)(frame);
+
+    expect(a.send.mock.calls).toEqual([
+      [PREVIEW_FRAME_CHANNEL, { width: 4, height: 2, data: frame.data }],
+    ]);
+  });
+
   it("keeps one native tap per bridge: the oldest registration's bounds win", () => {
     const sender = new TextureSender("t", 1920, 1080);
     const bridge = makeBridge(sender);

@@ -727,6 +727,49 @@ describe("SharedTextureReceiverBridge.forwardFrames (fan-out)", () => {
     bridge.dispose();
   });
 
+  it("announces a change of failure reason: import-failed, then send-failed", async () => {
+    mockImportSharedTexture.mockImplementationOnce(() => {
+      throw new Error("import boom");
+    });
+    const a = makeTarget();
+    autoRejectFrames.add(a.mainFrame);
+    const statuses: ForwardStatus[] = [];
+    const bridge = createSharedTextureReceiver({ senderName: "test", mode: "push" });
+    bridge.on("error", () => undefined);
+    bridge.forwardFrames(a.webContents, { onStatus: (status) => statuses.push(status) });
+    bridge.start();
+    const push = capturedCallback();
+
+    push(makeFrame(0x1));
+    await flushPromises();
+    push(makeFrame(0x2));
+    await flushPromises();
+    push(makeFrame(0x3));
+    await flushPromises();
+
+    expect(statuses.map((status) => (status.ok ? "ok" : status.reason))).toEqual([
+      "import-failed",
+      "send-failed",
+    ]);
+
+    bridge.dispose();
+  });
+
+  it("forwardFrames without extraArgs sends no extra arguments", async () => {
+    const a = makeTarget();
+    autoResolveFrames.add(a.mainFrame);
+    const bridge = createSharedTextureReceiver({ senderName: "test", mode: "push" });
+    bridge.forwardFrames(a.webContents);
+    bridge.start();
+
+    capturedCallback()(makeFrame(0x1));
+    await flushPromises();
+
+    expect(sendsTo(a).map((call) => call.args)).toEqual([[]]);
+
+    bridge.dispose();
+  });
+
   it("swallows a throwing onStatus without breaking delivery", async () => {
     const a = makeTarget();
     autoResolveFrames.add(a.mainFrame);
