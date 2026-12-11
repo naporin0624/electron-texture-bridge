@@ -113,6 +113,19 @@ describe("consumePreviewFrames", () => {
     expect(ipc.listenerCount(PREVIEW_FRAME_CHANNEL)).toBe(0);
   });
 
+  it("removes its listener from the ipc source only once, however often dispose() runs", () => {
+    const ipc = makeIpc();
+    const removeListener = vi.spyOn(ipc, "removeListener");
+    const registration = consumePreviewFrames(ipc, { onFrame: vi.fn() });
+
+    registration.dispose();
+    registration.dispose();
+    registration.dispose();
+
+    expect(removeListener).toHaveBeenCalledTimes(1);
+    expect(removeListener).toHaveBeenCalledWith(PREVIEW_FRAME_CHANNEL, expect.any(Function));
+  });
+
   it("lets several consumers share one ipc source independently", () => {
     const ipc = makeIpc();
     const a = vi.fn();

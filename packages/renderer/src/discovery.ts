@@ -46,9 +46,10 @@ export class SenderDiscovery extends EventEmitter {
     this.removeAllListeners();
   }
 
+  // Only the interval from start() calls this. dispose() clears that interval
+  // synchronously and start() refuses after dispose(), so no refresh can run
+  // once the discovery is disposed.
   private _refresh(): void {
-    if (this._disposed) return;
-
     safeListSenders().match(
       (current) => this._applyUpdate(current),
       (error) => {
