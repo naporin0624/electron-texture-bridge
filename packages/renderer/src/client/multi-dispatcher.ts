@@ -114,11 +114,9 @@ export const createMultiDispatcher = <Args extends readonly unknown[], R>(
     handler(...args: Args): R {
       // Snapshot first so mutations to `entries` during dispatch (register /
       // unregister called synchronously from within a callback) only affect
-      // subsequent dispatches.
-      const snapshot: Entry[] = [];
-      for (const entry of entries) {
-        if (entry.active) snapshot.push(entry);
-      }
+      // subsequent dispatches. Every entry in `entries` is active: unregister
+      // and reset clear `active` and remove the entry together.
+      const snapshot = Array.from(entries);
       const results: R[] = [];
       for (const entry of snapshot) {
         // Re-check active on each iteration so a callback that unregisters
