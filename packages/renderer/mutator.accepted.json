@@ -8,8 +8,8 @@
     "where": "src/receiver-lifecycle.ts:99:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "11k29s7leix": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver.ts:756:25 `unhandled frame route: ${JSON.stringify(_exhaustive)}` -> ``"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver.ts:757:25 `unhandled frame route: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "11lti1cvkdb": {
     "reason": "exhaustive never default: SenderSourceEffect values are built only by reduceSenderSource inside the package, never from public input, so no runtime value can reach it",
@@ -32,20 +32,20 @@
     "where": "src/frame-source/sender.ts:55:23 `unhandled flipY choice: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "16zcyv0cul0": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver-phase.ts:493:23 `unhandled slot event: ${JSON.stringify(_exhaustive)}` -> ``"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver-phase.ts:495:23 `unhandled slot event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "17joclh5sta": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
     "where": "src/shared-texture-receiver.ts:568:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "188hw7eh6iw": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver-phase.ts:218:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver-phase.ts:220:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "19bwyf6577f": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
-    "where": "src/shared-texture-receiver.ts:741:58 \"forwardFrames onStatus\" -> \"\""
+    "where": "src/shared-texture-receiver.ts:882:58 \"forwardFrames onStatus\" -> \"\""
   },
   "19e8ym5zdap": {
     "reason": "every SenderSourceEffect list holds at most one receiver-yielding effect (use-receiver, or create-receiver via its register follow-up), and it is the only effect of its list; multi-effect lists (disposeOpen's releases, releaseLateRegistration) yield none or throw, so find(() => true) returns the same value",
@@ -55,13 +55,17 @@
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
     "where": "src/bridge.ts:258:68 \"forwardStatus listener\" -> \"\""
   },
+  "1c26ibgs5h8": {
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver-phase.ts:517:23 `unhandled slot event: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "1c9q34zprs9": {
     "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
     "where": "src/receiver-lifecycle.ts:164:23 `unhandled receiver phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "1d0xwhokihq": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver-phase.ts:408:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver-phase.ts:410:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "1gt2fd9h466": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
@@ -83,8 +87,12 @@
     "reason": "exhaustive never default in the discovery reducer/driver: phases, events and effects are only built inside discovery.ts / discovery-phase.ts (public methods map to fixed event kinds; start(intervalMs) only supplies a number), so no public or runtime input can reach an unknown kind",
     "where": "src/discovery.ts:77:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   },
+  "1oqvhonsecp": {
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver.ts:856:29 `unhandled slot: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "1rbcgw6lznz": {
-    "reason": "exhaustive never default on this.mode: mode is a public option, but createSharedTextureReceiver rejects anything outside push / poll with a TypeError before the bridge exists (#214, test 'rejects a mode outside push / poll at construction'), so no runtime value reaches this branch",
+    "reason": "exhaustive never default over `mode` (#266 check: public input, validated at runtime): createSharedTextureReceiver throws a TypeError for any mode other than \"push\" / \"poll\" before the bridge exists (#214, tested), so only those two values reach this switch",
     "where": "src/shared-texture-receiver.ts:624:16 { const _exhaustive: never = this.mode; throw new Error(`un… -> {}"
   },
   "1rq139lkka0": {
@@ -92,7 +100,7 @@
     "where": "src/frame-source/shared-receiver.ts:408:45 \"shared receiver\" -> \"\""
   },
   "1tlu5n18p8h": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
     "where": "src/shared-texture-receiver.ts:585:18 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   },
   "1u2aj92ytmd": {
@@ -100,24 +108,28 @@
     "where": "src/bridge.ts:446:9 this._disposed -> false"
   },
   "1v9nuqecpqs": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver-phase.ts:331:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver-phase.ts:333:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "1vel3w0g8kz": {
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver.ts:854:20 { const _exhaustive: never = slot; throw new Error(`unhandl… -> {}"
   },
   "1xj40d3gkd2": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
     "where": "src/shared-texture-receiver.ts:587:27 `unhandled slot effect: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "1zncy1fkjuo": {
     "reason": "equivalent because retain() is called only from _fanOut and replaceSlotPending while the creator reference is still held, so refs never rises again after reaching 0; a further release without the guard takes refs below 0, which never equals 0, so imported.release() still runs exactly once",
-    "where": "src/shared-texture-receiver.ts:154:9 this.refs === 0 -> false"
+    "where": "src/shared-texture-receiver.ts:183:9 this.refs === 0 -> false"
   },
   "20zdkin3o4e": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/frame-source/router.ts:102:23 `unhandled router effect: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "220s0fqdepf": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver-phase.ts:376:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver-phase.ts:378:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "234169klb4i": {
     "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
@@ -132,20 +144,20 @@
     "where": "src/discovery-phase.ts:135:23 `unhandled discovery event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "25wdnporf3o": {
-    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/shared-texture-receiver.ts:723:29 `unhandled send result: ${JSON.stringify(_exhaustive)}` -> ``"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver.ts:842:29 `unhandled send result: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "274s8wfkaai": {
     "reason": "machine name only appears in UnmatchedTransitionError; the router table has a row for every (phase, event) pair (open/disposed x dispose/connect), so the reducer never throws",
     "where": "src/frame-source/router-lifecycle.ts:66:43 \"frame source router\" -> \"\""
   },
   "27913qm0cpf": {
-    "reason": "exhaustive never default on this.mode: mode is a public option, but createSharedTextureReceiver rejects anything outside push / poll with a TypeError before the bridge exists (#214, test 'rejects a mode outside push / poll at construction'), so no runtime value reaches this branch",
+    "reason": "exhaustive never default over `mode` (#266 check: public input, validated at runtime): createSharedTextureReceiver throws a TypeError for any mode other than \"push\" / \"poll\" before the bridge exists (#214, tested), so only those two values reach this switch",
     "where": "src/shared-texture-receiver.ts:626:25 `unhandled receive mode: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "2f2fnglqhl7": {
-    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/shared-texture-receiver.ts:721:20 { const _exhaustive: never = result; throw new Error(`unhan… -> {}"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver.ts:840:20 { const _exhaustive: never = result; throw new Error(`unhan… -> {}"
   },
   "2fh8m7ggpw": {
     "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
@@ -160,8 +172,8 @@
     "where": "src/client/shared-texture-consumer.ts:211:23 `unhandled binding phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "30jtnssx22": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver-phase.ts:511:23 `unhandled slot phase: ${JSON.stringify(_exhaustive)}` -> ``"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver-phase.ts:531:23 `unhandled slot phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "3wx1ygc94r": {
     "reason": "unreachable: reduceSenderSource answers every connect event with use-receiver, create-receiver (whose register follow-up yields use-receiver) or refuse-connect (throws); events are built only inside sender.ts, never from public input",
@@ -188,11 +200,11 @@
     "where": "src/frame-source/sender-connection.ts:193:25 `unhandled connection effect: ${JSON.stringify(_exhaustive)… -> ``"
   },
   "ce3ssn9uho": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver-phase.ts:431:23 `unhandled receiver phase: ${JSON.stringify(_exhaustive)}` -> ``"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver-phase.ts:433:23 `unhandled receiver phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "cz75xt5l59": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
     "where": "src/shared-texture-receiver.ts:566:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   },
   "dh5ncirit8": {
@@ -209,15 +221,15 @@
   },
   "hbaldtozxp": {
     "reason": "the default pollIntervalMs (16) passes the same validation, so always validating gives the same result",
-    "where": "src/shared-texture-receiver.ts:951:7 options.pollIntervalMs !== undefined -> true"
+    "where": "src/shared-texture-receiver.ts:1042:7 options.pollIntervalMs !== undefined -> true"
   },
   "hi4k30izjy": {
     "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",
     "where": "src/client/shared-texture-consumer.ts:243:23 `unhandled binding phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "ikzhbcrvdz": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver.ts:754:16 { const _exhaustive: never = route; throw new Error(`unhand… -> {}"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver.ts:755:16 { const _exhaustive: never = route; throw new Error(`unhand… -> {}"
   },
   "j9qjd4fdge": {
     "reason": "exhaustive never default: PreviewPhase / PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported), so no public input can carry an unknown kind (#266); unreachable for every typed value",
@@ -232,8 +244,8 @@
     "where": "src/frame-source/sender-connection.ts:156:25 `unhandled connection state: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "mob5fqi2uq": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver-phase.ts:140:23 `unhandled running phase: ${JSON.stringify(_exhaustive)}` -> ``"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver-phase.ts:142:23 `unhandled running phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "mpdpzxnaob": {
     "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
@@ -244,8 +256,8 @@
     "where": "src/frame-source/shared-receiver.ts:498:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "t72d3bajcb": {
-    "reason": "exhaustive never default of the shared texture receiver reducers/driver: ReceiverPhase/ReceiverEvent/ReceiverEffect, SlotPhase/SlotEvent/SlotEffect and FrameRoute values are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts (no public input carries them), so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver-phase.ts:260:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
+    "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
+    "where": "src/shared-texture-receiver-phase.ts:262:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "v1cnmvwsw4": {
     "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",

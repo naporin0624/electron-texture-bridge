@@ -107,21 +107,22 @@
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=correct --invariant=deliveryNeverLeavesTripped --max-steps=12 --max-samples=30000 --seed=1
 
 module shared_texture_receiver {
-  // _countTickError stops the receiver at the threshold. Correct: true.
+  // countFailure takes the edge to Tripped at the threshold. Correct: true.
   const BREAKER: bool
   // A breaker trip emits ReceiverStoppedError. Correct: true.
   const ANNOUNCE_STOP: bool
-  // _recordDelivered resets the consecutive-error counter. Correct: true.
+  // The "delivered" event resets the consecutive-error count (resetCount).
+  // Correct: true.
   const RESET_ON_DELIVERY: bool
-  // _onPushRejected counts toward the breaker. Correct: true.
+  // The "push-rejected" event counts toward the breaker. Correct: true.
   const COUNT_REJECTIONS: bool
-  // _startPush starts polling when the subscription fails. Correct: true.
+  // "subscribe-failed" creates the fallback timer (create-timer). Correct: true.
   const FALLBACK_TO_POLL: bool
-  // stop() clears the poll interval (_stopPolling). Correct: true.
+  // stop() clears the poll interval (the clear-timer effect). Correct: true.
   const STOP_CLEARS_TIMER: bool
   // "poll" skips the receive when every live target is busy. Correct: true.
   const TICK_SKIPS_WHEN_BUSY: bool
-  // stop() drops every slot's queued frame (dropSlotPending). Correct: true.
+  // stop() drops every slot's queued frame (the drop-queues effect). Correct: true.
   const STOP_DROPS_SLOT_QUEUES: bool
   // "send-settled" hands the slot its queued frame. Correct: true.
   const HAND_OFF_QUEUED: bool
@@ -141,9 +142,9 @@ module shared_texture_receiver {
   type State = {
     mode: str, // constructor option, fixed for the bridge's lifetime
     started: bool, // phase is Polling or Pushing
-    disposed: bool, // _disposed
-    timer: bool, // _timer !== null
-    subscribed: bool, // _subscribed
+    disposed: bool, // phase Disposed
+    timer: bool, // a poll interval is alive (Polling{timer})
+    subscribed: bool, // a push subscription is alive (Pushing)
     errors: int, // `errors` of Idle / Polling / Pushing (>= MAX_ERRORS: Tripped)
     present: Set[str], // this.slots
     inFlight: str -> int, // frame being sent per slot (NONE = idle)
@@ -518,8 +519,8 @@ module shared_texture_receiver {
 
   // Reachability witness, violated BY DESIGN on `correct`: "a tripped,
   // stopped receiver stays Tripped". A primary send still in flight at the
-  // trip that settles "delivered" resets `_consecutiveErrors`
-  // (_recordDelivered), so the fields say Idle again. R7b inherits this edge.
+  // trip that settles "delivered" resets the count (the `delivered` row out
+  // of Tripped), so the fields say Idle again. R7b inherits this edge.
   val deliveryNeverLeavesTripped: bool =
     (s.tripped and not(s.started) and not(s.disposed)) implies phaseOf(s) == Tripped
 
