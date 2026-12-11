@@ -86,6 +86,22 @@ extern "C" {
     /// `real` whose sender declares `declared`.
     #[cfg(test)]
     pub fn spout_debug_copy_format(real: u32, declared: u32) -> u32;
+    /// Test-only: publish a legacy DXGI share handle as a Spout sender.
+    /// Returns null on failure; pass the result to
+    /// `spout_debug_unpublish_sender`.
+    #[cfg(test)]
+    pub fn spout_debug_publish_sender(
+        sender_name: *const c_char,
+        width: u32,
+        height: u32,
+        share_handle: u64,
+        format: u32,
+    ) -> *mut std::ffi::c_void;
+    #[cfg(test)]
+    pub fn spout_debug_unpublish_sender(
+        publication: *mut std::ffi::c_void,
+        sender_name: *const c_char,
+    );
 
     // ---- Shared-handle lifecycle ----
     pub fn native_close_shared_handle(raw_handle: usize) -> i32;
