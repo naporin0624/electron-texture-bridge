@@ -1,6 +1,10 @@
 import { err } from "neverthrow";
 import type { Result } from "neverthrow";
-import type { Plugin } from "./types";
+
+/** Internal processor plugin: `err(input)` when it does not handle `input`. Never part of the public API. */
+export interface Plugin<T> {
+  run(input: string): Result<T, string>;
+}
 
 /** First match wins: the first plugin returning `ok` decides; `err(input)` when none does. */
 const run = <T>(input: string, plugins: readonly Plugin<T>[]): Result<T, string> => {

@@ -4,6 +4,7 @@ import { FrameSourcePrefixConflictError, UnknownFrameSourceError } from "../erro
 import { toError } from "../to-error";
 import type { FrameForward } from "../types";
 import { createRunner } from "./runner";
+import type { Plugin } from "./runner";
 import type {
   FrameSourceConnectOptions,
   FrameSourceEntry,
@@ -11,9 +12,13 @@ import type {
   FrameSourcePluginItem,
   FrameSourceRouter,
   FrameSourceRouterOptions,
-  Plugin,
-  ResolvedFrameSource,
 } from "./types";
+
+/** What the runner resolves a ref to: the owning plugin and the ref without its prefix. */
+type ResolvedFrameSource = {
+  readonly plugin: FrameSourcePlugin;
+  readonly id: string;
+};
 
 /** Throws when a prefix is empty or registered twice — a router can never dispatch those. */
 const assertPrefixes = (plugins: readonly FrameSourcePlugin[]): void => {

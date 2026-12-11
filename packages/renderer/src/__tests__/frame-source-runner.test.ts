@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { err, ok } from "neverthrow";
 import { createRunner } from "../frame-source/runner";
-import type { Plugin } from "../frame-source/types";
+import type { Plugin } from "../frame-source/runner";
 
 const prefixPlugin = (prefix: string): Plugin<string> => ({
   run: vi.fn((input: string) =>

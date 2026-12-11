@@ -1,5 +1,4 @@
 import type { WebContents } from "electron";
-import type { Result } from "neverthrow";
 import type { ForwardStatus, FrameForward } from "../types";
 
 /** One entry of {@link FrameSourceRouter.list}. `ref` can be passed to {@link FrameSourceRouter.connect} as is. */
@@ -66,14 +65,3 @@ export interface FrameSourceRouter {
   /** Dispose every plugin in reverse registration order. Idempotent */
   dispose(): void;
 }
-
-/** Internal processor plugin: `err(input)` when it does not handle `input`. */
-export interface Plugin<T> {
-  run(input: string): Result<T, string>;
-}
-
-/** What the router's runner resolves a ref to. */
-export type ResolvedFrameSource = {
-  readonly plugin: FrameSourcePlugin;
-  readonly id: string;
-};
