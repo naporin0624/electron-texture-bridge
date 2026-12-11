@@ -181,6 +181,70 @@ const registerConsumer = (
   return { dispose: unregister };
 };
 
+/** A binding owns its consumer pool only while it is bound. */
+type BindingPhase =
+  | { readonly kind: "bound"; readonly dispatcher: Dispatcher }
+  | { readonly kind: "disposed" };
+
+/** What disposing a binding does, in the order it must happen. */
+type DisposeEffect =
+  | { readonly kind: "release-target" }
+  | { readonly kind: "reset-pool"; readonly dispatcher: Dispatcher };
+
+type DisposeStep = { readonly next: BindingPhase; readonly effects: readonly DisposeEffect[] };
+
+/**
+ * `dispose()` as a pure transition. Releasing the target first lets it be
+ * bound again even if a consumer's teardown throws; a second dispose is a no-op.
+ */
+const disposeBinding = (phase: BindingPhase): DisposeStep => {
+  switch (phase.kind) {
+    case "bound":
+      return {
+        next: { kind: "disposed" },
+        effects: [{ kind: "release-target" }, { kind: "reset-pool", dispatcher: phase.dispatcher }],
+      };
+    case "disposed":
+      return { next: phase, effects: [] };
+    default: {
+      const _exhaustive: never = phase;
+      throw new Error(`unhandled binding phase: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
+const runDisposeEffect = (target: SharedTextureReceiverTarget, effect: DisposeEffect): void => {
+  switch (effect.kind) {
+    case "release-target":
+      boundTargets.delete(target);
+      return;
+    case "reset-pool":
+      effect.dispatcher.reset();
+      return;
+    default: {
+      const _exhaustive: never = effect;
+      throw new Error(`unhandled dispose effect: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
+/** `consume()` on a binding: register while bound, refuse once disposed. */
+const consumeOn = (
+  phase: BindingPhase,
+  handlers: SharedTextureConsumerHandlers,
+): SharedTextureConsumerRegistration => {
+  switch (phase.kind) {
+    case "bound":
+      return registerConsumer(phase.dispatcher, handlers);
+    case "disposed":
+      throw new SharedTextureReceiverDisposedError();
+    default: {
+      const _exhaustive: never = phase;
+      throw new Error(`unhandled binding phase: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
 /**
  * Bind Electron's `sharedTexture.setSharedTextureReceiver` slot to a fresh
  * consumer pool and return a handle to register consumers and tear down.
@@ -209,18 +273,17 @@ export const bindSharedTextureReceiver = (
   // `setSharedTextureReceiver` does not leave the target permanently locked.
   boundTargets.add(target);
 
-  let disposed = false;
+  // The handle's only lifecycle state; `dispose()` is its sole assignment.
+  let phase: BindingPhase = { kind: "bound", dispatcher };
 
   return {
     consume(handlers) {
-      if (disposed) throw new SharedTextureReceiverDisposedError();
-      return registerConsumer(dispatcher, handlers);
+      return consumeOn(phase, handlers);
     },
     dispose() {
-      if (disposed) return;
-      disposed = true;
-      boundTargets.delete(target);
-      dispatcher.reset();
+      const { next, effects } = disposeBinding(phase);
+      phase = next;
+      for (const effect of effects) runDisposeEffect(target, effect);
     },
   };
 };
