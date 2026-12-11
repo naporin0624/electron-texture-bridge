@@ -346,6 +346,40 @@ describe("SharedTextureReceiverBridge.forwardFrames (fan-out)", () => {
     bridge.dispose();
   });
 
+  it("drops the held frame once a newer frame is fanned out, so no target gets an older frame (#115)", async () => {
+    const a = makeTarget();
+    const b = makeTarget();
+    const bridge = createSharedTextureReceiver({ senderName: "test", mode: "push" });
+    bridge.forwardFrames(a.webContents);
+    bridge.start();
+    const push = capturedCallback();
+
+    const f1 = makeFrame(0x1);
+    const f2 = makeFrame(0x2);
+    const f3 = makeFrame(0x3);
+    push(f1); // a sends import #0 (f1)
+    push(f2); // every target busy -> f2 is held unimported
+    bridge.forwardFrames(b.webContents);
+    push(f3); // b is idle -> import #1 (f3); a queues it
+    await flushPromises();
+
+    // The held f2 is older than f3, so it is closed without importing.
+    expect(mockCloseNativeHandle.mock.calls.map(([handle]) => handle)).toContainEqual(f2.handle);
+
+    sendAt(sendsTo(b), 0).resolve();
+    await flushPromises();
+    sendAt(sendsTo(a), 0).resolve();
+    await flushPromises();
+
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(2);
+    expect(sendsTo(b).map((call) => call.imported.id)).toEqual([1]);
+    expect(sendsTo(a).map((call) => call.imported.id)).toEqual([0, 1]);
+
+    for (const call of sendCalls.slice(2)) call.resolve();
+    await flushPromises();
+    bridge.dispose();
+  });
+
   // -- Review Focus 1 --------------------------------------------------------
 
   it("a target destroyed mid-send still releases the imported texture once; others keep receiving", async () => {
