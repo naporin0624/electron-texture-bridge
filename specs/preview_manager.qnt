@@ -59,8 +59,10 @@ module preview_manager {
   }
 
   // dispose(): removePreviewReadyListener(); close();
+  // close() returns early when the window is already destroyed, so `win`
+  // is only cleared when it was open.
   action dispose = all {
-    win' = 0,
+    win' = if (isOpen) 0 else win,
     listenerRef' = 0,
     ipcListeners' = ipcListeners.exclude(Set(listenerRef)),
     windows' = if (isOpen) windows.set(win, Closing) else windows,
@@ -111,10 +113,11 @@ module preview_manager {
   val noLeakedListener: bool =
     ipcListeners.forall(w => windows.get(w) != Closed)
 
-  // At most one "preview-ready" listener belongs to an open window. Between
-  // close() and the old window's "closed" event its listener is still
-  // registered next to the new window's; it only acts on events whose
-  // sender is the tracked window, so it is inert until "closed" removes it.
-  val singleListener: bool =
-    ipcListeners.filter(w => windows.get(w) == Open).size() <= 1
+  // The tracked open window has its own "preview-ready" listener registered,
+  // and previewReadyListener points at it. (Between close() and the old
+  // window's "closed" event the old listener is still registered too; it is
+  // called redundantly for the new window's ready event, which is
+  // idempotent, until "closed" removes it.)
+  val trackedListener: bool =
+    isOpen implies (listenerRef == win and ipcListeners.contains(win))
 }
