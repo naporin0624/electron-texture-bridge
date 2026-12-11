@@ -96,9 +96,10 @@ jobs:
           path: |
             packages/core/.mutator
             packages/renderer/.mutator
-          key: mutator-${{ github.head_ref }}-${{ github.sha }}
+          # Caches are already scoped to the PR's ref, so the key needs no branch name.
+          key: mutator-${{ github.sha }}
           restore-keys: |
-            mutator-${{ github.head_ref }}-
+            mutator-
 
       # Renderer tests resolve core from source (vitest alias), but mutator's
       # typecheck resolves @napolab/texture-bridge-core through core's dist
@@ -110,22 +111,31 @@ jobs:
       # `pnpm --filter … exec` makes the package dir mutator's root, so its
       # `::warning file=src/…` / `::error file=src/…` annotations are rewritten
       # to repo-root paths to land on the PR diff. pipefail (shell: bash) keeps
-      # mutator's exit code through sed and tee.
+      # mutator's exit code through sed and tee. Each package's exit code is
+      # collected so a failure in core still runs renderer and writes both
+      # summaries; the step then exits with the last non-zero code.
       - name: Mutation testing on the diff
         shell: bash
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
+          status=0
           for pkg in core renderer; do
             echo "::group::$pkg"
+            code=0
             pnpm --filter "./packages/$pkg" exec mutator --since "origin/$BASE_REF" --time-budget 600 \
               | sed -E "s#^(::(warning|error) file=)#\1packages/$pkg/#" \
-              | tee "$RUNNER_TEMP/mutator-$pkg.txt"
+              | tee "$RUNNER_TEMP/mutator-$pkg.txt" || code=$?
             echo "::endgroup::"
             {
               echo "### mutator: packages/$pkg"
               echo '```'
-              grep -vE '^\[[0-9]+/[0-9]+\]' "$RUNNER_TEMP/mutator-$pkg.txt" | tail -n 40
+              tail -n 40 "$RUNNER_TEMP/mutator-$pkg.txt"
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
+            if [ "$code" -ne 0 ]; then
+              echo "::error::mutator exited with $code in packages/$pkg"
+              status=$code
+            fi
           done
+          exit "$status"
