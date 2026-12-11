@@ -450,6 +450,71 @@ interface SenderInfo {
 }
 ```
 
+### Frame source plugins: `createFrameSourceRouter(plugins, options?)`
+
+Routes `"<prefix><id>"` refs (e.g. `"local:Deck-A"`, `"sender:Resolume"`) to the plugin that owns the prefix — one plugin per kind of frame source. A monitor window lists every source with `router.list()` and connects one with `router.connect(ref, target, options)`; the returned `FrameForward` is the same handle `TextureBridge.forwardFrames` returns. Adding a kind of source means writing one `FrameSourcePlugin` and registering it.
+
+```typescript
+import {
+  createFrameSourceRouter,
+  createLocalFrameSource,
+  createSenderFrameSource,
+} from "@napolab/texture-bridge-renderer";
+
+const router = createFrameSourceRouter(
+  [createLocalFrameSource(localBridges), createSenderFrameSource()],
+  { onListError: (error, plugin) => console.error(plugin.prefix, error) },
+);
+
+router.list(); // [{ ref: "local:Deck-A", label: "Deck A", group: "local" }, { ref: "sender:Resolume", ... }]
+const forward = router.connect("sender:Resolume", monitor.webContents, {
+  extraArgs: [slot],
+  flipY: false,
+  onStatus: (status) => {},  // forward delivery state transitions
+  onFps: (fps) => {},        // receive-side fps (external senders)
+  onError: (error) => {},    // receive-side errors (external senders)
+});
+forward.dispose();
+router.dispose(); // disposes every plugin, in reverse registration order
+```
+
+- The longest matching prefix wins. An empty or duplicate prefix throws `FrameSourcePrefixConflictError` at creation.
+- `connect` throws `UnknownFrameSourceError` when no prefix matches, and the plugin throws `FrameSourceNotFoundError` for an unknown id — so an `ipcMain.handle` invoke rejects instead of looking connected.
+- A plugin whose `list()` throws is reported to `onListError` and counts as empty; the other plugins' entries are still returned.
+- `router.dispose()` disposes every plugin in reverse registration order. A plugin whose `dispose()` throws does not stop the rest; after all were attempted, the first error is rethrown. A second call does nothing.
+- `connect` after `router.dispose()` throws `FrameSourceRouterDisposedError` (its `ref` is the refused ref) and reaches no plugin.
+
+| Plugin | Prefix / group | Notes |
+| --- | --- | --- |
+| `createLocalFrameSource(bridges)` | `local:` / `local` | `bridges: ReadonlyMap<id, { label, bridge }>` is kept by reference (bridges added later are visible). Uses `extraArgs` / `onStatus` only. Never disposes the bridges. |
+| `createSenderFrameSource({ pollIntervalMs? })` | `sender:` / `sender` | External senders (Syphon on macOS, Spout on Windows) from `listSenders()`; label is `name (appName)` when `appName` exists. Connections to the same sender with the same `flipY` share one `createSharedTextureReceiver`. An omitted `flipY` is not passed to the receiver, so its platform default applies (flipped on macOS, no-op on Windows); such connections share only with each other, never with an explicit `true` / `false`; its fps / errors reach every attached connection, and it is disposed with its last connection. The plugin's `dispose()` releases every receiver and detaches every outstanding handle (`active` becomes `false`; disposing it later is a no-op). `pollIntervalMs` defaults to 8. An `onFps` / `onError` callback that throws is logged and swallowed (like `onStatus`), so the other connections still get the event. When the receiver's circuit breaker stops it, every attached connection gets the `ReceiverStoppedError` on `onError` and stays attached; the next `connect` to that sender with the same `flipY` starts the receiver again. If `forwardFrames` throws on the first `connect` to a sender, `connect` rethrows and the receiver created for it is disposed, so nothing stays registered. |
+
+`createSenderFrameSourceWith(deps, options?)` (advanced) is `createSenderFrameSource` with injectable dependencies — the same DI shape as [`createTextureBridgeWith`](#createtexturebridgewithdeps-advanced). `createSenderFrameSource` is just `createSenderFrameSourceWith` bound to the real `listSenders` and `createSharedTextureReceiver`; tests and embedders can swap sender discovery and receiver construction with test doubles.
+
+```typescript
+interface SenderFrameSourceDeps {
+  listSenders: () => readonly SenderInfo[];
+  createReceiver: (options: SharedTextureReceiverOptions) => SharedTextureReceiverBridge;
+}
+
+function createSenderFrameSourceWith(
+  deps: SenderFrameSourceDeps,
+  options?: SenderFrameSourceOptions,
+): FrameSourcePlugin;
+```
+
+Writing a plugin:
+
+```typescript
+const plugin: FrameSourcePlugin = {
+  prefix: "ndi:",
+  group: "ndi",
+  list: () => [{ id: "Camera 1", label: "Camera 1" }],
+  connect: (id, target, options) => { /* return a FrameForward, or throw FrameSourceNotFoundError */ },
+  dispose: () => { /* optional, idempotent */ },
+};
+```
+
 ### Worker Protocol Types (from `renderer/worker`)
 
 ```typescript

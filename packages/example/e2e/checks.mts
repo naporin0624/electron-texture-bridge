@@ -9,7 +9,7 @@ export type Thresholds = { minFps: number; minLit: number };
 /** Own sources only — external Syphon senders (e.g. "Genovese Output") may be black. */
 export const OWN_SENDER = "ElectronVJ-ThreeJS";
 const RECEIVER_FPS_WINDOW_MS = 1500;
-const MULTIVIEWER_PLAN = [`local:${OWN_SENDER}`, "local:Grid-Demo-A", `syphon:${OWN_SENDER}`];
+const MULTIVIEWER_PLAN = [`local:${OWN_SENDER}`, "local:Grid-Demo-A", `sender:${OWN_SENDER}`];
 
 /** Thrown when the page reloaded (Vite dep optimization, navigation) mid-scenario. */
 export class PageReloadedError extends Error {

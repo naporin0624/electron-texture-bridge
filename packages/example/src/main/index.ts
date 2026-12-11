@@ -8,18 +8,15 @@
 import { app, BrowserWindow, globalShortcut, ipcMain } from "electron";
 import path from "path";
 import { pathToFileURL } from "node:url";
-import { createTextureBridge, createSharedTextureReceiver } from "@napolab/texture-bridge-renderer";
-import { listSenders } from "@napolab/texture-bridge";
-import type { WebContents } from "electron";
-import type {
-  ForwardStatus,
-  FrameForward,
-  SharedTextureReceiverBridge,
-  TextureBridge,
+import {
+  createFrameSourceRouter,
+  createLocalFrameSource,
+  createSenderFrameSource,
+  createSharedTextureReceiver,
+  createTextureBridge,
 } from "@napolab/texture-bridge-renderer";
-
-/** Source descriptor for a multiviewer slot — mirrored structurally over IPC (no shared type import). */
-type SlotSourceDescriptor = { kind: "local"; id: string } | { kind: "syphon"; senderName: string };
+import { listSenders } from "@napolab/texture-bridge";
+import type { ForwardStatus, TextureBridge } from "@napolab/texture-bridge-renderer";
 
 // GPU acceleration flags
 app.commandLine.appendSwitch("enable-features", "SharedArrayBuffer");
@@ -52,124 +49,14 @@ const getGridDemoBase = (): string => {
   return pathToFileURL(path.join(__dirname, "../renderer")).href;
 };
 
-type SlotStatusKind = "state" | "metric";
-type SendSlotStatus = (slot: number, kind: SlotStatusKind, text: string) => void;
-
-/**
- * One native Syphon/Spout receiver shared by every multiviewer slot that
- * selected the same sender with the same flipY. Each slot is one
- * `forwardFrames` registration on it, so a frame is received and imported
- * once however many slots show it.
- */
-type SharedSyphonReceiver = {
-  readonly receiver: SharedTextureReceiverBridge;
-  readonly forwards: Map<number, FrameForward>;
-};
-
-/**
- * flipY is part of the key because it is a per-receiver setting: slots that
- * want different orientations of the same sender need separate receivers.
- * NUL cannot appear in a sender name, so the join is unambiguous.
- */
-const toSyphonReceiverKey = (senderName: string, flipY: boolean): string =>
-  `${senderName}\u0000${flipY}`;
-
-/** Push one status line to every slot currently fed by `shared`. */
-const broadcastSlotStatus = (
-  shared: SharedSyphonReceiver,
-  sendSlotStatus: SendSlotStatus,
-  kind: SlotStatusKind,
-  text: string,
-): void => {
-  for (const slot of shared.forwards.keys()) {
-    sendSlotStatus(slot, kind, text);
-  }
-};
-
-/**
- * Build a target-less receiver for `senderName`. Its fps and errors belong
- * to the receiver, not to any one slot, so they are broadcast to every slot
- * attached at the time they fire. Not started here — the caller starts it
- * once the first slot is attached, so an early error has a slot to land on.
- */
-const createSharedSyphonReceiver = (
-  senderName: string,
-  flipY: boolean,
-  sendSlotStatus: SendSlotStatus,
-): SharedSyphonReceiver => {
-  const shared: SharedSyphonReceiver = {
-    receiver: createSharedTextureReceiver({ senderName, pollIntervalMs: 8, flipY }),
-    forwards: new Map(),
-  };
-  shared.receiver.on("fps", (fps) => {
-    broadcastSlotStatus(shared, sendSlotStatus, "metric", `fps: ${fps.toFixed(1)}`);
-  });
-  shared.receiver.on("error", (err) => {
-    broadcastSlotStatus(shared, sendSlotStatus, "state", `error: ${err.message}`);
-  });
-  return shared;
-};
-
-/** Look up the receiver for `key`, creating and registering it on first use. */
-const acquireSharedSyphonReceiver = (
-  registry: Map<string, SharedSyphonReceiver>,
-  key: string,
-  senderName: string,
-  flipY: boolean,
-  sendSlotStatus: SendSlotStatus,
-): SharedSyphonReceiver => {
-  const existing = registry.get(key);
-  if (existing) return existing;
-  const created = createSharedSyphonReceiver(senderName, flipY, sendSlotStatus);
-  registry.set(key, created);
-  return created;
-};
-
 /**
  * Per-slot delivery state. Only transitions arrive here: a recovery restores
  * the "connected" text a previous failure replaced.
  */
-const describeForwardStatus = (status: ForwardStatus, senderName: string): string => {
-  if (status.ok) return `connected: syphon (${senderName})`;
+const describeForwardStatus = (status: ForwardStatus, ref: string): string => {
+  if (status.ok) return `connected: ${ref}`;
   if (!status.cause) return `error: forward ${status.reason}`;
   return `error: forward ${status.reason}: ${status.cause.message}`;
-};
-
-/** Register `slot` on `shared` and make sure the receiver is running. */
-const attachSyphonSlot = (
-  shared: SharedSyphonReceiver,
-  target: WebContents,
-  slot: number,
-  senderName: string,
-  sendSlotStatus: SendSlotStatus,
-): void => {
-  const forward = shared.receiver.forwardFrames(target, {
-    extraArgs: [slot],
-    onStatus: (status) => {
-      sendSlotStatus(slot, "state", describeForwardStatus(status, senderName));
-    },
-  });
-  shared.forwards.set(slot, forward);
-  // Idempotent — only the first attach actually starts receiving.
-  shared.receiver.start();
-};
-
-/**
- * Detach `slot` from the receiver under `key`. The last slot out disposes
- * the receiver (stopping the native receive) and drops the registry entry.
- */
-const releaseSyphonSlot = (
-  registry: Map<string, SharedSyphonReceiver>,
-  key: string,
-  slot: number,
-): void => {
-  const shared = registry.get(key);
-  if (!shared) return;
-  shared.forwards.get(slot)?.dispose();
-  shared.forwards.delete(slot);
-  if (shared.forwards.size > 0) return;
-  shared.receiver.dispose();
-  registry.delete(key);
 };
 
 /**
@@ -337,7 +224,7 @@ const bootstrap = async (): Promise<void> => {
   //
   // Skipped entirely in multiviewer-only mode — it exists to smoke-test the
   // standalone Syphon/Spout receive path, which the multiviewer's own
-  // "syphon" slot route already exercises.
+  // "sender:" slot route already exercises.
   if (!multiviewerOnly) {
     // We drive the receiver via `createSharedTextureReceiver`. On macOS and
     // Windows it defaults to push mode: a native worker thread hands each
@@ -501,18 +388,20 @@ const bootstrap = async (): Promise<void> => {
     multiviewerWindow.webContents.send("multi-slot-status", slot, kind, text);
   };
 
-  // Each slot holds whichever `dispose()`-able handle is currently feeding
-  // it — a `FrameForward` (local route) or its registration on a shared
-  // Syphon receiver (Syphon route) — wrapped behind a common shape so
-  // `multi-connect` / `multi-disconnect` don't need to know which route is
-  // active.
+  // Each slot holds the `FrameForward` currently feeding it — a local
+  // bridge's forward or a registration on a shared external-sender receiver;
+  // the router hides which, so `multi-connect` / `multi-disconnect` don't
+  // need to know.
   const slots = new Map<number, { dispose(): void }>();
 
-  // Syphon route: one receiver per (senderName, flipY), shared by every slot
-  // showing that source. Entries live exactly as long as they have a slot —
-  // `releaseSyphonSlot` drops one when its last slot goes — so disposing
-  // every slot (window close / reload / crash) empties this too.
-  const syphonReceivers = new Map<string, SharedSyphonReceiver>();
+  // One plugin per kind of source, addressed by `"<prefix><id>"` refs. The
+  // sender plugin shares one receiver per (senderName, flipY) across every
+  // slot showing that source and disposes it with its last slot, so
+  // disposing every slot (window close / reload / crash) releases those too.
+  const router = createFrameSourceRouter(
+    [createLocalFrameSource(localBridges), createSenderFrameSource()],
+    { onListError: (err) => console.error("[multiviewer] list sources error:", err) },
+  );
 
   const disposeSlot = (slot: number): void => {
     const existing = slots.get(slot);
@@ -530,83 +419,48 @@ const bootstrap = async (): Promise<void> => {
     }
   };
 
-  ipcMain.handle("multi-list-sources", () => {
-    const local = Array.from(localBridges, ([id, entry]) => ({ id, label: entry.label }));
-    try {
-      return { local, syphon: listSenders() };
-    } catch (err) {
-      console.error("[multiviewer] listSenders error:", err);
-      return { local, syphon: [] };
+  ipcMain.handle("multi-list-sources", () => router.list());
+
+  ipcMain.handle("multi-connect", (_event, slot: number, ref: string, flipY: boolean) => {
+    // `slot`, `ref` and `flipY` arrive over IPC from the renderer — untyped at the
+    // wire, so a stray/forged value must fail loudly here rather than
+    // silently corrupting `slots` (e.g. a NaN/negative/out-of-range slot
+    // key that `disposeSlot`/`sendSlotStatus` would never look up again).
+    if (!Number.isInteger(slot) || slot < 0 || slot > 3) {
+      throw new Error(`invalid slot: ${slot}`);
     }
+    if (typeof ref !== "string") {
+      throw new Error("invalid source ref");
+    }
+    if (typeof flipY !== "boolean") {
+      throw new Error("invalid flipY");
+    }
+    disposeSlot(slot);
+
+    // An unknown ref or id throws (not a soft-fail push) so the
+    // `ipcMain.handle` promise rejects. The renderer's connect-button handler
+    // is optimistic — it marks the slot connected once the invoke resolves —
+    // so rejecting routes it into the existing catch, which sets an
+    // `error: ...` state and leaves the buttons in disconnected state.
+    //
+    // flipY is read once at connect time (the UI checkbox only affects newly
+    // connected slots); for external senders it picks the shared receiver.
+    const forward = router.connect(ref, multiviewerWindow.webContents, {
+      extraArgs: [slot],
+      flipY,
+      onStatus: (status) => {
+        sendSlotStatus(slot, "state", describeForwardStatus(status, ref));
+      },
+      onFps: (fps) => {
+        sendSlotStatus(slot, "metric", `fps: ${fps.toFixed(1)}`);
+      },
+      onError: (err) => {
+        sendSlotStatus(slot, "state", `error: ${err.message}`);
+      },
+    });
+    slots.set(slot, forward);
+    sendSlotStatus(slot, "state", `connected: ${ref}`);
   });
-
-  ipcMain.handle(
-    "multi-connect",
-    (_event, slot: number, source: SlotSourceDescriptor, flipY: boolean) => {
-      // `slot` and `source` arrive over IPC from the renderer — untyped at
-      // the wire, so a stray/forged value must fail loudly here rather than
-      // silently corrupting `slots` (e.g. a NaN/negative/out-of-range slot
-      // key that `disposeSlot`/`sendSlotStatus` would never look up again).
-      if (!Number.isInteger(slot) || slot < 0 || slot > 3) {
-        throw new Error(`invalid slot: ${slot}`);
-      }
-      disposeSlot(slot);
-
-      switch (source.kind) {
-        case "local": {
-          const entry = localBridges.get(source.id);
-          if (!entry) {
-            // Throw (not a soft-fail push) so the `ipcMain.handle` promise
-            // rejects. The renderer's connect-button handler is optimistic —
-            // it marks the slot connected once the invoke resolves — so a
-            // soft-fail push here previously still let that success path
-            // run, showing a false "connected: ..." and locking the buttons
-            // into connected appearance. Rejecting routes it into the
-            // existing catch, which sets an `error: ...` state and leaves
-            // the buttons in disconnected state.
-            throw new Error(`unknown local source: ${source.id}`);
-          }
-          const forward = entry.bridge.forwardFrames(multiviewerWindow.webContents, {
-            extraArgs: [slot],
-          });
-          slots.set(slot, { dispose: () => forward.dispose() });
-          sendSlotStatus(slot, "state", `connected: local (${source.id})`);
-          return;
-        }
-        case "syphon": {
-          // flipY is read once at connect time (the UI checkbox only affects
-          // newly connected slots), so it is just part of the key: a slot
-          // reconnected with a different flipY lands on — or creates — the
-          // receiver for its new key, and the `disposeSlot` above already
-          // released it from the old one.
-          const key = toSyphonReceiverKey(source.senderName, flipY);
-          const shared = acquireSharedSyphonReceiver(
-            syphonReceivers,
-            key,
-            source.senderName,
-            flipY,
-            sendSlotStatus,
-          );
-          attachSyphonSlot(
-            shared,
-            multiviewerWindow.webContents,
-            slot,
-            source.senderName,
-            sendSlotStatus,
-          );
-          slots.set(slot, { dispose: () => releaseSyphonSlot(syphonReceivers, key, slot) });
-          sendSlotStatus(slot, "state", `connected: syphon (${source.senderName})`);
-          return;
-        }
-        default:
-          // `source` crossed the IPC boundary as an unvalidated value — the
-          // switch is exhaustive over `SlotSourceDescriptor` so TS narrows
-          // this branch to `never` (no `.kind` to read), but a forged or
-          // future-version descriptor can still reach here at runtime.
-          throw new Error(`unknown source kind`);
-      }
-    },
-  );
 
   ipcMain.handle("multi-disconnect", (_event, slot: number) => {
     disposeSlot(slot);
@@ -624,6 +478,7 @@ const bootstrap = async (): Promise<void> => {
 
   multiviewerWindow.on("closed", () => {
     disposeAllSlots();
+    router.dispose();
     ipcMain.removeHandler("multi-list-sources");
     ipcMain.removeHandler("multi-connect");
     ipcMain.removeHandler("multi-disconnect");

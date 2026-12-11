@@ -3,6 +3,19 @@ export type { TextureBridgeDeps } from "./bridge";
 export { createTextureReceiver } from "./receiver";
 export { createSharedTextureReceiver } from "./shared-texture-receiver";
 export { SenderDiscovery } from "./discovery";
+export { createFrameSourceRouter } from "./frame-source/router";
+export { createLocalFrameSource } from "./frame-source/local";
+export type { LocalFrameSourceBridge } from "./frame-source/local";
+export { createSenderFrameSource, createSenderFrameSourceWith } from "./frame-source/sender";
+export type { SenderFrameSourceDeps, SenderFrameSourceOptions } from "./frame-source/sender";
+export type {
+  FrameSourceEntry,
+  FrameSourceConnectOptions,
+  FrameSourcePlugin,
+  FrameSourcePluginItem,
+  FrameSourceRouter,
+  FrameSourceRouterOptions,
+} from "./frame-source/types";
 export type {
   TextureBridgeOptions,
   PreviewOptions,
@@ -26,7 +39,7 @@ export type {
   SharedTextureReceiverBridgeEvents,
 } from "./shared-texture-receiver";
 export type { SenderDiscoveryEvents } from "./discovery";
-export type { PaintDefect, PreviewFrame } from "@napolab/texture-bridge-core";
+export type { PaintDefect, PreviewFrame, SenderInfo } from "@napolab/texture-bridge-core";
 export { PREVIEW_FRAME_CHANNEL } from "./client/preview-protocol";
 export type { PreviewFrameMessage } from "./client/preview-protocol";
 export { TextureSendError } from "@napolab/texture-bridge-core";
@@ -36,4 +49,8 @@ export {
   TextureDeliveryError,
   UnsupportedPixelFormatError,
   ReceiverStoppedError,
+  UnknownFrameSourceError,
+  FrameSourceNotFoundError,
+  FrameSourcePrefixConflictError,
+  FrameSourceRouterDisposedError,
 } from "./errors";
