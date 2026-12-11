@@ -123,11 +123,26 @@ impl Sender {
     }
 }
 
+impl Sender {
+    /// Release the sender: destroy the native handle, then free the preview
+    /// sink box (see `Drop`). The same as dropping it; the name makes the
+    /// teardown visible where it runs.
+    pub fn destroy(self) {
+        drop(self);
+    }
+}
+
 impl Drop for Sender {
+    /// Ordered teardown, written out instead of left to field drop order:
+    /// 1. `spout_bridge_destroy` clears the preview callback first. The
+    ///    callback only runs synchronously inside `send` / `poll_preview`, so
+    ///    once it returns the trampoline is not running and cannot start;
+    /// 2. only then is the boxed callback freed.
     fn drop(&mut self) {
         unsafe {
             ffi::spout_bridge_destroy(self.handle);
         }
+        self.preview_callback = None;
     }
 }
 
