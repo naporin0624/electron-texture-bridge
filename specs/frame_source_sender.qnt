@@ -4,13 +4,15 @@
 // Two state machines, each a pure reducer whose edges are the TS
 // `defineTransition`s (one `pure def` per edge, same name):
 //
-//   shared receiver: ReceiverPhase = Idle | Receiving(connections) | Released
+//   shared receiver: ReceiverPhase = Idle | Receiving(connections) | Stopped(connections) | Released
 //   connection:      ConnectionPhase = Pending | Attached | Detached
 //
 // TS event / effect kinds are scoped per machine; Quint constructors are
 // module-global, so the two `fps` / `error` events carry the machine name
-// (ReceiverFps / ConnectionFps, ...). Every other constructor is the TS kind
-// in PascalCase ("sever-connection" → SeverConnection).
+// (ReceiverFps / ConnectionFps, ...), and so does the receiver's `stopped`
+// event (ReceiverStopped), which would clash with the Stopped phase. Every
+// other constructor is the TS kind in PascalCase ("sever-connection" →
+// SeverConnection, "forward-failed" → ForwardFailed).
 //
 // The drivers (`dispatch` in SharedReceiver / SenderConnection) run effects
 // in order, and an effect may dispatch a follow-up event into either
@@ -22,7 +24,11 @@
 // Effects are recorded as ghost state (starts, disposals, deliveries).
 // A user callback can re-enter: `emit` lets the first onFps / onError
 // callback dispose `victim` mid-broadcast. `forwardFrames` may throw (an
-// injected receiver): `connect` then rethrows and must leave no trace.
+// injected receiver): the driver dispatches `forward-failed`, then `connect`
+// rethrows and must leave no trace (a receiver it created is released).
+// The real receiver's circuit breaker stops it by itself and emits a
+// `ReceiverStoppedError` (`receiverStopsItself`); the ghost `running` flag
+// is what the receiver really does, independent of the modelled phase.
 //
 // The bool consts switch one behaviour each to a known-bad variant, so each
 // invariant is checked in both directions (Genovese style):
@@ -31,16 +37,18 @@
 //   -----------------------------+---------+-------------------------
 //   noReceiverLeak               | holds   | bugKeepsEmptyReceiver
 //   oneReceiverPerKey            | holds   | bugKeyMergesDefault
-//   startExactlyOncePerReceiver  | holds   | bugStartOnEveryAttach
+//   noStartWhileRunning          | holds   | bugStartOnEveryAttach
+//   reattachRestarts             | holds   | bugNoRestartAfterStop
 //   eventsReachOnlyAttached      | holds   | bugDeliversToDetached
 //   staleDisposeHarmless         | holds   | bugDisposeIgnoresPhase
 //   nothingLiveAfterPluginDispose| holds   | bugNoSeverOnRelease
 //   noReceiverLeak (forward throws)| holds  | bugAdmitBeforeForward
+//   noReceiverLeak (first forward throws)| holds | bugKeepIdleAfterFailedForward
 //   noUnmatchedPair              | holds   | (none: totality check)
 //   drained                      | holds   | (none: MAX_WORK sanity)
 //
 // Holds (expect "[ok] No violation found"):
-//   for inv in noReceiverLeak oneReceiverPerKey startExactlyOncePerReceiver \
+//   for inv in noReceiverLeak oneReceiverPerKey noStartWhileRunning reattachRestarts \
 //     eventsReachOnlyAttached staleDisposeHarmless nothingLiveAfterPluginDispose \
 //     noUnmatchedPair drained; do
 //     pnpm exec quint run specs/frame_source_sender.qnt --main=correct \
@@ -49,11 +57,13 @@
 // Violated (expect "[violation] Found an issue"):
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugKeepsEmptyReceiver --invariant=noReceiverLeak --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugKeyMergesDefault --invariant=oneReceiverPerKey --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/frame_source_sender.qnt --main=bugStartOnEveryAttach --invariant=startExactlyOncePerReceiver --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/frame_source_sender.qnt --main=bugStartOnEveryAttach --invariant=noStartWhileRunning --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/frame_source_sender.qnt --main=bugNoRestartAfterStop --invariant=reattachRestarts --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugDeliversToDetached --invariant=eventsReachOnlyAttached --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugDisposeIgnoresPhase --invariant=staleDisposeHarmless --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugNoSeverOnRelease --invariant=nothingLiveAfterPluginDispose --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/frame_source_sender.qnt --main=bugAdmitBeforeForward --invariant=noReceiverLeak --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/frame_source_sender.qnt --main=bugKeepIdleAfterFailedForward --invariant=noReceiverLeak --max-steps=12 --max-samples=30000 --seed=1
 module frame_source_sender {
   // joinWhileReceiving also starts the receiver. Correct: false.
   const START_ON_EVERY_ATTACH: bool
@@ -70,6 +80,14 @@ module frame_source_sender {
   // attach admits the connection before forwardFrames runs (the first
   // reducer draft); a throwing forwardFrames then strands it. Correct: false.
   const ADMIT_BEFORE_FORWARD: bool
+  // The receiver learns that it stopped itself (the Stopped phase), and the
+  // next admit restarts it. False is the reviewed regression: the stop is
+  // only an error, the phase stays Receiving, and a reconnect joins a
+  // receiver that never runs again. Correct: true.
+  const RESTART_AFTER_STOP: bool
+  // A failed first forward releases the idle receiver it was made for.
+  // False leaves the idle entry (and its receiver) behind. Correct: true.
+  const RELEASE_IDLE_ON_FAILED_FORWARD: bool
 
   pure val NONE = -1
   pure val MAX_CONNECTIONS = 4
@@ -81,8 +99,16 @@ module frame_source_sender {
 
   // ---- the two machines (names match the TS unions) ----
 
-  type ReceiverPhase = Idle | Receiving(Set[int]) | Released
-  type ReceiverEvent = Attach(int) | Admit(int) | Detach(int) | Release | ReceiverFps | ReceiverError
+  type ReceiverPhase = Idle | Receiving(Set[int]) | Stopped(Set[int]) | Released
+  type ReceiverEvent =
+    | Attach(int)
+    | Admit(int)
+    | ForwardFailed
+    | Detach(int)
+    | Release
+    | ReceiverFps
+    | ReceiverError
+    | ReceiverStopped
   type ReceiverEffect =
     | Forward(int)
     | HandForward(int)
@@ -111,6 +137,10 @@ module frame_source_sender {
     if (ADMIT_BEFORE_FORWARD) { next: Receiving(conns.union(Set(c))), effects: [Forward(c)], edge: "forwardWhileReceiving" }
     else { next: Receiving(conns), effects: [Forward(c)], edge: "forwardWhileReceiving" }
 
+  pure def forwardWhileStopped(conns: Set[int], c: int): ReceiverStep =
+    if (ADMIT_BEFORE_FORWARD) { next: Stopped(conns.union(Set(c))), effects: [Forward(c)], edge: "forwardWhileStopped" }
+    else { next: Stopped(conns), effects: [Forward(c)], edge: "forwardWhileStopped" }
+
   pure def refuseWhenReleased(c: int): ReceiverStep =
     { next: Released, effects: [SeverConnection(c)], edge: "refuseWhenReleased" }
 
@@ -123,6 +153,10 @@ module frame_source_sender {
     edge: "joinWhileReceiving",
   }
 
+  // A stopped receiver starts again once the reconnecting forward exists.
+  pure def restartOnAttach(conns: Set[int], c: int): ReceiverStep =
+    { next: Receiving(conns.union(Set(c))), effects: [HandForward(c), Start], edge: "restartOnAttach" }
+
   pure def refuseAfterRelease(c: int): ReceiverStep =
     { next: Released, effects: [HandForward(c), SeverConnection(c)], edge: "refuseAfterRelease" }
 
@@ -134,6 +168,19 @@ module frame_source_sender {
       { next: Released, effects: [DisposeReceiver, Forget], edge: "leaveWhileReceiving" }
   }
 
+  pure def leaveWhileStopped(conns: Set[int], c: int): ReceiverStep = {
+    val remaining = conns.exclude(Set(c))
+    if (remaining.size() > 0 or not(RELEASE_ON_LAST_DETACH))
+      { next: Stopped(remaining), effects: List(), edge: "leaveWhileStopped" }
+    else
+      { next: Released, effects: [DisposeReceiver, Forget], edge: "leaveWhileStopped" }
+  }
+
+  // The first forward threw: nobody holds the idle receiver, so drop it.
+  pure def releaseIdleOnFailedForward: ReceiverStep =
+    if (RELEASE_IDLE_ON_FAILED_FORWARD) { next: Released, effects: [DisposeReceiver, Forget], edge: "releaseIdleOnFailedForward" }
+    else stay(Idle, "releaseIdleOnFailedForward")
+
   pure def releaseIdle: ReceiverStep =
     { next: Released, effects: [DisposeReceiver, Forget], edge: "releaseIdle" }
 
@@ -144,11 +191,36 @@ module frame_source_sender {
     { next: Released, effects: severs.concat([DisposeReceiver, Forget]), edge: "releaseReceiving" }
   }
 
+  pure def releaseStopped(conns: Set[int]): ReceiverStep =
+    { ...releaseReceiving(conns), edge: "releaseStopped" }
+
+  pure def fpsDeliveries(conns: Set[int]): List[ReceiverEffect] =
+    toList(conns).foldl(List(), (acc, c) => acc.append(DeliverFps(c)))
+
+  pure def errorDeliveries(conns: Set[int]): List[ReceiverEffect] =
+    toList(conns).foldl(List(), (acc, c) => acc.append(DeliverError(c)))
+
   pure def broadcastFps(conns: Set[int]): ReceiverStep =
-    { next: Receiving(conns), effects: toList(conns).foldl(List(), (acc, c) => acc.append(DeliverFps(c))), edge: "broadcastFps" }
+    { next: Receiving(conns), effects: fpsDeliveries(conns), edge: "broadcastFps" }
 
   pure def broadcastError(conns: Set[int]): ReceiverStep =
-    { next: Receiving(conns), effects: toList(conns).foldl(List(), (acc, c) => acc.append(DeliverError(c))), edge: "broadcastError" }
+    { next: Receiving(conns), effects: errorDeliveries(conns), edge: "broadcastError" }
+
+  // The circuit breaker stopped the receiver: every connection hears the
+  // ReceiverStoppedError, and the phase remembers it (bug: it stays Receiving).
+  pure def stopWhileReceiving(conns: Set[int]): ReceiverStep =
+    if (RESTART_AFTER_STOP) { next: Stopped(conns), effects: errorDeliveries(conns), edge: "stopWhileReceiving" }
+    else { ...broadcastError(conns), edge: "stopWhileReceiving" }
+
+  pure def broadcastFpsWhileStopped(conns: Set[int]): ReceiverStep =
+    { next: Stopped(conns), effects: fpsDeliveries(conns), edge: "broadcastFpsWhileStopped" }
+
+  pure def broadcastErrorWhileStopped(conns: Set[int]): ReceiverStep =
+    { next: Stopped(conns), effects: errorDeliveries(conns), edge: "broadcastErrorWhileStopped" }
+
+  // A late tick error can trip the breaker again before any restart.
+  pure def repeatStopWhenStopped(conns: Set[int]): ReceiverStep =
+    { next: Stopped(conns), effects: errorDeliveries(conns), edge: "repeatStopWhenStopped" }
 
   // The routing array as one match on the pair. "unmatched" = the TS
   // reducer throws UnmatchedTransitionError.
@@ -157,26 +229,42 @@ module frame_source_sender {
       | Idle => match e {
         | Attach(c) => forwardWhenIdle(c)
         | Admit(c) => startOnFirstAttach(c)
+        | ForwardFailed => releaseIdleOnFailedForward
         | Detach(_) => stay(p, "ignoreDetachWhenIdle")
         | Release => releaseIdle
         | ReceiverFps => stay(p, "ignoreFpsWhenIdle")
         | ReceiverError => stay(p, "ignoreErrorWhenIdle")
+        | ReceiverStopped => stay(p, "ignoreStopWhenIdle")
       }
       | Receiving(conns) => match e {
         | Attach(c) => forwardWhileReceiving(conns, c)
         | Admit(c) => joinWhileReceiving(conns, c)
+        | ForwardFailed => stay(p, "ignoreFailedForwardWhileReceiving")
         | Detach(c) => leaveWhileReceiving(conns, c)
         | Release => releaseReceiving(conns)
         | ReceiverFps => broadcastFps(conns)
         | ReceiverError => broadcastError(conns)
+        | ReceiverStopped => stopWhileReceiving(conns)
+      }
+      | Stopped(conns) => match e {
+        | Attach(c) => forwardWhileStopped(conns, c)
+        | Admit(c) => restartOnAttach(conns, c)
+        | ForwardFailed => stay(p, "ignoreFailedForwardWhileStopped")
+        | Detach(c) => leaveWhileStopped(conns, c)
+        | Release => releaseStopped(conns)
+        | ReceiverFps => broadcastFpsWhileStopped(conns)
+        | ReceiverError => broadcastErrorWhileStopped(conns)
+        | ReceiverStopped => repeatStopWhenStopped(conns)
       }
       | Released => match e {
         | Attach(c) => refuseWhenReleased(c)
         | Admit(c) => refuseAfterRelease(c)
+        | ForwardFailed => stay(p, "ignoreFailedForwardWhenReleased")
         | Detach(_) => stay(p, "ignoreDetachWhenReleased")
         | Release => stay(p, "ignoreReleaseWhenReleased")
         | ReceiverFps => stay(p, "ignoreFpsWhenReleased")
         | ReceiverError => stay(p, "ignoreErrorWhenReleased")
+        | ReceiverStopped => stay(p, "ignoreStopWhenReleased")
       }
     }
 
@@ -240,6 +328,9 @@ module frame_source_sender {
     orphans: Set[int], // connections whose connect() threw: no handle was ever returned
     // ---- ghost: effects as they ran ----
     starts: int -> int,
+    running: int -> bool, // the real receiver is started (start() ran, no stop / dispose since)
+    startedWhileRunning: bool, // start() ran on a receiver that was already running
+    admittedSinceStop: int -> bool, // a connection was admitted after the receiver's last self-stop
     receiverDisposals: int -> int,
     forwardsLive: int -> bool,
     forwardDisposals: int -> int,
@@ -286,16 +377,33 @@ module frame_source_sender {
       // (the stack is dropped) and connect() rethrows; otherwise the forward
       // comes back as `admit` (or, in the bug, straight to the connection).
       | Forward(c) =>
-        if (st.forwardThrows) { ...st, stack: List(), forwardThrows: false, orphans: st.orphans.union(Set(c)) }
+        // On a throw the driver dispatches forward-failed, then rethrows,
+        // which unwinds every outer effect (the rest of the stack).
+        if (st.forwardThrows) {
+          ...st,
+          stack: [ToReceiver({ rid: rid, event: ForwardFailed })],
+          forwardThrows: false,
+          orphans: st.orphans.union(Set(c)),
+        }
         else {
           val made = { ...st, forwardsLive: st.forwardsLive.put(c, true) }
           if (ADMIT_BEFORE_FORWARD) push(made, [ToConnection({ cid: c, event: Forwarded })])
           else push(made, [ToReceiver({ rid: rid, event: Admit(c) })])
         }
-      | HandForward(c) => push(st, [ToConnection({ cid: c, event: Forwarded })])
-      | Start => { ...st, starts: st.starts.setBy(rid, n => n + 1) }
+      | HandForward(c) => push({ ...st, admittedSinceStop: st.admittedSinceStop.set(rid, true) }, [ToConnection({ cid: c, event: Forwarded })])
+      // start() is a no-op on a disposed receiver
+      | Start => {
+        ...st,
+        starts: st.starts.setBy(rid, n => n + 1),
+        startedWhileRunning: st.startedWhileRunning or st.running.get(rid),
+        running: st.running.set(rid, st.receiverDisposals.get(rid) == 0),
+      }
       | SeverConnection(c) => push(st, [ToConnection({ cid: c, event: Sever })])
-      | DisposeReceiver => { ...st, receiverDisposals: st.receiverDisposals.setBy(rid, n => n + 1) }
+      | DisposeReceiver => {
+        ...st,
+        receiverDisposals: st.receiverDisposals.setBy(rid, n => n + 1),
+        running: st.running.set(rid, false),
+      }
       // forget: drop the registry entry only while it still points at this receiver
       | Forget => {
         val key = keyOf(st.receivers.get(rid).choice)
@@ -355,6 +463,9 @@ module frame_source_sender {
       forwardThrows: false,
       orphans: Set(),
       starts: Map(),
+      running: Map(),
+      startedWhileRunning: false,
+      admittedSinceStop: Map(),
       receiverDisposals: Map(),
       forwardsLive: Map(),
       forwardDisposals: Map(),
@@ -379,6 +490,8 @@ module frame_source_sender {
           registry: st.registry.set(key, rid),
           nextReceiver: rid + 1,
           starts: st.starts.put(rid, 0),
+          running: st.running.put(rid, false),
+          admittedSinceStop: st.admittedSinceStop.put(rid, false),
           receiverDisposals: st.receiverDisposals.put(rid, 0),
         },
         rid: rid,
@@ -433,22 +546,41 @@ module frame_source_sender {
     s' = { ...drain(push({ ...s, victim: victim }, [ToReceiver({ rid: rid, event: event })])), victim: NONE },
   }
 
-  action step = any { connect, disposeConnection, disposePlugin, emit }
+  // The circuit breaker: the running receiver stops itself, then emits a
+  // ReceiverStoppedError; the first onError callback may dispose `victim`.
+  action receiverStopsItself = all {
+    s.receivers.keys().exists(rid => s.running.get(rid)),
+    nondet rid = s.receivers.keys().filter(r => s.running.get(r)).oneOf()
+    nondet victim = s.connections.keys().exclude(s.orphans).union(Set(NONE)).oneOf()
+    val halted = {
+      ...s,
+      victim: victim,
+      running: s.running.set(rid, false),
+      admittedSinceStop: s.admittedSinceStop.set(rid, false),
+    }
+    s' = { ...drain(push(halted, [ToReceiver({ rid: rid, event: ReceiverStopped })])), victim: NONE },
+  }
+
+  action step = any { connect, disposeConnection, disposePlugin, emit, receiverStopsItself }
 
   // ---- invariants (checked between public calls; every action drains) ----
 
   pure def live(r: Receiver): bool = r.phase != Released
 
-  // Every live receiver is the registry's entry for its key, and a receiving
-  // one has at least one connection, all attached. Released ones were
-  // disposed exactly once, live ones never.
+  // No idle receiver outlives a public call. Every live receiver is the
+  // registry's entry for its key, and has at least one connection, all
+  // attached. Released ones were disposed exactly once, live ones never.
   val noReceiverLeak = s.receivers.keys().forall(rid => {
     val r = s.receivers.get(rid)
     val registered = s.registry.get(keyOf(r.choice)) == rid
     val disposals = s.receiverDisposals.get(rid)
     match r.phase {
-      | Idle => registered and disposals == 0
+      // every connect either admits its connection or releases the receiver
+      | Idle => false
       | Receiving(conns) =>
+        registered and disposals == 0 and conns.size() > 0
+          and conns.forall(c => s.connections.get(c).phase == Attached)
+      | Stopped(conns) =>
         registered and disposals == 0 and conns.size() > 0
           and conns.forall(c => s.connections.get(c).phase == Attached)
       | Released => disposals == 1
@@ -463,15 +595,17 @@ module frame_source_sender {
     s.connections.keys().forall(c => s.connections.get(c).choice == s.receivers.get(s.connections.get(c).receiver).choice),
   }
 
-  // start() runs once per receiver lifetime, and a receiving one was started.
-  val startExactlyOncePerReceiver = s.receivers.keys().forall(rid => {
-    val n = s.starts.get(rid)
-    n <= 1 and match s.receivers.get(rid).phase {
-      | Idle => n == 0
-      | Receiving(_) => n == 1
-      | Released => true
-    }
-  })
+  // start() never runs on a receiver that is already running (no double
+  // start while receiving), and an idle receiver was never started.
+  val noStartWhileRunning = and {
+    not(s.startedWhileRunning),
+    s.receivers.keys().forall(rid => s.receivers.get(rid).phase != Idle or s.starts.get(rid) == 0),
+  }
+
+  // A connection admitted after the receiver stopped itself gets a running
+  // receiver: reconnecting after a stop makes frames flow again.
+  val reattachRestarts = s.receivers.keys().forall(rid =>
+    s.receivers.get(rid).phase == Released or not(s.admittedSinceStop.get(rid)) or s.running.get(rid))
 
   // onFps / onError run only for a connection that is attached right then.
   val eventsReachOnlyAttached = not(s.notifiedUnattached)
@@ -501,33 +635,41 @@ module frame_source_sender {
 }
 
 module correct {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true).*
 }
 
 module bugStartOnEveryAttach {
-  import frame_source_sender(START_ON_EVERY_ATTACH = true, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = true, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true).*
 }
 
 module bugKeyMergesDefault {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = true, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = true, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true).*
 }
 
 module bugKeepsEmptyReceiver {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = false, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = false, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true).*
 }
 
 module bugNoSeverOnRelease {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = false, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = false, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true).*
 }
 
 module bugDeliversToDetached {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = true, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = true, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true).*
 }
 
 module bugDisposeIgnoresPhase {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = true, ADMIT_BEFORE_FORWARD = false).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = true, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true).*
 }
 
 module bugAdmitBeforeForward {
-  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = true).*
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = true, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = true).*
+}
+
+module bugNoRestartAfterStop {
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = false, RELEASE_IDLE_ON_FAILED_FORWARD = true).*
+}
+
+module bugKeepIdleAfterFailedForward {
+  import frame_source_sender(START_ON_EVERY_ATTACH = false, KEY_MERGES_DEFAULT = false, RELEASE_ON_LAST_DETACH = true, SEVER_ON_RELEASE = true, DELIVER_TO_DETACHED = false, DISPOSE_IGNORES_PHASE = false, ADMIT_BEFORE_FORWARD = false, RESTART_AFTER_STOP = true, RELEASE_IDLE_ON_FAILED_FORWARD = false).*
 }

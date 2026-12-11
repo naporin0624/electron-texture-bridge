@@ -24,7 +24,7 @@ the mocks the existing test file already has.
 | `specs/preview_manager.qnt` | `PreviewManager` open / close / dispose and the async `"closed"` event | #114 |
 | `specs/shared_texture_receiver.qnt` | push-mode fan-out: slots, `pending`, held `_pending`, `SharedImport` refs | #115 |
 | `specs/texture_bridge_resize.qnt` | `TextureBridge.resize()` rollback and the preview tap | #116 |
-| `specs/frame_source_sender.qnt` | sender plugin: shared receiver (`Idle` / `Receiving` / `Released`) and connection (`Pending` / `Attached` / `Detached`) reducers, flipY-keyed registry, re-entrant callbacks, a throwing `forwardFrames`; bug modules per invariant | the admit-before-forward regression of the first reducer draft (caught before merge) |
+| `specs/frame_source_sender.qnt` | sender plugin: shared receiver (`Idle` / `Receiving` / `Stopped` / `Released`) and connection (`Pending` / `Attached` / `Detached`) reducers, flipY-keyed registry, re-entrant callbacks, a throwing `forwardFrames`, the circuit breaker stopping the receiver (`receiverStopsItself`); bug modules per invariant | the admit-before-forward regression of the first reducer draft (caught before merge); a stopped receiver never restarting on reconnect (`bugNoRestartAfterStop`, review) |
 | `specs/frame_source_router.qnt` | router prefix checks, longest-prefix routing, `Open` / `Disposed` dispose reducer with throwing plugins; bug modules per invariant | — |
 
 While an issue is open, its invariant **fails on purpose**: the spec models
