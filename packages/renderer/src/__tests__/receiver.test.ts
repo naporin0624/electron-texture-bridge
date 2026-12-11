@@ -123,6 +123,74 @@ describe("TextureReceiverBridge", () => {
     bridge.dispose();
   });
 
+  it("reports a throw from the 'error' listener on a 'frame' failure as a second 'error'", () => {
+    const seen: string[] = [];
+    const bridge = createTextureReceiver({ senderName: "TestSender" });
+    bridge.on("frame", () => {
+      throw new Error("L");
+    });
+    bridge.on("error", (error) => {
+      seen.push(error.message);
+      if (seen.length === 1) throw new Error("E1");
+    });
+    mockReceiver.receiveFrame.mockReturnValueOnce({ data: Buffer.from([0]), width: 1, height: 1 });
+    bridge.start();
+
+    expect(() => vi.advanceTimersByTime(16)).not.toThrow();
+    expect(seen).toEqual(["L", "E1"]);
+
+    bridge.dispose();
+  });
+
+  it("reports a throw from the 'error' listener on an 'fps' failure as a second 'error'", () => {
+    const seen: string[] = [];
+    const bridge = createTextureReceiver({ senderName: "TestSender" });
+    bridge.on("fps", () => {
+      throw new Error("L");
+    });
+    bridge.on("error", (error) => {
+      seen.push(error.message);
+      if (seen.length === 1) throw new Error("E1");
+    });
+    mockReceiver.receiveFrame.mockReturnValue({ data: Buffer.from([0]), width: 1, height: 1 });
+    bridge.start();
+
+    expect(() => vi.advanceTimersByTime(1100)).not.toThrow();
+    expect(seen.slice(0, 2)).toEqual(["L", "E1"]);
+
+    bridge.dispose();
+  });
+
+  it("lets the second throw from the 'error' listener escape the poll", () => {
+    const seen: string[] = [];
+    const bridge = createTextureReceiver({ senderName: "TestSender" });
+    bridge.on("frame", () => {
+      throw new Error("L");
+    });
+    bridge.on("error", (error) => {
+      seen.push(error.message);
+      throw new Error(`E${seen.length}`);
+    });
+    mockReceiver.receiveFrame.mockReturnValueOnce({ data: Buffer.from([0]), width: 1, height: 1 });
+    bridge.start();
+
+    expect(() => vi.advanceTimersByTime(16)).toThrow("E2");
+    expect(seen).toEqual(["L", "E1"]);
+
+    bridge.dispose();
+  });
+
+  it("dispose() stops the native receiver before emitting 'disposed'", () => {
+    const order: string[] = [];
+    mockReceiver.stop.mockImplementationOnce(() => order.push("receiver.stop"));
+    const bridge = createTextureReceiver({ senderName: "TestSender" });
+    bridge.on("disposed", () => order.push("disposed"));
+
+    bridge.dispose();
+
+    expect(order).toEqual(["receiver.stop", "disposed"]);
+  });
+
   it("dispose() stops polling and calls receiver.stop()", () => {
     const bridge = createTextureReceiver({ senderName: "TestSender" });
     bridge.start();
