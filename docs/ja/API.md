@@ -501,6 +501,8 @@ class TextureSender {
 }
 ```
 
+`sendRgbaBuffer` は、`width` か `height` が 0 のとき、`bytesPerRow` が `width * 4` より小さいとき、`data` が `bytesPerRow * (height - 1) + width * 4` バイトより短いときに、送らずに例外を投げます（`bytesPerRow` の既定値は `width * 4`）。
+
 ### `TextureReceiver`
 
 Syphon/Spout センダーからテクスチャを受信するネイティブクラスです。

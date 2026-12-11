@@ -1,5 +1,6 @@
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod preview_gate;
+mod rgba_layout;
 mod types;
 
 #[cfg(target_os = "macos")]
@@ -429,6 +430,10 @@ impl TextureSender {
     /// - `width`: Texture width in pixels
     /// - `height`: Texture height in pixels
     /// - `bytes_per_row`: Optional stride in bytes. Defaults to width * 4 if not provided.
+    ///
+    /// Throws (before touching native code) when width or height is 0, when
+    /// `bytes_per_row` is smaller than `width * 4`, or when `data` is shorter
+    /// than `bytes_per_row * (height - 1) + width * 4` bytes.
     #[napi]
     pub fn send_rgba_buffer(
         &mut self,
@@ -441,14 +446,15 @@ impl TextureSender {
             .inner
             .as_mut()
             .ok_or_else(|| Error::from_reason("TextureSender has been stopped"))?;
-        let stride = bytes_per_row.unwrap_or(width * 4);
+        let stride = rgba_layout::checked_rgba_stride(data.len(), width, height, bytes_per_row)
+            .map_err(Error::from_reason)?;
 
         self.width = width;
         self.height = height;
 
         inner
             .send_rgba(data.as_ref(), width, height, stride)
-            .map_err(|e| Error::from_reason(e))
+            .map_err(Error::from_reason)
     }
 
     /// Returns true if native resources have been released via `stop()`.
