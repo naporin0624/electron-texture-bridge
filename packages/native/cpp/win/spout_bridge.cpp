@@ -873,13 +873,23 @@ static bool ensure_resolve_texture(SpoutReceiverBridge* bridge, DXGI_FORMAT form
     return true;
 }
 
+// Outcome of copying the sender texture into one of our copies.
+enum class SenderCopy {
+    Copied,
+    // A multisampled texture in a format the device cannot resolve.
+    Unresolvable,
+    // A GPU resource the copy needs could not be created.
+    Failed,
+};
+
 // Resolve the multisampled sender texture into `dst`. Straight into `dst`
 // when it is a DEFAULT texture the source resolves into; otherwise into
 // resolveTexture and then CopyResource into `dst` (same family): that covers
 // an sRGB source with our UNORM copies (#219) and the CPU staging texture,
-// which cannot be a resolve destination. Returns false, copying nothing, when
-// the device cannot resolve the texture's format at all.
-static bool resolve_sender_texture(SpoutReceiverBridge* bridge,
+// which cannot be a resolve destination. Copies nothing and returns
+// Unresolvable when the device cannot resolve the texture's format at all, or
+// Failed when resolveTexture cannot be created.
+static SenderCopy resolve_sender_texture(SpoutReceiverBridge* bridge,
                                    ID3D11Texture2D* dst,
                                    DWORD dstFormat,
                                    bool dstIsStaging) {
@@ -887,14 +897,14 @@ static bool resolve_sender_texture(SpoutReceiverBridge* bridge,
     const DXGI_FORMAT direct = static_cast<DXGI_FORMAT>(dstFormat);
     if (!dstIsStaging && sender_texture_resolvable_as(bridge, direct)) {
         bridge->context->ResolveSubresource(dst, 0, src, 0, direct);
-        return true;
+        return SenderCopy::Copied;
     }
     const DXGI_FORMAT via = intermediate_resolve_format(bridge);
-    if (!sender_texture_resolvable_as(bridge, via)) return false;
-    if (!ensure_resolve_texture(bridge, via)) return false;
+    if (!sender_texture_resolvable_as(bridge, via)) return SenderCopy::Unresolvable;
+    if (!ensure_resolve_texture(bridge, via)) return SenderCopy::Failed;
     bridge->context->ResolveSubresource(bridge->resolveTexture, 0, src, 0, via);
     bridge->context->CopyResource(dst, bridge->resolveTexture);
-    return true;
+    return SenderCopy::Copied;
 }
 
 // Copy the sender texture's mip 0, array slice 0 into `dst`, a texture with
@@ -903,22 +913,22 @@ static bool resolve_sender_texture(SpoutReceiverBridge* bridge,
 // nothing otherwise, which hands back stale pixels as a new frame (#208), so:
 // - a mipmapped or array texture copies subresource 0;
 // - a multisampled one is resolved (see resolve_sender_texture).
-// Call with the sender texture's access held. Returns false, copying nothing,
-// when the texture cannot be copied into `dst`.
-static bool copy_sender_texture(SpoutReceiverBridge* bridge,
-                                ID3D11Texture2D* dst,
-                                DWORD dstFormat,
-                                bool dstIsStaging) {
+// Call with the sender texture's access held. Anything but Copied means
+// nothing was copied into `dst`.
+static SenderCopy copy_sender_texture(SpoutReceiverBridge* bridge,
+                                      ID3D11Texture2D* dst,
+                                      DWORD dstFormat,
+                                      bool dstIsStaging) {
     ID3D11Texture2D* src = bridge->senderTexture;
     if (bridge->textureSampleCount > 1) {
         return resolve_sender_texture(bridge, dst, dstFormat, dstIsStaging);
     }
     if (bridge->textureMipLevels > 1 || bridge->textureArraySize > 1) {
         bridge->context->CopySubresourceRegion(dst, 0, 0, 0, 0, src, 0, nullptr);
-        return true;
+        return SenderCopy::Copied;
     }
     bridge->context->CopyResource(dst, src);
-    return true;
+    return SenderCopy::Copied;
 }
 
 // Create one NT-shared texture of (width, height, format) usable as a
@@ -1391,21 +1401,24 @@ static DWORD stage_push_frame(SpoutReceiverBridge* bridge,
     if (!bridge->frameCount->CheckTextureAccess(bridge->senderTexture)) {
         return kPushIdleWaitMs;
     }
-    const bool copied =
+    const SenderCopy copied =
         copy_sender_texture(bridge, state.ring.slots[slot].texture, format, false);
-    if (copied) bridge->context->End(state.query);
+    if (copied == SenderCopy::Copied) bridge->context->End(state.query);
     bridge->context->Flush();
     bridge->frameCount->AllowTextureAccess(bridge->senderTexture);
-    if (!copied) {
+    if (copied != SenderCopy::Copied) {
+        const bool unresolvable = copied == SenderCopy::Unresolvable;
         if (should_log_failure(state.copyFailures)) {
             fprintf(stderr,
                     "[SpoutBridge] push: sender '%s' texture (%u samples, format %u) "
-                    "cannot be resolved, %llu frame(s) skipped so far\n",
+                    "%s, %llu frame(s) skipped so far\n",
                     bridge->senderName, bridge->textureSampleCount,
                     static_cast<unsigned>(bridge->textureFormat),
+                    unresolvable ? "cannot be resolved" : "could not be staged",
                     static_cast<unsigned long long>(state.copyFailures));
         }
-        out.rejection = SPOUT_PUSH_UNRESOLVABLE_MULTISAMPLE;
+        out.rejection =
+            unresolvable ? SPOUT_PUSH_UNRESOLVABLE_MULTISAMPLE : SPOUT_PUSH_COPY_FAILED;
         return kPushUncountedIntervalMs;
     }
 
@@ -1656,6 +1669,7 @@ int32_t spout_receiver_has_new_frame(void* handle) {
 //  -1 = not connected / no sender
 //  -2 = the sender's texture is not 4 bytes per pixel RGBA/BGRA (cannot be read back)
 //  -3 = the sender's multisampled texture is in a format the device cannot resolve
+//  -4 = a GPU resource the copy needs could not be created
 int32_t spout_receiver_receive_rgba(void* handle,
                                      uint8_t* out_buffer, uint32_t buffer_size,
                                      uint32_t* out_width, uint32_t* out_height) {
@@ -1701,10 +1715,12 @@ int32_t spout_receiver_receive_rgba(void* handle,
 
     // Acquire the sender's texture (keyed mutex or named mutex).
     if (!bridge->frameCount->CheckTextureAccess(bridge->senderTexture)) return 1;
-    const bool copied = copy_sender_texture(bridge, bridge->cpuStaging, readbackFormat, true);
+    const SenderCopy copied =
+        copy_sender_texture(bridge, bridge->cpuStaging, readbackFormat, true);
     bridge->context->Flush();
     bridge->frameCount->AllowTextureAccess(bridge->senderTexture);
-    if (!copied) return -3;
+    if (copied == SenderCopy::Unresolvable) return -3;
+    if (copied == SenderCopy::Failed) return -4;
 
     // Map + memcpy into caller buffer. CopyResource → Map is synchronous on
     // an Immediate context because the staging has CPU_ACCESS_READ.
@@ -1784,11 +1800,12 @@ int32_t spout_receiver_receive_shared_texture(void* handle,
     if (!bridge->frameCount->GetNewFrame()) return 1;
 
     if (!bridge->frameCount->CheckTextureAccess(bridge->senderTexture)) return 1;
-    const bool copied =
+    const SenderCopy copied =
         copy_sender_texture(bridge, bridge->ntStaging, bridge->senderFormat, false);
     bridge->context->Flush();
     bridge->frameCount->AllowTextureAccess(bridge->senderTexture);
-    if (!copied) return -3;
+    if (copied == SenderCopy::Unresolvable) return -3;
+    if (copied == SenderCopy::Failed) return -2;
 
     HANDLE duplicate = nullptr;
     BOOL ok_dup = DuplicateHandle(

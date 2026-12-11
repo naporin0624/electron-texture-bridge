@@ -155,6 +155,7 @@ impl Receiver {
         // -1 = not connected (sender disconnected or never appeared)
         // -2 = the sender's texture is not 4 bytes per pixel RGBA / BGRA
         // -3 = the sender's multisampled texture cannot be resolved
+        // -4 = a GPU resource the copy needs could not be created
         match ret {
             0 => {
                 let actual_size = (width as usize) * (height as usize) * 4;
@@ -174,6 +175,7 @@ impl Receiver {
                 "Spout sender's texture is multisampled in a format that cannot be resolved for RGBA readback"
                     .into(),
             ),
+            -4 => Err("Staging the Spout sender's texture for RGBA readback failed on the GPU".into()),
             _ => Ok(None),
         }
     }

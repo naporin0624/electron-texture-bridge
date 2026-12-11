@@ -583,9 +583,11 @@ mod tests {
     }
 
     /// Publish a 4x multisampled sRGB texture cleared to opaque blue as a
-    /// Spout sender. None (with the reason printed) when this device cannot
-    /// create or share one, so the caller can skip instead of failing on a
-    /// missing GPU capability.
+    /// Spout sender. When this device cannot create or share one, the test
+    /// is skipped (None, with the reason printed) so a local GPU without the
+    /// capability does not fail the suite — unless `ETB_REQUIRE_MSAA_TESTS=1`
+    /// (set by platform-smoke), where a skip would hide that the resolve path
+    /// never ran, so it panics with the reason instead.
     fn publish_msaa_srgb_sender(
         name: &str,
         width: u32,
@@ -600,6 +602,9 @@ mod tests {
             [0.0, 0.0, 1.0, 1.0],
         ) {
             Ok(source) => source,
+            Err(e) if std::env::var("ETB_REQUIRE_MSAA_TESTS").as_deref() == Ok("1") => {
+                panic!("{name}: ETB_REQUIRE_MSAA_TESTS=1 but the MSAA sender cannot be set up: {e}")
+            }
             Err(e) => {
                 eprintln!("skipped {name}: {e}");
                 return None;
@@ -619,6 +624,7 @@ mod tests {
             !publication.is_null(),
             "publish {name} in Spout's sender map"
         );
+        eprintln!("{name}: published a 4x multisampled sRGB sender");
         Some((source, publication, c_name))
     }
 
