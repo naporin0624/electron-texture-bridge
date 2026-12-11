@@ -59,3 +59,68 @@ jobs:
 
       - name: TypeScript tests (core + renderer + bench tooling)
         run: pnpm test
+
+  # Mutation testing on the pull request's diff (#130). Report only for now:
+  # survivors show up as `::warning` annotations on the diff and in the job
+  # summary without failing the check. The job fails only on mutator exit 1
+  # (config, startup or git ref errors) or 4 (tests red without mutants).
+  # Adding --fail-on-survived / --threshold-break here, or `thresholds.break`
+  # / `critical` to a package's mutator.config.ts, turns the gate on (exit 2).
+  mutation:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    name: Mutation (report only)
+    # --time-budget 600 applies per package; this bounds the whole job.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # --since needs the base branch's history to diff against.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      # @mizchi/mutator requires Node >= 24; the other jobs stay on 22.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile --prefer-offline
+
+      # Verdicts are cached per package; a re-run of the same PR only runs the
+      # mutants its new commits can affect.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            packages/core/.mutator
+            packages/renderer/.mutator
+          key: mutator-${{ github.head_ref }}-${{ github.sha }}
+          restore-keys: |
+            mutator-${{ github.head_ref }}-
+
+      # Each package has its own mutator.config.ts, so run them one by one.
+      # Renderer tests resolve core from source (vitest alias): no build needed.
+      # `pnpm --filter … exec` makes the package dir mutator's root, so its
+      # `::warning file=src/…` / `::error file=src/…` annotations are rewritten
+      # to repo-root paths to land on the PR diff. pipefail (shell: bash) keeps
+      # mutator's exit code through sed and tee.
+      - name: Mutation testing on the diff
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          for pkg in core renderer; do
+            echo "::group::$pkg"
+            pnpm --filter "./packages/$pkg" exec mutator --since "origin/$BASE_REF" --time-budget 600 \
+              | sed -E "s#^(::(warning|error) file=)#\1packages/$pkg/#" \
+              | tee "$RUNNER_TEMP/mutator-$pkg.txt"
+            echo "::endgroup::"
+            {
+              echo "### mutator: packages/$pkg"
+              echo '```'
+              grep -vE '^\[[0-9]+/[0-9]+\]' "$RUNNER_TEMP/mutator-$pkg.txt" | tail -n 40
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done

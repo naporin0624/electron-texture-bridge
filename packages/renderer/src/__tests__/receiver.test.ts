@@ -132,10 +132,11 @@ describe("TextureReceiverBridge", () => {
     expect(mockReceiver.stop).toHaveBeenCalled();
     expect(bridge.isDisposed).toBe(true);
 
-    // No more polling after dispose
+    // No more polling after dispose, and the interval itself is gone
     const callCount = mockReceiver.receiveFrame.mock.calls.length;
     vi.advanceTimersByTime(100);
     expect(mockReceiver.receiveFrame.mock.calls.length).toBe(callCount);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("dispose() is idempotent", () => {
@@ -328,15 +329,6 @@ describe("TextureReceiverBridge", () => {
     expect(mockReceiver.receiveFrame).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
     bridge.dispose();
-  });
-
-  it("dispose() clears the polling interval", () => {
-    const bridge = createTextureReceiver({ senderName: "TestSender", pollIntervalMs: 10 });
-    bridge.start();
-
-    bridge.dispose();
-
-    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("dispose() drops every listener", () => {

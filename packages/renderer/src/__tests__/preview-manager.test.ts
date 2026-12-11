@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TextureInfo } from "@napolab/texture-bridge-core";
 
@@ -76,20 +74,26 @@ const makeTextureInfo = (): TextureInfo => ({
   handle: {},
 });
 
+type PreviewReadyListener = (event: { sender: { id: number } }) => void;
+
+/** The `preview-ready` listener most recently registered on ipcMain. */
+const lastPreviewReadyListener = (): PreviewReadyListener => {
+  const call = mockIpcMainOn.mock.calls.at(-1) as [string, PreviewReadyListener] | undefined;
+  if (!call) throw new Error("expected a preview-ready listener to be registered");
+  return call[1];
+};
+
+const openWindowOf = (manager: PreviewManager): Electron.BrowserWindow => {
+  const win = manager.window;
+  if (!win) throw new Error("expected window to be open");
+  return win;
+};
+
 /** Open the manager and simulate the renderer's `preview-ready` IPC ack. */
 const openReadyManager = (): PreviewManager => {
   const manager = new PreviewManager(1920, 1080);
   manager.open();
-
-  const win = manager.window;
-  if (!win) throw new Error("expected window to be open");
-
-  const call = mockIpcMainOn.mock.calls.at(-1) as
-    | [string, (event: { sender: { id: number } }) => void]
-    | undefined;
-  if (!call) throw new Error("expected a preview-ready listener to be registered");
-  call[1]({ sender: { id: win.webContents.id } });
-
+  lastPreviewReadyListener()({ sender: { id: openWindowOf(manager).webContents.id } });
   return manager;
 };
 
@@ -284,24 +288,6 @@ describe("PreviewManager close() then open() (#114)", () => {
   });
 });
 
-type PreviewReadyListener = (event: { sender: { id: number } }) => void;
-
-/** The `preview-ready` listener most recently registered on ipcMain. */
-const lastPreviewReadyListener = (): PreviewReadyListener => {
-  const call = mockIpcMainOn.mock.calls.at(-1) as [string, PreviewReadyListener] | undefined;
-  if (!call) throw new Error("expected a preview-ready listener to be registered");
-  return call[1];
-};
-
-const openWindowOf = (manager: PreviewManager): Electron.BrowserWindow => {
-  const win = manager.window;
-  if (!win) throw new Error("expected window to be open");
-  return win;
-};
-
-const readPreloadSource = (): string =>
-  readFileSync(path.resolve(__dirname, "../assets/preview-preload.js"), "utf8");
-
 describe("PreviewManager open() and the preview-ready ack (#127)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -309,12 +295,12 @@ describe("PreviewManager open() and the preview-ready ack (#127)", () => {
     mockSendSharedTexture.mockResolvedValue(undefined);
   });
 
-  it("listens on the channel the preview preload sends its ack on", () => {
+  it("listens for the preview's ack on the preview-ready channel", () => {
     const manager = new PreviewManager(1920, 1080);
     manager.open();
 
+    // The preload side of this channel is pinned in preview-assets.test.ts.
     expect(mockIpcMainOn).toHaveBeenCalledWith("preview-ready", expect.any(Function));
-    expect(readPreloadSource()).toContain('ipcRenderer.send("preview-ready")');
 
     manager.dispose();
   });
