@@ -148,7 +148,7 @@ pub fn close_shared_handle(raw_handle: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::SharedSourceTexture;
+    use super::test_support::{LegacySharedMipTexture, SharedSourceTexture};
     use super::*;
 
     fn pick(src_w: u32, src_h: u32, max_w: u32, max_h: u32, levels: u32) -> (u32, u32, u32) {
@@ -384,6 +384,199 @@ mod tests {
             rgba_at(&pixels, width, WIDTH - 8, y),
             [10, 150, 240, 255],
             "right half must hold the sent pixels"
+        );
+    }
+
+    // Electron imports only BGRA8 / RGBA8 UNORM (and RGBA16 FLOAT), so the
+    // shared-texture receive path copies an sRGB sender into the UNORM member
+    // of its family. Passing B8G8R8A8_UNORM_SRGB through made every frame of
+    // an sRGB sender fail in Rust with "Unsupported DXGI_FORMAT" (#206).
+    #[test]
+    fn receive_shared_texture_reports_an_srgb_sender_as_unorm() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+        };
+
+        const WIDTH: u32 = 64;
+        const HEIGHT: u32 = 32;
+        let frame = split_frame(WIDTH, HEIGHT, [50, 100, 200, 255], [240, 150, 10, 255]);
+        let source = SharedSourceTexture::with_format(
+            &frame,
+            WIDTH,
+            HEIGHT,
+            DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+            4,
+        );
+
+        let name = "etb-receive-shared-srgb-test";
+        let sender = Sender::new(name, WIDTH, HEIGHT).expect("create Spout sender");
+        let receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        // receive_shared_texture returns Ok(None) for "no new frame" and for
+        // "staging (re)allocated", and Err while the sender is not yet in
+        // Spout's sender map.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let info = loop {
+            sender
+                .send(source.raw_handle())
+                .expect("send sRGB texture via Spout");
+            match receiver.receive_shared_texture() {
+                Ok(Some(info)) => break info,
+                Ok(None) | Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Ok(None) => panic!("no frame received from {name} within 5 s"),
+                Err(e) => panic!("Spout receiver never connected to {name}: {e}"),
+            }
+        };
+        close_shared_handle(info.nt_handle).expect("close the received NT handle");
+
+        assert_eq!((info.width, info.height), (WIDTH, HEIGHT));
+        assert_eq!(
+            info.format, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+            "an sRGB sender must be reported as B8G8R8A8_UNORM"
+        );
+        assert_eq!(
+            crate::pixel_format::dxgi_format_to_pixel_format(info.format),
+            Ok("bgra")
+        );
+    }
+
+    // The receive copy format for a typeless texture follows the typed format
+    // the sender declares in the same group, and falls back to the UNORM /
+    // FLOAT member only when the declaration does not help (#207). sRGB maps
+    // onto UNORM (#206).
+    #[test]
+    fn copy_format_uses_the_declared_type_for_a_typeless_texture() {
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let pick = |real: DXGI_FORMAT, declared: DXGI_FORMAT| unsafe {
+            ffi::spout_debug_copy_format(real.0 as u32, declared.0 as u32)
+        };
+        let id = |f: DXGI_FORMAT| f.0 as u32;
+
+        // A typeless texture takes the declared typed member of its group.
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                DXGI_FORMAT_R16G16B16A16_UNORM
+            ),
+            id(DXGI_FORMAT_R16G16B16A16_UNORM)
+        );
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                DXGI_FORMAT_R16G16B16A16_FLOAT
+            ),
+            id(DXGI_FORMAT_R16G16B16A16_FLOAT)
+        );
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_B8G8R8A8_TYPELESS,
+                DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+            ),
+            id(DXGI_FORMAT_B8G8R8A8_UNORM)
+        );
+        // No usable declaration (typeless, another group, unknown): the guess.
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                DXGI_FORMAT_R16G16B16A16_TYPELESS
+            ),
+            id(DXGI_FORMAT_R16G16B16A16_FLOAT)
+        );
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R16G16B16A16_TYPELESS,
+                DXGI_FORMAT_B8G8R8A8_UNORM
+            ),
+            id(DXGI_FORMAT_R16G16B16A16_FLOAT)
+        );
+        assert_eq!(
+            pick(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_UNKNOWN),
+            id(DXGI_FORMAT_R8G8B8A8_UNORM)
+        );
+        // A typed texture keeps its own format whatever the sender declares.
+        assert_eq!(
+            pick(DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM),
+            id(DXGI_FORMAT_B8G8R8A8_UNORM)
+        );
+        assert_eq!(
+            pick(
+                DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+            ),
+            id(DXGI_FORMAT_R8G8B8A8_UNORM)
+        );
+        assert_eq!(
+            pick(DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM),
+            id(DXGI_FORMAT_R8_UNORM)
+        );
+    }
+
+    // A sender that shares its own texture can give it a mip chain. Our
+    // copies have one mip, and CopyResource between textures with different
+    // mip counts silently copies nothing, so the receiver returned blank
+    // pixels as a new frame. It must copy mip 0 instead (#208).
+    //
+    // SpoutDX always shares a single-mip copy, so the test publishes its own
+    // mipmapped texture in Spout's sender map.
+    #[test]
+    fn receive_rgba_reads_mip_0_of_a_mipmapped_sender_texture() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+        const WIDTH: u32 = 64;
+        const HEIGHT: u32 = 32;
+        // Same logical colours as receive_rgba_returns_rgba_byte_order.
+        let frame = split_frame(WIDTH, HEIGHT, [50, 100, 200, 255], [240, 150, 10, 255]);
+        let source = LegacySharedMipTexture::bgra(&frame, WIDTH, HEIGHT, 2);
+
+        let name = "etb-receive-rgba-mipmapped-test";
+        let c_name = CString::new(name).expect("sender name has no NUL");
+        let publication = unsafe {
+            ffi::spout_debug_publish_sender(
+                c_name.as_ptr(),
+                WIDTH,
+                HEIGHT,
+                source.legacy_handle(),
+                DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+            )
+        };
+        assert!(
+            !publication.is_null(),
+            "publish {name} in Spout's sender map"
+        );
+        let mut receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        // The published sender keeps no frame count, so every poll after the
+        // staging allocation reads the texture.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let received = loop {
+            match receiver.receive_rgba() {
+                Ok(Some(received)) => break Ok(received),
+                Ok(None) | Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Ok(None) => break Err(format!("no frame received from {name} within 5 s")),
+                Err(e) => break Err(format!("Spout receiver never connected to {name}: {e}")),
+            }
+        };
+        receiver.destroy();
+        unsafe { ffi::spout_debug_unpublish_sender(publication, c_name.as_ptr()) };
+        let (pixels, width, height) = received.unwrap_or_else(|e| panic!("{e}"));
+
+        assert_eq!((width, height), (WIDTH, HEIGHT));
+        let y = HEIGHT / 2;
+        assert_eq!(
+            rgba_at(&pixels, width, 8, y),
+            [200, 100, 50, 255],
+            "left half must hold mip 0's pixels"
+        );
+        assert_eq!(
+            rgba_at(&pixels, width, WIDTH - 8, y),
+            [10, 150, 240, 255],
+            "right half must hold mip 0's pixels"
         );
     }
 
