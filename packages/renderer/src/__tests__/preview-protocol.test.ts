@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { isPreviewFrameMessage } from "../client/preview-protocol";
+import { isPreviewFrameMessage, PREVIEW_FRAME_CHANNEL } from "../client/preview-protocol";
 
 /** RGBA bytes for `width * height`, so only the checked field is wrong. */
 const rgba = (width: number, height: number): Uint8Array =>
   new Uint8Array(Math.max(0, width * height * 4));
+
+describe("PREVIEW_FRAME_CHANNEL", () => {
+  // The main process sends on this channel and the preload listens on it, so
+  // the literal is part of the wire contract.
+  it("is the agreed IPC channel name", () => {
+    expect(PREVIEW_FRAME_CHANNEL).toBe("texture-bridge:preview-frame");
+  });
+});
 
 describe("isPreviewFrameMessage", () => {
   it("accepts a well-formed message", () => {

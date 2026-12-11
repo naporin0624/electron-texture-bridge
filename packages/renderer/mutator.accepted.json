@@ -11,6 +11,10 @@
     "reason": "stop() (also run by dispose()) drops the held frame and every slot queue, and nothing can be queued while stopped or disposed, so _deliverNext — which _deliverTo's finally calls even after dispose (#171) — has nothing to send without this guard",
     "where": "src/shared-texture-receiver.ts:655:9 this._disposed || !this._started -> (this._disposed && !this._started)"
   },
+  "150woxxqnjd": {
+    "reason": "start()'s never default for this.mode: createSharedTextureReceiver rejects any mode other than push / poll with a TypeError before it constructs the (unexported) bridge, and the constructor is the only write to this.mode, so no input reaches it",
+    "where": "src/shared-texture-receiver.ts:429:25 `unhandled receive mode: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "162mzdnhnzr": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/frame-source/sender.ts:55:23 `unhandled flipY choice: ${JSON.stringify(_exhaustive)}` -> ``"
@@ -22,6 +26,10 @@
   "1b6wxje04sn": {
     "reason": "ready is read only by sendFrame, which needs a window, and open() resets ready to false before it creates one; these other resets cannot change what sendFrame does",
     "where": "src/preview-manager.ts:104:18 false -> true"
+  },
+  "1bv9vm8o4yd": {
+    "reason": "start()'s never default for this.mode: createSharedTextureReceiver rejects any mode other than push / poll with a TypeError before it constructs the (unexported) bridge, and the constructor is the only write to this.mode, so no input reaches it",
+    "where": "src/shared-texture-receiver.ts:427:16 { const _exhaustive: never = this.mode; throw new Error(`un… -> {}"
   },
   "1c23q39d1at": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
@@ -71,6 +79,10 @@
     "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
     "where": "src/bridge.ts:75:41 \"\" -> \"Stryker was here!\""
   },
+  "25wdnporf3o": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/shared-texture-receiver.ts:723:29 `unhandled send result: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "274s8wfkaai": {
     "reason": "machine name only appears in UnmatchedTransitionError; the router table has a row for every (phase, event) pair (open/disposed x dispose/connect), so the reducer never throws",
     "where": "src/frame-source/router-lifecycle.ts:66:43 \"frame source router\" -> \"\""
@@ -83,9 +95,17 @@
     "reason": "_poll runs only from the interval, which dispose() clears through stop(), so no poll starts after dispose",
     "where": "src/receiver.ts:105:9 this._disposed -> false"
   },
+  "2f2fnglqhl7": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/shared-texture-receiver.ts:721:20 { const _exhaustive: never = result; throw new Error(`unhan… -> {}"
+  },
   "4ylr18ohzl": {
     "reason": "resolveElectronMajor: split() always yields at least one element, so major is never undefined (the ?? fallback is unreachable), and parseInt of '' or 'Stryker was here!' are both NaN -> 0",
     "where": "src/bridge.ts:76:36 \"\" -> \"Stryker was here!\""
+  },
+  "5w4yg7x166": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/shared-texture-receiver.ts:737:29 `unhandled slot: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "9o0aimfcxs": {
     "reason": "handlePreviewFrame after dispose: dispose() clears previewEntries, so the fan-out loop has no target even without the guard",
@@ -106,6 +126,10 @@
   "hbaldtozxp": {
     "reason": "the default pollIntervalMs (16) passes the same validation, so always validating gives the same result",
     "where": "src/shared-texture-receiver.ts:951:7 options.pollIntervalMs !== undefined -> true"
+  },
+  "hha4fm3ub8": {
+    "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
+    "where": "src/shared-texture-receiver.ts:735:20 { const _exhaustive: never = slot; throw new Error(`unhandl… -> {}"
   },
   "lkwepnops5": {
     "reason": "_deliverTo returns on _disposed as soon as the send settles, before the result is consumed, so mapping a post-dispose rejection to skipped is unobservable",

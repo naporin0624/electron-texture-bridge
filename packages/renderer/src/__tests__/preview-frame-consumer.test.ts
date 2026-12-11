@@ -67,6 +67,7 @@ describe("consumePreviewFrames", () => {
 
     expect(onError).toHaveBeenCalledTimes(2);
     expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+    expect(onError.mock.calls[0]?.[0]).toHaveProperty("message", "Malformed preview frame message");
     expect(onFrame).toHaveBeenCalledTimes(1);
   });
 
@@ -84,6 +85,23 @@ describe("consumePreviewFrames", () => {
 
     expect(onError).toHaveBeenCalledWith(boom);
     expect(onFrame).toHaveBeenCalledTimes(2);
+  });
+
+  it("wraps a non-Error thrown by onFrame in an Error that keeps the value as its cause", () => {
+    const ipc = makeIpc();
+    const onFrame = vi.fn(() => {
+      throw "draw failed";
+    });
+    const onError = vi.fn();
+    consumePreviewFrames(ipc, { onFrame, onError });
+
+    emitFrame(ipc, { width: 1, height: 1, data: new Uint8Array(4) });
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    const [error] = onError.mock.calls[0] ?? [];
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toHaveProperty("message", "draw failed");
+    expect(error).toHaveProperty("cause", "draw failed");
   });
 
   it("falls back to console.error when no onError is given", () => {
@@ -111,6 +129,19 @@ describe("consumePreviewFrames", () => {
 
     expect(onFrame).not.toHaveBeenCalled();
     expect(ipc.listenerCount(PREVIEW_FRAME_CHANNEL)).toBe(0);
+  });
+
+  it("removes its listener from the ipc source only once, however often dispose() runs", () => {
+    const ipc = makeIpc();
+    const removeListener = vi.spyOn(ipc, "removeListener");
+    const registration = consumePreviewFrames(ipc, { onFrame: vi.fn() });
+
+    registration.dispose();
+    registration.dispose();
+    registration.dispose();
+
+    expect(removeListener).toHaveBeenCalledTimes(1);
+    expect(removeListener).toHaveBeenCalledWith(PREVIEW_FRAME_CHANNEL, expect.any(Function));
   });
 
   it("lets several consumers share one ipc source independently", () => {
