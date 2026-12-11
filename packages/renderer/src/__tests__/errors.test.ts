@@ -3,6 +3,7 @@ import {
   FrameReceiveError,
   FrameSourceNotFoundError,
   FrameSourcePrefixConflictError,
+  FrameSourceDisposedError,
   FrameSourceRouterDisposedError,
   ReceiverStoppedError,
   SharedTextureReceiverAlreadyBoundError,
@@ -87,6 +88,15 @@ describe("renderer error classes", () => {
     expect(error.ref).toBe("sender:Resolume");
     expect(error.message).toBe(
       'frame source router has been disposed; cannot connect "sender:Resolume"',
+    );
+  });
+
+  it("FrameSourceDisposedError names the ref connected after the plugin's dispose", () => {
+    const error = new FrameSourceDisposedError("sender:Resolume");
+    expect(error.name).toBe("FrameSourceDisposedError");
+    expect(error.ref).toBe("sender:Resolume");
+    expect(error.message).toBe(
+      'frame source plugin has been disposed; cannot connect "sender:Resolume"',
     );
   });
 

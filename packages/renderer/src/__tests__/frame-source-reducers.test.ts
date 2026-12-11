@@ -12,6 +12,8 @@ import type { ConnectionEvent, ConnectionPhase } from "../frame-source/sender-co
 import { reduceReceiver } from "../frame-source/shared-receiver";
 import type { ReceiverEvent, ReceiverPhase, SharedReceiver } from "../frame-source/shared-receiver";
 import { reduceRouter } from "../frame-source/router-lifecycle";
+import { reduceSenderSource } from "../frame-source/sender-source-lifecycle";
+import type { SenderSourceEvent, SenderSourcePhase } from "../frame-source/sender-source-lifecycle";
 import type { RouterPhase } from "../frame-source/router-lifecycle";
 import type { FrameSourcePlugin } from "../frame-source/types";
 import type { SharedTextureReceiverBridge } from "../shared-texture-receiver";
@@ -361,5 +363,135 @@ describe("reduceRouter", () => {
       next: disposed,
       effects: [],
     });
+  });
+});
+
+describe("reduceSenderSource", () => {
+  const keyA = "A\u0000default";
+  const keyB = "B\u0000default";
+  const sharedA = placeholder<SharedReceiver>("shared A");
+  const sharedB = placeholder<SharedReceiver>("shared B");
+  // `key` is the only field the reducer reads off a SharedReceiver.
+  Object.assign(sharedA, { key: keyA });
+  Object.assign(sharedB, { key: keyB });
+  const strayA = placeholder<SharedReceiver>("stray A");
+  Object.assign(strayA, { key: keyA });
+  const options = { senderName: "A", pollIntervalMs: 8 };
+  const open = (entries: readonly (readonly [string, SharedReceiver])[]): SenderSourcePhase => ({
+    phase: "open",
+    receivers: new Map(entries),
+  });
+  const disposed: SenderSourcePhase = { phase: "disposed" };
+  const connectA: SenderSourceEvent = { kind: "connect", ref: "sender:A", key: keyA, options };
+
+  it.each<[string, SenderSourcePhase, SenderSourceEvent, ReturnType<typeof reduceSenderSource>]>([
+    [
+      "acquireWhileOpen reuses the registered receiver",
+      open([[keyA, sharedA]]),
+      connectA,
+      { next: open([[keyA, sharedA]]), effects: [{ kind: "use-receiver", shared: sharedA }] },
+    ],
+    [
+      "acquireWhileOpen creates a receiver for an unknown key",
+      open([]),
+      connectA,
+      {
+        next: open([]),
+        effects: [{ kind: "create-receiver", ref: "sender:A", key: keyA, options }],
+      },
+    ],
+    [
+      "refuseConnectWhenDisposed",
+      disposed,
+      connectA,
+      { next: disposed, effects: [{ kind: "refuse-connect", ref: "sender:A" }] },
+    ],
+    [
+      "registerWhileOpen",
+      open([[keyB, sharedB]]),
+      { kind: "register", ref: "sender:A", shared: sharedA },
+      {
+        next: open([
+          [keyB, sharedB],
+          [keyA, sharedA],
+        ]),
+        effects: [{ kind: "use-receiver", shared: sharedA }],
+      },
+    ],
+    [
+      "releaseLateRegistration",
+      disposed,
+      { kind: "register", ref: "sender:A", shared: sharedA },
+      {
+        next: disposed,
+        effects: [
+          { kind: "release-receiver", shared: sharedA },
+          { kind: "refuse-connect", ref: "sender:A" },
+        ],
+      },
+    ],
+    [
+      "forgetWhileOpen drops the registered receiver",
+      open([
+        [keyA, sharedA],
+        [keyB, sharedB],
+      ]),
+      { kind: "forget", shared: sharedA },
+      { next: open([[keyB, sharedB]]), effects: [] },
+    ],
+    [
+      "forgetWhileOpen keeps a newer receiver under the same key",
+      open([[keyA, sharedA]]),
+      { kind: "forget", shared: strayA },
+      { next: open([[keyA, sharedA]]), effects: [] },
+    ],
+    [
+      "ignoreForgetWhenDisposed",
+      disposed,
+      { kind: "forget", shared: sharedA },
+      { next: disposed, effects: [] },
+    ],
+    [
+      "disposeOpen releases every registered receiver",
+      open([
+        [keyA, sharedA],
+        [keyB, sharedB],
+      ]),
+      { kind: "dispose" },
+      {
+        next: disposed,
+        effects: [
+          { kind: "release-receiver", shared: sharedA },
+          { kind: "release-receiver", shared: sharedB },
+        ],
+      },
+    ],
+    ["ignoreDisposeWhenDisposed", disposed, { kind: "dispose" }, { next: disposed, effects: [] }],
+  ])("%s", (_name, state, event, expected) => {
+    expect(reduceSenderSource(state, event)).toStrictEqual(expected);
+  });
+
+  it("does not mutate the open state's registry", () => {
+    const state = open([[keyA, sharedA]]);
+    if (state.phase !== "open") throw new Error("expected an open state");
+    const before = new Map(state.receivers);
+    reduceSenderSource(state, { kind: "register", ref: "sender:B", shared: sharedB });
+    reduceSenderSource(state, { kind: "forget", shared: sharedA });
+    expect(state.receivers).toStrictEqual(before);
+  });
+
+  it("has a row for every (phase, event) pair", () => {
+    const phases: readonly SenderSourcePhase[] = [open([]), disposed];
+    const events: readonly SenderSourceEvent[] = [
+      connectA,
+      { kind: "register", ref: "sender:A", shared: sharedA },
+      { kind: "forget", shared: sharedA },
+      { kind: "dispose" },
+    ];
+    for (const state of phases) {
+      for (const event of events) {
+        expect(() => reduceSenderSource(state, event)).not.toThrow();
+      }
+    }
   });
 });
