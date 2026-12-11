@@ -15,6 +15,8 @@
 # includes vendor/ (Syphon.framework / Spout2), which build.rs needs.
 
 examine_globs = [
+  "packages/native/src/js_args.rs",
+  "packages/native/src/js_dispatch.rs",
   "packages/native/src/pixel_format.rs",
   "packages/native/src/preview_gate.rs",
   "packages/native/src/push_rejection.rs",
