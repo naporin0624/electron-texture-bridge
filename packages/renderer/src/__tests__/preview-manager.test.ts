@@ -774,6 +774,39 @@ describe("PreviewManager readiness follows the page, not the window (#291)", () 
     manager.dispose();
   });
 
+  it.each([
+    ["a malformed token", (url: string) => url.replace(/t=([0-9]+)/, "t=$1x")],
+    ["a token with a leading zero", (url: string) => url.replace(/t=([0-9]+)/, "t=0$1")],
+    ["no token", (url: string) => url.replace(/&?t=[0-9]+/, "")],
+    ["a URL it cannot parse", () => "not a url"],
+  ])("treats a navigation with %s as one it did not start", (_name, toURL) => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+    manager.updateSize(1280, 720); // token 2 is pending
+
+    startNavigation(win, toURL(loadedURL(win)));
+
+    expect(loadedToken(win)).toBe(3);
+    manager.dispose();
+  });
+
+  it("accepts its own load with a multi-digit token", () => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+    for (const width of [10, 11, 12, 13, 14, 15, 16, 17, 18]) manager.updateSize(width, 10);
+    expect(loadedToken(win)).toBe(10);
+
+    startNavigation(win, loadedURL(win));
+    ackFrom(win);
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+
+    expect(win.loadFile).toHaveBeenCalledTimes(10);
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
   it("ignores in-page and subframe navigations", () => {
     const manager = openReadyManager();
     const win = openWindowOf(manager);

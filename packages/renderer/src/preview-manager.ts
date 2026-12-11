@@ -55,16 +55,20 @@ const loadPreviewPage = (win: BrowserWindow, size: PreviewSize, token: number): 
   });
 };
 
-/** A token is a positive integer; anything else (a missing or malformed one) is `null`. */
+/**
+ * A token is an integer; anything else (a missing or malformed one) is
+ * `null`. Tokens the manager issues start at 1, so no other integer matches.
+ */
 const asToken = (value: unknown): number | null =>
-  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+  typeof value === "number" && Number.isSafeInteger(value) ? value : null;
 
-/** The `?t=` token of a URL the preview window navigates to, or `null`. */
+/** The `?t=` token of a URL the preview window navigates to, or `null` (`"2x"` is not 2). */
 const tokenOfURL = (url: string): number | null => {
   if (!URL.canParse(url)) return null;
   const raw = new URL(url).searchParams.get("t");
-  if (raw === null || !/^[0-9]+$/.test(raw)) return null;
-  return asToken(parseInt(raw, 10));
+  if (raw === null) return null;
+  const token = parseInt(raw, 10);
+  return `${token}` === raw ? asToken(token) : null;
 };
 
 type Failure = { readonly stage: PreviewFailureStage; readonly error: Error };
