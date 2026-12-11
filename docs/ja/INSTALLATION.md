@@ -58,7 +58,7 @@ npm install @napolab/texture-bridge-core
 |--------|-----------|---------|------------|
 | **Node.js** | 20+ | `node -v` | [nodejs.org](https://nodejs.org/) |
 | **pnpm** | 10.34.9（固定） | `pnpm -v` | `corepack enable` |
-| **Rust** | stable (1.75+) | `rustc --version` | [rustup.rs](https://rustup.rs/) |
+| **Rust** | 1.100.1（`rust-toolchain.toml` で固定） | `rustc --version` | [rustup.rs](https://rustup.rs/) |
 | **Electron** | 40.0.0+ | `npx electron -v` | プロジェクト依存関係としてインストール |
 
 #### Node.js のインストール
@@ -99,6 +99,8 @@ cargo --version
 ```
 
 Windows の場合は [rustup-init.exe](https://rustup.rs/) をダウンロードして実行してください。
+
+Rust の版はリポジトリ直下の `rust-toolchain.toml` で固定しています（CI も同じファイルを使います）。リポジトリの中で `cargo` を初めて実行すると、rustup がその版に切り替え、`rustfmt` と `clippy` もあわせてインストールします。`rustup toolchain install` で先にインストールしておくこともできます。
 
 ### macOS
 

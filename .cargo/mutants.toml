@@ -6,7 +6,11 @@
 # their tests run on any OS. The platform modules compile on one OS only, so a
 # mutant in `src/win/` built on macOS (or `src/mac/` on Windows) changes
 # nothing that is compiled and would be reported as missed. Run them on their
-# own OS with `-f`, which adds files to `examine_globs`:
+# own OS with `-f`, which adds files to `examine_globs`. Checked with
+# cargo-mutants 27.1.0; the docs disagree on whether CLI globs add to or
+# replace the config's, so re-check after an upgrade with
+# `cargo mutants --list-files -f '<glob>'` (the default files must still be
+# listed):
 #
 #   cargo mutants -j 2 -f 'packages/native/src/mac/*.rs' -f 'packages/native/src/lib.rs'   # macOS
 #   cargo mutants -j 2 -f 'packages/native/src/win/*.rs' -f 'packages/native/src/lib.rs'   # Windows
