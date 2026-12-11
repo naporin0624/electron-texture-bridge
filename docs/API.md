@@ -177,7 +177,7 @@ Registers a `WebContents` (e.g. a monitor/multiviewer window) to receive every s
 
 `FrameForward.dispose()` unregisters that one target and is idempotent — calling it twice, or after `bridge.dispose()` already cleared it, is a no-op. `bridge.dispose()` clears every registered forward.
 
-The receiving end needs nothing new: a forwarded target consumes frames exactly like a Syphon/Spout receiver does — call `bindSharedTextureReceiver(sharedTexture)` once at renderer startup, then `receiver.consume({ onFrame: (frame, ...extraArgs) => ... })`. The `extraArgs` passed to `forwardFrames(target, { extraArgs })` arrive verbatim as the handler's trailing arguments, so one target can demultiplex frames forwarded from several sources (e.g. tag each source with its slot index).
+The receiving end needs nothing new: a forwarded target consumes frames exactly like a Syphon/Spout receiver does — call `bindSharedTextureReceiver(sharedTexture, { registry })` once at renderer startup, then `receiver.consume({ onFrame: (frame, ...extraArgs) => ... })`. The `extraArgs` passed to `forwardFrames(target, { extraArgs })` arrive verbatim as the handler's trailing arguments, so one target can demultiplex frames forwarded from several sources (e.g. tag each source with its slot index).
 
 The current implementation imports the texture once per registered target per frame. When several targets share the same source frame, there's room to optimize to "import once per frame → send to every target → release only after all sends settle" — documented as a future option rather than built now, since no current caller needs it (a multiviewer slot is one source to one target).
 
@@ -309,15 +309,21 @@ createWorkerRenderer({
 });
 ```
 
-### `bindSharedTextureReceiver(sharedTexture)` (from `renderer/client`)
+### `bindSharedTextureReceiver(sharedTexture, { registry })` (from `renderer/client`)
 
 ```typescript
 import { sharedTexture } from "electron";
-import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
+import {
+  bindSharedTextureReceiver,
+  createSharedTextureBindingRegistry,
+} from "@napolab/texture-bridge-renderer/client";
+
+// One registry per renderer process: it records which targets have a live binding.
+const registry = createSharedTextureBindingRegistry();
 
 // Binds Electron's single sharedTexture.setSharedTextureReceiver slot —
 // the only side effect. Call once at renderer startup.
-const receiver = bindSharedTextureReceiver(sharedTexture);
+const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
 
 const registration = receiver.consume({
   onFrame: ({ textureId, videoFrame }, ...extraArgs) => {
@@ -334,21 +340,42 @@ receiver.dispose();       // tear the binding down (idempotent)
 
 Binds Electron's single `sharedTexture.setSharedTextureReceiver` slot to a fresh consumer pool and returns a `BoundSharedTextureReceiver` handle. Electron's `sharedTexture` module is passed in rather than imported, so the binding has an explicit owner and lifetime (tests can pass `{ setSharedTextureReceiver: vi.fn() }`). Requires Electron 40+.
 
+`registry` records which targets have a live binding; the library keeps no module-level state of its own. Create it once per renderer process with `createSharedTextureBindingRegistry()` and pass the same one to every bind in that process. A `SharedTextureBindingRegistry` is a `WeakSet` of targets (`has` / `add` / `delete`), so a test can inspect it or pass its own.
+
+> **One registry per process.** Registries are independent. Binding the same `sharedTexture` through two different registries is not detected and does not throw. Electron's slot is last-wins, so the second bind replaces the first one's callback and the first binding's consumers silently stop receiving frames.
+
 The handle has two methods:
 
 - **`consume(handlers)`** — registers one consumer in this binding's pool and returns `{ dispose() }` (idempotent). Purely a registration; it never touches the Electron slot. Multiple consumers coexist: each active consumer receives its own `VideoFrame` per incoming imported texture, the wrapper closes that `VideoFrame` after `onFrame` settles, and the underlying imported texture is released exactly once after all consumers have finished. `extraArgs` passed by the main process (`forwardFrames(target, { extraArgs })`, `createSharedTextureReceiver({ extraArgs })`) arrive verbatim as the handler's trailing arguments.
-- **`dispose()`** — idempotent. Drops every registered consumer and frees the `sharedTexture` target so it can be bound again. Electron has no API to unset the receiver, so the installed callback stays and keeps draining (releasing) frames that still arrive; a later `bindSharedTextureReceiver` on the same target replaces it (Electron's slot is last-wins).
+- **`dispose()`** — idempotent. Drops every registered consumer and removes the target from the registry so it can be bound again. Electron has no API to unset the receiver, so the installed callback stays and keeps draining (releasing) frames that still arrive; a later `bindSharedTextureReceiver` on the same target replaces it (Electron's slot is last-wins).
 
 Errors (both exported from `renderer/client`):
 
 | Error | Thrown when |
 | ----- | ----------- |
-| `SharedTextureReceiverAlreadyBoundError` | `bindSharedTextureReceiver` is called on a `sharedTexture` that already has a live binding. `dispose()` the existing binding first. |
+| `SharedTextureReceiverAlreadyBoundError` | `bindSharedTextureReceiver` is called on a `sharedTexture` that already has a live binding in the same `registry`. `dispose()` the existing binding first. |
 | `SharedTextureReceiverDisposedError` | `consume()` is called on a handle after its `dispose()`. |
 
-The handler types `SharedTextureConsumerFrame`, `SharedTextureConsumerHandlers`, `SharedTextureConsumerRegistration`, plus `BoundSharedTextureReceiver` and `SharedTextureReceiverTarget`, are exported from `renderer/client` as types.
+The handler types `SharedTextureConsumerFrame`, `SharedTextureConsumerHandlers`, `SharedTextureConsumerRegistration`, plus `BoundSharedTextureReceiver`, `BindSharedTextureReceiverOptions`, `SharedTextureBindingRegistry` and `SharedTextureReceiverTarget`, are exported from `renderer/client` as types.
 
-> This replaces the former global install-then-consume function pair, which has been removed. Migrate by binding once — `const receiver = bindSharedTextureReceiver(sharedTexture);` — and calling `receiver.consume(h)` wherever you previously registered a consumer.
+> This replaces the former global install-then-consume function pair, which has been removed. Migrate by binding once — `const receiver = bindSharedTextureReceiver(sharedTexture, { registry });` — and calling `receiver.consume(h)` wherever you previously registered a consumer.
+
+#### Migrating from `bindSharedTextureReceiver(sharedTexture)`
+
+The registry argument is now required (breaking). Earlier versions tracked live bindings in a hidden module-level set; that set is now the registry you pass in.
+
+```diff
+-import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
+-const receiver = bindSharedTextureReceiver(sharedTexture);
++import {
++  bindSharedTextureReceiver,
++  createSharedTextureBindingRegistry,
++} from "@napolab/texture-bridge-renderer/client";
++const registry = createSharedTextureBindingRegistry();
++const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
+```
+
+Create the registry at the top level of the preload, next to the bind, and reuse it for any later re-bind in the same process. TypeScript callers get a type error if they omit it. Plain JS (CJS) callers that omit it fail at the call with a `TypeError` (cannot destructure `registry` from `undefined`).
 
 ### `createMultiDispatcher(options)` (from `renderer/client`)
 

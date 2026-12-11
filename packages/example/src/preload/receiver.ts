@@ -8,9 +8,14 @@
 // `externalizeDepsPlugin` and resolve `electron` at runtime.
 
 import { ipcRenderer, sharedTexture } from "electron";
-import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
+import {
+  bindSharedTextureReceiver,
+  createSharedTextureBindingRegistry,
+} from "@napolab/texture-bridge-renderer/client";
 
-const receiver = bindSharedTextureReceiver(sharedTexture);
+// One registry per renderer process, shared by every bind in it.
+const registry = createSharedTextureBindingRegistry();
+const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
 
 type SenderEntry = { name: string; appName?: string };
 

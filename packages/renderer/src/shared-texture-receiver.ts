@@ -980,7 +980,7 @@ type SendResult = "delivered" | "skipped";
  * `pollIntervalMs` (`mode: "poll"`) — and delivers each frame as a GPU-shared
  * texture to `options.target`'s renderer and to every target registered with
  * `forwardFrames()`, importing each frame once. The renderer must register a
- * handler via `bindSharedTextureReceiver(sharedTexture).consume()` from
+ * handler via `bindSharedTextureReceiver(sharedTexture, { registry }).consume()` from
  * `@napolab/texture-bridge-renderer/client`.
  *
  * @throws {TypeError} `pollIntervalMs` was passed and is not a positive

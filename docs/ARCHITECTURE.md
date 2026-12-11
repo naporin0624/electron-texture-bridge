@@ -58,7 +58,7 @@ flowchart LR
     NN["native index.node<br/>TextureSender, TextureReceiver"]
   end
   subgraph rendp["Renderer process (window or preload)"]
-    RC["renderer './client'<br/>bindSharedTextureReceiver, createMultiDispatcher,<br/>createWorkerRenderer"]
+    RC["renderer './client'<br/>bindSharedTextureReceiver, createSharedTextureBindingRegistry,<br/>createMultiDispatcher, createWorkerRenderer"]
     PV["renderer dist/assets<br/>preview.html + preview-preload.js"]
   end
   subgraph workp["Web Worker (inside the offscreen renderer)"]
@@ -146,7 +146,7 @@ flowchart LR
     DEL["_deliver: sendImportedTexture<br/>sendSharedTexture, then imported.release()"]
   end
   subgraph rendp["Renderer process"]
-    BIND["bindSharedTextureReceiver(sharedTexture)<br/>one setSharedTextureReceiver callback"]
+    BIND["bindSharedTextureReceiver(sharedTexture, { registry })<br/>one setSharedTextureReceiver callback"]
     MD["per-binding multi-dispatcher"]
     C1["consume handler A"]
     C2["consume handler B"]
@@ -238,7 +238,7 @@ flowchart LR
     DS["target 'destroyed' (once)<br/>prunes the entry"]
   end
   subgraph mvp["Multiviewer renderer (preload)"]
-    BD["bindSharedTextureReceiver(sharedTexture)"]
+    BD["bindSharedTextureReceiver(sharedTexture, { registry })"]
     CS["consume onFrame(frame, slot)"]
     LF["latestFrames[slot] = videoFrame.clone()"]
     RAF["requestAnimationFrame draws 2x2 grid"]
