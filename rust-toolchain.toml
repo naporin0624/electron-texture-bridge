@@ -1,0 +1,8 @@
+# The one place the Rust version is set. rustup picks it up for every cargo /
+# rustc call under this repository (installing it on first use), and CI runs
+# `rustup toolchain install` with no arguments, which reads this file.
+# Upgrade Rust with a PR that changes this line and runs platform-smoke.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

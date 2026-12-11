@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { readCriterionDir, runTarget } from "./native-bench.mts";
+import { benchProcessEnv, readCriterionDir, runTarget } from "./native-bench.mts";
 
 const benchmarkJson = JSON.stringify({ full_id: "preview_gate/x 600 frames" });
 const sampleJson = JSON.stringify({ iters: [10, 20], times: [50_000, 80_000] });
@@ -80,7 +80,7 @@ describe("runTarget", () => {
   it("fails a target that exits 0 but leaves CRITERION_HOME empty", () => {
     const run = runTarget(
       { target: "cpu", executable: process.execPath },
-      join(state.dir, "home"),
+      { home: join(state.dir, "home"), checkout: state.dir },
       state.logFd,
       ["-e", "process.exit(0)"],
     );
@@ -93,10 +93,31 @@ describe("runTarget", () => {
   it("fails a target that exits non-zero", () => {
     const run = runTarget(
       { target: "cpu", executable: process.execPath },
-      join(state.dir, "home"),
+      { home: join(state.dir, "home"), checkout: state.dir },
       state.logFd,
       ["-e", "process.exit(3)"],
     );
     expect(run.status).toEqual({ kind: "failed", reason: "cpu exited with 3" });
+  });
+});
+
+describe("benchProcessEnv", () => {
+  it("points criterion at its home and dyld at the checkout's vendored frameworks", () => {
+    const env = benchProcessEnv({ PATH: "/usr/bin" }, "/tmp/home", "/repo/.bench-base");
+    expect(env).toEqual({
+      PATH: "/usr/bin",
+      CRITERION_HOME: "/tmp/home",
+      DYLD_FALLBACK_FRAMEWORK_PATH: join("/repo/.bench-base", "vendor"),
+    });
+  });
+
+  it("overrides values inherited from the parent environment", () => {
+    const env = benchProcessEnv(
+      { CRITERION_HOME: "/elsewhere", DYLD_FALLBACK_FRAMEWORK_PATH: "/other/vendor" },
+      "/tmp/home",
+      "/repo",
+    );
+    expect(env.CRITERION_HOME).toBe("/tmp/home");
+    expect(env.DYLD_FALLBACK_FRAMEWORK_PATH).toBe(join("/repo", "vendor"));
   });
 });
