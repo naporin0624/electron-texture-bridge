@@ -38,9 +38,23 @@ type SharedReceiver = {
 /**
  * flipY is part of the key because it is a per-receiver setting: connections
  * that want different orientations of the same sender need separate
- * receivers. NUL cannot appear in a sender name, so the join is unambiguous.
+ * receivers. An unspecified flipY gets its own `"default"` key — the
+ * receiver then applies its platform default, which may equal either
+ * explicit value, so it cannot share with them. NUL cannot appear in a
+ * sender name, so the join is unambiguous.
  */
-const toReceiverKey = (senderName: string, flipY: boolean): string => `${senderName}\u0000${flipY}`;
+const toReceiverKey = (senderName: string, flipY: boolean | undefined): string =>
+  `${senderName}\u0000${flipY ?? "default"}`;
+
+/** Receiver options; `flipY` is left out when unspecified so the receiver's platform default applies. */
+const toReceiverOptions = (
+  senderName: string,
+  pollIntervalMs: number,
+  flipY: boolean | undefined,
+): SharedTextureReceiverOptions => {
+  if (flipY === undefined) return { senderName, pollIntervalMs };
+  return { senderName, pollIntervalMs, flipY };
+};
 
 const toPluginItem = (sender: SenderInfo): FrameSourcePluginItem => ({
   id: sender.name,
@@ -112,7 +126,7 @@ class SenderFrameSource implements FrameSourcePlugin {
   }
 
   connect(id: string, target: WebContents, options: FrameSourceConnectOptions): FrameForward {
-    const shared = this.acquire(id, options.flipY ?? false);
+    const shared = this.acquire(id, options.flipY);
     const connection = new SenderConnection(this, shared, target, options);
     shared.connections.add(connection);
     // Started after the first forward is attached, so an early error has a
@@ -142,7 +156,7 @@ class SenderFrameSource implements FrameSourcePlugin {
   }
 
   /** Look up the receiver for (senderName, flipY), creating it on first use. */
-  private acquire(senderName: string, flipY: boolean): SharedReceiver {
+  private acquire(senderName: string, flipY: boolean | undefined): SharedReceiver {
     const key = toReceiverKey(senderName, flipY);
     const existing = this.receivers.get(key);
     if (existing) return existing;
@@ -152,14 +166,14 @@ class SenderFrameSource implements FrameSourcePlugin {
   }
 
   /** A target-less receiver whose fps / errors go to every attached connection. Not started. */
-  private createShared(key: string, senderName: string, flipY: boolean): SharedReceiver {
+  private createShared(
+    key: string,
+    senderName: string,
+    flipY: boolean | undefined,
+  ): SharedReceiver {
     const shared: SharedReceiver = {
       key,
-      receiver: this.deps.createReceiver({
-        senderName,
-        pollIntervalMs: this.pollIntervalMs,
-        flipY,
-      }),
+      receiver: this.deps.createReceiver(toReceiverOptions(senderName, this.pollIntervalMs, flipY)),
       connections: new Set(),
     };
     shared.receiver.on("fps", (fps) => broadcastFps(shared, fps));
@@ -183,8 +197,11 @@ export const createSenderFrameSourceWith = (
  * Frame source plugin for external senders — Syphon on macOS, Spout on
  * Windows (prefix `"sender:"`, group `"sender"`). Connections to the same
  * sender with the same `flipY` share one `createSharedTextureReceiver`;
- * the receiver is disposed when its last connection is. `flipY` defaults
- * to `false`.
+ * the receiver is disposed when its last connection is. An unspecified
+ * `flipY` is not passed on, so `createSharedTextureReceiver` applies its
+ * platform default (flipped on macOS, no-op on Windows); it shares a
+ * receiver only with other unspecified connections, never with an explicit
+ * `true` / `false`.
  */
 export const createSenderFrameSource = (
   options: SenderFrameSourceOptions = {},

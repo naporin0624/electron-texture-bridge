@@ -106,10 +106,20 @@ describe("createSenderFrameSourceWith", () => {
     });
   });
 
-  it("defaults pollIntervalMs to 8 and flipY to false", () => {
+  it("defaults pollIntervalMs to 8 and leaves flipY to the receiver's platform default", () => {
     const harness = createHarness();
     createSenderFrameSourceWith(harness.deps).connect("Resolume", target, {});
-    expect(harness.receivers[0]?.options).toEqual({
+    expect(harness.receivers[0]?.options).toStrictEqual({
+      senderName: "Resolume",
+      pollIntervalMs: 8,
+    });
+    expect(harness.receivers[0]?.options).not.toHaveProperty("flipY");
+  });
+
+  it("passes an explicit flipY: false to the receiver", () => {
+    const harness = createHarness();
+    createSenderFrameSourceWith(harness.deps).connect("Resolume", target, { flipY: false });
+    expect(harness.receivers[0]?.options).toStrictEqual({
       senderName: "Resolume",
       pollIntervalMs: 8,
       flipY: false,
@@ -119,19 +129,24 @@ describe("createSenderFrameSourceWith", () => {
   it("shares one receiver between connections with the same sender and flipY", () => {
     const harness = createHarness();
     const plugin = createSenderFrameSourceWith(harness.deps);
-    plugin.connect("Resolume", target, { extraArgs: [0] });
-    plugin.connect("Resolume", target, { extraArgs: [1], flipY: false });
+    plugin.connect("Resolume", target, { extraArgs: [0], flipY: true });
+    plugin.connect("Resolume", target, { extraArgs: [1], flipY: true });
+    plugin.connect("Resolume", target, { extraArgs: [2] });
+    plugin.connect("Resolume", target, { extraArgs: [3] });
 
-    expect(harness.receivers).toHaveLength(1);
+    expect(harness.receivers).toHaveLength(2);
     expect(harness.receivers[0]?.forwardOptions.map((o) => o?.extraArgs)).toEqual([[0], [1]]);
+    expect(harness.receivers[1]?.forwardOptions.map((o) => o?.extraArgs)).toEqual([[2], [3]]);
   });
 
-  it("uses a separate receiver per flipY", () => {
+  it("uses a separate receiver for explicit true, explicit false and unspecified flipY", () => {
     const harness = createHarness();
     const plugin = createSenderFrameSourceWith(harness.deps);
     plugin.connect("Resolume", target, { flipY: false });
     plugin.connect("Resolume", target, { flipY: true });
-    expect(harness.receivers).toHaveLength(2);
+    plugin.connect("Resolume", target, {});
+    expect(harness.receivers).toHaveLength(3);
+    expect(harness.receivers.map((r) => r.options.flipY)).toEqual([false, true, undefined]);
   });
 
   it("starts the receiver only after the first forward is attached", () => {

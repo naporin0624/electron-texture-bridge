@@ -54,7 +54,7 @@ export interface FrameSourceEntry {
 
 export interface FrameSourceConnectOptions {
   readonly extraArgs?: readonly unknown[];
-  /** 外部 sender のみ有効。receiver の共有キーの一部になる */
+  /** 外部 sender のみ有効。receiver の共有キーの一部になる。未指定なら receiver に渡さず、プラットフォーム既定に任せる */
   readonly flipY?: boolean;
   /** 転送の状態が変わったときだけ呼ばれる（FrameForwardOptions.onStatus と同じ） */
   readonly onStatus?: (status: ForwardStatus) => void;
@@ -136,7 +136,8 @@ packages/renderer/src/frame-source/
 
 ### sender plugin の振る舞い（example の `SharedSyphonReceiver` 一式を移す）
 
-- 共有キーは `${senderName}\u0000${flipY}`。`flipY` 未指定は `false`
+- 共有キーは `${senderName}\u0000${flipY}`。`flipY` 未指定のときは `${senderName}\u0000default` で、明示した `true` / `false` とは別の receiver になる
+- `flipY` 未指定のときは receiver factory に `flipY` を渡さない。`createSharedTextureReceiver` のプラットフォーム既定（macOS は反転、Windows は何もしない）に任せる
 - 同じキーの 2 回目以降の connect は、同じ receiver に `forwardFrames` を足すだけにする
 - receiver の `start()` は、最初の forward を足した後に呼ぶ。早いエラーにも届け先があるようにするため
 - receiver の `fps` / `error` イベントは、その時点でつながっている全接続の `onFps` / `onError` に配る
@@ -193,7 +194,8 @@ packages/renderer/src/frame-source/
    - 生成後に Map に足した bridge も見える
 5. **sender plugin**：fake の receiver で確かめる
    - 同じキーなら receiver は 1 つ
-   - `flipY` が違えば別の receiver
+   - `flipY` が違えば別の receiver（`true` / `false` / 未指定の 3 通り）
+   - `flipY` 未指定なら receiver factory に `flipY` を渡さない
    - `start` は最初の forward の後
    - fps / error が全接続に届く
    - 最後の dispose で receiver が dispose される

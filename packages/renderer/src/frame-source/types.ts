@@ -15,7 +15,12 @@ export interface FrameSourceEntry {
 export interface FrameSourceConnectOptions {
   /** Tag delivered to `bindSharedTextureReceiver(...).consume()`'s handler as varargs (e.g. a slot number) */
   readonly extraArgs?: readonly unknown[];
-  /** External senders only. Part of the shared receiver's key. Defaults to `false` */
+  /**
+   * External senders only. Part of the shared receiver's key. When omitted it
+   * is not passed to `createSharedTextureReceiver`, so the receiver's platform
+   * default applies (flipped on macOS, no-op on Windows), and the connection
+   * shares a receiver only with other connections that omit it
+   */
   readonly flipY?: boolean;
   /** Called only when the delivery state changes (same as {@link FrameForwardOptions.onStatus}) */
   readonly onStatus?: (status: ForwardStatus) => void;
