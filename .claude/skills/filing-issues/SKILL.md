@@ -5,9 +5,9 @@ description: Use when you notice a problem during work that is outside the curre
 
 # Filing issues
 
-A problem or side topic found mid-session is filed as a GitHub issue **first**: not fixed inline, not left in chat, and without asking the user whether to work on it. Fixing it inline mixes unrelated changes into the current PR; only mentioning it loses it.
+A problem or side topic outside the current task, found mid-session, is filed as a GitHub issue **first**: not fixed inline, not left in chat, and without asking the user whether to work on it. Fixing it inline mixes unrelated changes into the current PR; only mentioning it loses it.
 
-File when the problem is **out of scope** for the current task: bugs, test gaps, doc / comment drift, flaky or slow tooling, CI problems. If it also blocks the current task, file it and tell the user it blocks.
+File when the problem is **out of scope** for the current task: bugs, test gaps, doc / comment drift, flaky or slow tooling, CI problems. If it also blocks the current task, file it and tell the user. If you then fix it, do so on a separate branch / PR off `origin/main` that links the issue, and stack the current work on top.
 
 When work on a filed issue starts, start it in a **fork session** automatically, without asking. The current session keeps its own task.
 
@@ -56,16 +56,16 @@ gh issue create --title "<title>" --body-file <scratchpad>/issue.md
 
 ## 4. Big problems: parent issue + sub-issues
 
-A problem is "big" when it needs several independent fixes, spans several PRs or packages, or one tool run produced many findings (e.g. one mutator run → #121–#130). Then:
+A problem is "big" when it needs several independent fixes, spans several PRs or packages, or one tool run produced many findings (e.g. one mutator run → #119–#130). Then:
 
 1. Create a **parent** issue: the overall problem, scope, and why the pieces belong together. Keep it short; GitHub shows the sub-issue list and progress on the parent, so a checklist in the body is optional.
 2. Create one **child** issue per independently fixable piece (each one PR), using the body template above.
 3. Attach the children as GitHub sub-issues.
 
-With gh 2.10x+ (`gh issue create --help` lists `--parent`):
+When `gh issue create --help` lists `--parent` (verified on gh 2.103.3):
 
 ```bash
-gh issue create --title "<child title>" --body-file child.md --parent <parent-number>
+gh issue create --title "<child title>" --body-file <scratchpad>/child.md --parent <parent-number>
 gh issue edit <parent-number> --add-sub-issue 123,124      # attach existing issues
 gh issue edit <child-number> --parent <parent-number>      # same, from the child side
 gh issue view <parent-number>                              # shows sub-issues / progress
@@ -76,10 +76,10 @@ Fallback with the REST API (older gh). `sub_issue_id` is the child's numeric **i
 ```bash
 id=$(gh api repos/{owner}/{repo}/issues/<child-number> -q .id)
 gh api -X POST repos/{owner}/{repo}/issues/<parent-number>/sub_issues -F sub_issue_id="$id"
-gh api repos/{owner}/{repo}/issues/<parent-number>/sub_issues -q '.[] | "#\(.number) \(.state) \(.title)"'
+gh api --paginate repos/{owner}/{repo}/issues/<parent-number>/sub_issues -q '.[] | "#\(.number) \(.state) \(.title)"'
 ```
 
-`gh api` fills in `{owner}/{repo}` from the current checkout. `-F` (not `-f`) sends the id as an integer. Add `-F replace_parent=true` to move a child that already has a parent. Limits: 100 sub-issues per parent, 8 levels of nesting.
+`gh api` fills in `{owner}/{repo}` from the current checkout. `-F` (not `-f`) sends the id as an integer. Add `-F replace_parent=true` to move a child that already has a parent. Limits: 100 sub-issues per parent, 8 levels of nesting ([docs](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues)).
 
 Reference: <https://docs.github.com/en/rest/issues/sub-issues>
 
