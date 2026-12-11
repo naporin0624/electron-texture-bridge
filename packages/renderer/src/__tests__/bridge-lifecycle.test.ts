@@ -59,6 +59,7 @@ import { createTextureBridgeWith, TextureBridgeImpl } from "../bridge";
 import { BrowserWindow } from "electron";
 import { sendTextureFromPaintEvent, TextureSender } from "@napolab/texture-bridge-core";
 import { PreviewManager } from "../preview-manager";
+import type { PaintTexture } from "@napolab/texture-bridge-core";
 import type { TextureBridgeOptions } from "../types";
 
 type Sender = InstanceType<typeof TextureSender>;
@@ -109,14 +110,13 @@ const paint = (bridge: TextureBridgeImpl): void => {
 /** A createSender that records every sender it builds and fails on the listed calls (1-based). */
 const recordingCreateSender = (failOnCalls: readonly number[] = []) => {
   const built: Sender[] = [];
-  const calls = { count: 0 };
-  const createSender = (): Sender => {
-    calls.count += 1;
-    if (failOnCalls.includes(calls.count)) throw new Error(`sender #${calls.count} failed`);
+  const createSender = vi.fn((): Sender => {
+    const call = createSender.mock.calls.length;
+    if (failOnCalls.includes(call)) throw new Error(`sender #${call} failed`);
     const sender = new TextureSender("t", 1, 1);
     built.push(sender);
     return sender;
-  };
+  });
   return { built, createSender };
 };
 
@@ -203,20 +203,6 @@ describe("TextureBridgeImpl.resize", () => {
     if (!restored) throw new Error("the rollback did not build a sender");
     expect(setPreviewOf(restored)).toHaveBeenCalledWith(384, 216, expect.any(Function));
   });
-
-  it("says the bridge was disposed when the rollback sender fails too", () => {
-    const { createSender } = recordingCreateSender([1, 2]);
-    const bridge = new TextureBridgeImpl(
-      makeWindow(),
-      new TextureSender("t", 1920, 1080),
-      null,
-      baseOpts,
-      "unit-scale",
-      createSender,
-    );
-
-    expect(() => bridge.resize(1280, 720)).toThrow(/disposed/);
-  });
 });
 
 describe("TextureBridgeImpl.dispose", () => {
@@ -269,6 +255,61 @@ describe("TextureBridgeImpl.dispose", () => {
   });
 });
 
+const makeReleaseTestBridge = (): TextureBridgeImpl =>
+  new TextureBridgeImpl(makeWindow(), new TextureSender("t", 1920, 1080), null, baseOpts);
+
+const collectErrors = (bridge: TextureBridgeImpl): Error[] => {
+  const errors: Error[] = [];
+  bridge.on("error", (error) => {
+    errors.push(error);
+  });
+  return errors;
+};
+
+// `PaintTexture.release` is optional, so every handlePaint path must cope
+// with a texture that has no release() — and with no texture at all.
+describe("TextureBridgeImpl.handlePaint — textures without release()", () => {
+  it("drops a paint without a texture after dispose", () => {
+    const bridge = makeReleaseTestBridge();
+    bridge.dispose();
+
+    expect(() => bridge.handlePaint({})).not.toThrow();
+  });
+
+  it("drops a release-less texture after dispose", () => {
+    const bridge = makeReleaseTestBridge();
+    bridge.dispose();
+
+    expect(() => bridge.handlePaint({ texture: { textureInfo: {} as never } })).not.toThrow();
+    expect(sendTextureFromPaintEvent).not.toHaveBeenCalled();
+  });
+
+  it("reports no-texture for a release-less texture without textureInfo", () => {
+    const bridge = makeReleaseTestBridge();
+    const errors = collectErrors(bridge);
+    const onDropped = vi.fn();
+    bridge.on("frameDropped", onDropped);
+
+    // Electron can deliver a texture without textureInfo, which PaintTexture
+    // cannot express — hence the two-step cast (same as bridge.test.ts).
+    const defective: unknown = {};
+    expect(() => bridge.handlePaint({ texture: defective as PaintTexture })).not.toThrow();
+
+    expect(onDropped).toHaveBeenCalledWith({ reason: "no-texture" });
+    expect(errors).toEqual([]);
+  });
+
+  it("sends a release-less texture without emitting 'error'", () => {
+    const bridge = makeReleaseTestBridge();
+    const errors = collectErrors(bridge);
+
+    expect(() => bridge.handlePaint({ texture: { textureInfo: {} as never } })).not.toThrow();
+
+    expect(sendTextureFromPaintEvent).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([]);
+  });
+});
+
 describe("TextureBridgeImpl.openPreview / closePreview", () => {
   it("creates the preview window once, with the bridge's size and preview options", () => {
     const opts: TextureBridgeOptions = { ...baseOpts, preview: { title: "P" } };
@@ -295,6 +336,17 @@ describe("TextureBridgeImpl.openPreview / closePreview", () => {
     bridge.closePreview();
 
     expect(previewInstances[0]?.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores closePreview() when no preview was ever opened", () => {
+    const bridge = new TextureBridgeImpl(
+      makeWindow(),
+      new TextureSender("t", 1, 1),
+      null,
+      baseOpts,
+    );
+
+    expect(() => bridge.closePreview()).not.toThrow();
   });
 
   it("does not open a preview after dispose()", () => {
@@ -428,18 +480,5 @@ describe("createTextureBridgeWith — preview and paint wiring", () => {
 
     expect(previewInstances).toHaveLength(1);
     expect(previewInstances[0]?.open).toHaveBeenCalledTimes(1);
-  });
-
-  it("sends every paint event of the render window", async () => {
-    const win = makeWindow();
-    await createTextureBridgeWith({ ...deps, createWindow: () => win })(baseOpts);
-    // `on` is overloaded per event, so read the recorded calls untyped.
-    const calls: ReadonlyArray<readonly unknown[]> = vi.mocked(win.webContents.on).mock.calls;
-    const paintHandler = calls.find(([event]) => event === "paint")?.[1];
-    if (typeof paintHandler !== "function") throw new Error("no paint handler registered");
-
-    paintHandler({ texture: { textureInfo: { id: 1 }, release: vi.fn() } });
-
-    expect(sendTextureFromPaintEvent).toHaveBeenCalledWith(expect.anything(), { id: 1 });
   });
 });

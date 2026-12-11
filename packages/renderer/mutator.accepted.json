@@ -11,8 +11,12 @@
     "reason": "timer.unref?.() -> timer.unref(): Node timers always have unref; the unref call itself is asserted by bridge-lifecycle.test.ts",
     "where": "src/bridge.ts:491:16 ?. -> "
   },
+  "1nnof6w6trb": {
+    "reason": "\"ok\" is only the internal dedupe key stored in entry.lastStatus; any constant distinct from every failure reason (\"\" included) dedupes the same way and nothing outside settleForward reads it",
+    "where": "src/bridge.ts:251:36 \"ok\" -> \"\""
+  },
   "1u2aj92ytmd": {
-    "reason": "applyPreviewTap after dispose: dispose() clears previewEntries and unhooks destroyed listeners, FrameForward.dispose() returns early once its entry is gone, and resize() returns early when disposed, so no caller reaches the guard",
+    "reason": "applyPreviewTap after dispose IS reachable (unhookDestroyedListener returns early for an already-destroyed target, so its onDestroyed can still fire later; or dispose() runs during a \"destroyed\" emit), but the guard is equivalent: dispose() clears previewEntries and sets appliedPreview to null, so wanted === applied === null and the bounds check right below returns before touching the sender",
     "where": "src/bridge.ts:446:9 this._disposed -> false"
   },
   "234169klb4i": {
