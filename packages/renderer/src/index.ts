@@ -3,6 +3,19 @@ export type { TextureBridgeDeps } from "./bridge";
 export { createTextureReceiver } from "./receiver";
 export { createSharedTextureReceiver } from "./shared-texture-receiver";
 export { SenderDiscovery } from "./discovery";
+export { createFrameSourceRouter } from "./frame-source/router";
+export { createLocalFrameSource } from "./frame-source/local";
+export type { LocalFrameSourceBridge } from "./frame-source/local";
+export { createSenderFrameSource } from "./frame-source/sender";
+export type { SenderFrameSourceOptions } from "./frame-source/sender";
+export type {
+  FrameSourceEntry,
+  FrameSourceConnectOptions,
+  FrameSourcePlugin,
+  FrameSourcePluginItem,
+  FrameSourceRouter,
+  FrameSourceRouterOptions,
+} from "./frame-source/types";
 export type {
   TextureBridgeOptions,
   PreviewOptions,
@@ -36,4 +49,7 @@ export {
   TextureDeliveryError,
   UnsupportedPixelFormatError,
   ReceiverStoppedError,
+  UnknownFrameSourceError,
+  FrameSourceNotFoundError,
+  FrameSourcePrefixConflictError,
 } from "./errors";

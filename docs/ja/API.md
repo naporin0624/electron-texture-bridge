@@ -339,6 +339,55 @@ interface SenderInfo {
 }
 ```
 
+### Frame source plugin: `createFrameSourceRouter(plugins, options?)`
+
+`"<prefix><id>"` の ref（例: `"local:Deck-A"`、`"sender:Resolume"`）を、その prefix を持つ plugin に振り分けます。source の種類ごとに plugin が 1 つあります。モニター用のウィンドウは `router.list()` で全 source を一覧し、`router.connect(ref, target, options)` で 1 つにつなぎます。返る `FrameForward` は `TextureBridge.forwardFrames` と同じ handle です。source の種類を足すときは `FrameSourcePlugin` を 1 つ書いて登録します。
+
+```typescript
+import {
+  createFrameSourceRouter,
+  createLocalFrameSource,
+  createSenderFrameSource,
+} from "@napolab/texture-bridge-renderer";
+
+const router = createFrameSourceRouter(
+  [createLocalFrameSource(localBridges), createSenderFrameSource()],
+  { onListError: (error, plugin) => console.error(plugin.prefix, error) },
+);
+
+router.list(); // [{ ref: "local:Deck-A", label: "Deck A", group: "local" }, { ref: "sender:Resolume", ... }]
+const forward = router.connect("sender:Resolume", monitor.webContents, {
+  extraArgs: [slot],
+  flipY: false,
+  onStatus: (status) => {},  // 転送の状態が変わったとき
+  onFps: (fps) => {},        // 受信側の fps（外部 sender）
+  onError: (error) => {},    // 受信側のエラー（外部 sender）
+});
+forward.dispose();
+router.dispose(); // 全 plugin を登録と逆の順で dispose する
+```
+
+- 一番長い prefix が優先されます。空の prefix や重複した prefix は、生成時に `FrameSourcePrefixConflictError` を投げます。
+- どの prefix にも当たらない ref では `connect` が `UnknownFrameSourceError` を投げます。plugin が知らない id では plugin が `FrameSourceNotFoundError` を投げます。そのため `ipcMain.handle` の invoke は、つながったように見えずに reject されます。
+- `list()` が throw した plugin は `onListError` に渡され、0 件として扱われます。他の plugin の結果は返ります。
+
+| Plugin | prefix / group | 説明 |
+| --- | --- | --- |
+| `createLocalFrameSource(bridges)` | `local:` / `local` | `bridges: ReadonlyMap<id, { label, bridge }>` は参照のまま持つので、後から足した bridge も見えます。`extraArgs` / `onStatus` だけを使います。bridge は dispose しません。 |
+| `createSenderFrameSource({ pollIntervalMs? })` | `sender:` / `sender` | `listSenders()` の外部 sender（macOS は Syphon、Windows は Spout）。label は `appName` があれば `name (appName)` です。同じ sender・同じ `flipY`（既定 `false`）の接続は `createSharedTextureReceiver` を 1 つ共有します。fps とエラーはつながっている全接続に届き、最後の接続の dispose で receiver も dispose されます。`pollIntervalMs` の既定は 8 です。 |
+
+plugin の書き方:
+
+```typescript
+const plugin: FrameSourcePlugin = {
+  prefix: "ndi:",
+  group: "ndi",
+  list: () => [{ id: "Camera 1", label: "Camera 1" }],
+  connect: (id, target, options) => { /* FrameForward を返すか、FrameSourceNotFoundError を投げる */ },
+  dispose: () => { /* 任意。冪等にする */ },
+};
+```
+
 ### Worker プロトコル型（`renderer/worker` から）
 
 ```typescript

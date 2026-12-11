@@ -450,6 +450,55 @@ interface SenderInfo {
 }
 ```
 
+### Frame source plugins: `createFrameSourceRouter(plugins, options?)`
+
+Routes `"<prefix><id>"` refs (e.g. `"local:Deck-A"`, `"sender:Resolume"`) to the plugin that owns the prefix — one plugin per kind of frame source. A monitor window lists every source with `router.list()` and connects one with `router.connect(ref, target, options)`; the returned `FrameForward` is the same handle `TextureBridge.forwardFrames` returns. Adding a kind of source means writing one `FrameSourcePlugin` and registering it.
+
+```typescript
+import {
+  createFrameSourceRouter,
+  createLocalFrameSource,
+  createSenderFrameSource,
+} from "@napolab/texture-bridge-renderer";
+
+const router = createFrameSourceRouter(
+  [createLocalFrameSource(localBridges), createSenderFrameSource()],
+  { onListError: (error, plugin) => console.error(plugin.prefix, error) },
+);
+
+router.list(); // [{ ref: "local:Deck-A", label: "Deck A", group: "local" }, { ref: "sender:Resolume", ... }]
+const forward = router.connect("sender:Resolume", monitor.webContents, {
+  extraArgs: [slot],
+  flipY: false,
+  onStatus: (status) => {},  // forward delivery state transitions
+  onFps: (fps) => {},        // receive-side fps (external senders)
+  onError: (error) => {},    // receive-side errors (external senders)
+});
+forward.dispose();
+router.dispose(); // disposes every plugin, in reverse registration order
+```
+
+- The longest matching prefix wins. An empty or duplicate prefix throws `FrameSourcePrefixConflictError` at creation.
+- `connect` throws `UnknownFrameSourceError` when no prefix matches, and the plugin throws `FrameSourceNotFoundError` for an unknown id — so an `ipcMain.handle` invoke rejects instead of looking connected.
+- A plugin whose `list()` throws is reported to `onListError` and counts as empty; the other plugins' entries are still returned.
+
+| Plugin | Prefix / group | Notes |
+| --- | --- | --- |
+| `createLocalFrameSource(bridges)` | `local:` / `local` | `bridges: ReadonlyMap<id, { label, bridge }>` is kept by reference (bridges added later are visible). Uses `extraArgs` / `onStatus` only. Never disposes the bridges. |
+| `createSenderFrameSource({ pollIntervalMs? })` | `sender:` / `sender` | External senders (Syphon on macOS, Spout on Windows) from `listSenders()`; label is `name (appName)` when `appName` exists. Connections to the same sender with the same `flipY` (default `false`) share one `createSharedTextureReceiver`; its fps / errors reach every attached connection, and it is disposed with its last connection. `pollIntervalMs` defaults to 8. |
+
+Writing a plugin:
+
+```typescript
+const plugin: FrameSourcePlugin = {
+  prefix: "ndi:",
+  group: "ndi",
+  list: () => [{ id: "Camera 1", label: "Camera 1" }],
+  connect: (id, target, options) => { /* return a FrameForward, or throw FrameSourceNotFoundError */ },
+  dispose: () => { /* optional, idempotent */ },
+};
+```
+
 ### Worker Protocol Types (from `renderer/worker`)
 
 ```typescript
