@@ -257,6 +257,14 @@ const INERT_FORWARD: FrameForward = { dispose: () => {}, active: false };
  */
 export type SharedTextureReceiveMode = "push" | "poll";
 
+/**
+ * Runtime check for {@link SharedTextureReceiveMode}. The option is typed, but
+ * plain JS callers (or a cast) can pass any value, and `start()` must not be
+ * the first place that notices.
+ */
+const isReceiveMode = (value: unknown): value is SharedTextureReceiveMode =>
+  value === "push" || value === "poll";
+
 /** Push where the native addon supports it (Syphon / Spout), poll elsewhere. */
 const resolveDefaultMode = (platform: NodeJS.Platform): SharedTextureReceiveMode => {
   switch (platform) {
@@ -951,6 +959,7 @@ type SendResult = "delivered" | "skipped";
  *
  * @throws {TypeError} `pollIntervalMs` was passed and is not a positive
  * finite number.
+ * @throws {TypeError} `mode` was passed and is neither `"push"` nor `"poll"`.
  * @throws when the native `TextureReceiver` cannot be constructed — most
  * commonly no sender is publishing under `senderName` yet.
  *
@@ -984,6 +993,9 @@ export const createSharedTextureReceiver = (
     if (!Number.isFinite(pollIntervalMs) || pollIntervalMs <= 0) {
       throw new TypeError("pollIntervalMs must be a positive finite number");
     }
+  }
+  if (!isReceiveMode(mode)) {
+    throw new TypeError(`mode must be "push" or "poll", got ${JSON.stringify(mode)}`);
   }
 
   const receiver = new TextureReceiver(senderName, appName, serverUuid);

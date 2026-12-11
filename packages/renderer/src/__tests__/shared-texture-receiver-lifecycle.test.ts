@@ -906,6 +906,17 @@ describe("SharedTextureReceiverBridge lifecycle", () => {
     );
   });
 
+  it("rejects a mode outside push / poll at construction", () => {
+    // Plain JS callers (or a cast) can pass any string; start() must not be
+    // the first place that notices.
+    const create = () =>
+      createSharedTextureReceiver({ senderName: "test", mode: "pull" as never, flipY: true });
+
+    expect(create).toThrow(TypeError);
+    expect(create).toThrow('mode must be "push" or "poll", got "pull"');
+    expect(mockReceiver.setFlipY).not.toHaveBeenCalled();
+  });
+
   it("keeps the native receive error as the FrameReceiveError cause", async () => {
     const cause = new Error("receive failed");
     mockReceiver.receiveSharedTexture.mockImplementationOnce(() => {
