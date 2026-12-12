@@ -47,6 +47,7 @@ export {
   FrameReceiveError,
   TextureImportError,
   TextureDeliveryError,
+  PreviewLoadError,
   UnsupportedPixelFormatError,
   ReceiverStoppedError,
   UnknownFrameSourceError,

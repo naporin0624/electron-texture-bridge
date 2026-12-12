@@ -26,14 +26,15 @@ const frame = { frame: 7 };
 const importError = new Error("import failed");
 const sendError = new Error("send failed");
 const laterImportError = new Error("import failed again");
+const loadError = new Error("preview page could not load: ERR_FILE_NOT_FOUND");
 const noFailure: PreviewFailure = { stage: "none" };
 const importFailure: PreviewFailure = { stage: "import", error: importError };
 const sendFailure: PreviewFailure = { stage: "send", error: sendError };
 
 // The window's first page (token 1) has started; a resize loads token 2.
-const page: PreviewPage = { token: 1, started: 1 };
-const reloading: PreviewPage = { token: 2, started: 1 };
-const firstPage: PreviewPage = { token: 1, started: 0 };
+const page: PreviewPage = { token: 1, started: 1, failures: 0 };
+const reloading: PreviewPage = { token: 2, started: 1, failures: 0 };
+const firstPage: PreviewPage = { token: 1, started: 0, failures: 0 };
 
 const closed: Phase = { kind: "closed", size };
 const loading: Phase = { kind: "loading", win, listener, size, page, failure: noFailure };
@@ -55,8 +56,18 @@ const ev = {
     token,
   }),
   gone: (w: Win): Event => ({ kind: "render-process-gone", win: w }),
-  due: (w: Win, token: number): Event => ({ kind: "reload-due", win: w, token }),
-  loadFailed: (w: Win, token: number | null): Event => ({ kind: "load-failed", win: w, token }),
+  due: (w: Win, token: number, alive = true): Event => ({
+    kind: "reload-due",
+    win: w,
+    token,
+    alive,
+  }),
+  loadFailed: (w: Win, token: number | null): Event => ({
+    kind: "load-failed",
+    win: w,
+    token,
+    error: loadError,
+  }),
   send: (alive: boolean): Event => ({ kind: "send", frame, alive }),
   resize: (alive: boolean): Event => ({ kind: "update-size", size: nextSize, alive }),
   close: (alive: boolean): Event => ({ kind: "close", alive }),
@@ -286,13 +297,13 @@ const rows: readonly Row[] = [
     "loading + its own load starting records it",
     { ...loading, page: reloading },
     ev.navigated(win, 2),
-    stay({ ...loading, page: { token: 2, started: 2 } }),
+    stay({ ...loading, page: { token: 2, started: 2, failures: 0 } }),
   ],
   [
     "loading + a superseded load of its own starting records it",
-    { ...loading, page: { token: 3, started: 1 } },
+    { ...loading, page: { token: 3, started: 1, failures: 0 } },
     ev.navigated(win, 2),
-    stay({ ...loading, page: { token: 3, started: 2 } }),
+    stay({ ...loading, page: { token: 3, started: 2, failures: 0 } }),
   ],
   [
     "ready + the page reloading itself reloads with a new token",
@@ -300,7 +311,7 @@ const rows: readonly Row[] = [
     ev.navigated(win, 1),
     {
       next: { ...loading, page: reloading },
-      effects: [{ kind: "schedule-reload", win, token: 2, after: "navigation" }],
+      effects: [{ kind: "schedule-reload", win, token: 2, delayMs: 0 }],
     },
   ],
   [
@@ -309,7 +320,7 @@ const rows: readonly Row[] = [
     ev.navigated(win, null),
     {
       next: { ...loading, page: reloading },
-      effects: [{ kind: "schedule-reload", win, token: 2, after: "navigation" }],
+      effects: [{ kind: "schedule-reload", win, token: 2, delayMs: 0 }],
     },
   ],
   [
@@ -318,7 +329,7 @@ const rows: readonly Row[] = [
     ev.navigated(win, 9),
     {
       next: { ...loading, page: reloading },
-      effects: [{ kind: "schedule-reload", win, token: 2, after: "navigation" }],
+      effects: [{ kind: "schedule-reload", win, token: 2, delayMs: 0 }],
     },
   ],
   ["ready + another window's navigation is ignored", ready, ev.navigated(otherWin, 1), stay(ready)],
@@ -339,7 +350,7 @@ const rows: readonly Row[] = [
     "loading + a crash before its own load started stops counting that load as its own",
     { ...loading, page: firstPage },
     ev.gone(win),
-    stay({ ...loading, page: { token: 2, started: 1 } }),
+    stay({ ...loading, page: { token: 2, started: 1, failures: 0 } }),
   ],
   [
     "loading + its scheduled reload is due loads the page",
@@ -352,9 +363,9 @@ const rows: readonly Row[] = [
   ],
   [
     "loading + a superseded reload is due does nothing",
-    { ...loading, page: { token: 3, started: 1 } },
+    { ...loading, page: { token: 3, started: 1, failures: 0 } },
     ev.due(win, 2),
-    stay({ ...loading, page: { token: 3, started: 1 } }),
+    stay({ ...loading, page: { token: 3, started: 1, failures: 0 } }),
   ],
   [
     "loading + another window's reload is due does nothing",
@@ -364,13 +375,70 @@ const rows: readonly Row[] = [
   ],
   ["ready + a reload due for an old token does nothing", ready, ev.due(win, 0), stay(ready)],
   [
-    "loading + its current load failing schedules a retry with a new token",
+    "loading + the first failure of its current load reports once and retries after 250 ms",
     { ...loading, page: reloading },
     ev.loadFailed(win, 2),
     {
-      next: { ...loading, page: { token: 3, started: 1 } },
-      effects: [{ kind: "schedule-reload", win, token: 3, after: "failure" }],
+      next: { ...loading, page: { token: 3, started: 1, failures: 1 } },
+      effects: [
+        { kind: "report-error", error: loadError },
+        { kind: "schedule-reload", win, token: 3, delayMs: 250 },
+      ],
     },
+  ],
+  [
+    "loading + a later failure in the same run backs off without reporting",
+    { ...loading, page: { token: 3, started: 1, failures: 1 } },
+    ev.loadFailed(win, 3),
+    {
+      next: { ...loading, page: { token: 4, started: 1, failures: 2 } },
+      effects: [{ kind: "schedule-reload", win, token: 4, delayMs: 500 }],
+    },
+  ],
+  [
+    "loading + the backoff is capped at 5 s",
+    { ...loading, page: { token: 9, started: 1, failures: 6 } },
+    ev.loadFailed(win, 9),
+    {
+      next: { ...loading, page: { token: 10, started: 1, failures: 7 } },
+      effects: [{ kind: "schedule-reload", win, token: 10, delayMs: 5000 }],
+    },
+  ],
+  [
+    "loading + an ack of the current page ends the failure run",
+    { ...loading, page: { token: 3, started: 3, failures: 2 } },
+    ev.ready(1, true, 3),
+    stay({ ...ready, page: { token: 3, started: 3, failures: 0 } }),
+  ],
+  [
+    "loading + update-size ends the failure run",
+    { ...loading, page: { token: 3, started: 3, failures: 2 } },
+    ev.resize(true),
+    {
+      next: { ...loading, size: nextSize, page: { token: 4, started: 3, failures: 0 } },
+      effects: [{ kind: "load-page", win, size: nextSize, token: 4 }],
+    },
+  ],
+  [
+    "loading + a self reload keeps the failure run",
+    { ...loading, page: { token: 3, started: 3, failures: 2 } },
+    ev.navigated(win, 3),
+    {
+      next: { ...loading, page: { token: 4, started: 3, failures: 2 } },
+      effects: [{ kind: "schedule-reload", win, token: 4, delayMs: 0 }],
+    },
+  ],
+  [
+    "loading + a crash keeps the failure run",
+    { ...loading, page: { token: 3, started: 3, failures: 2 } },
+    ev.gone(win),
+    stay({ ...loading, page: { token: 4, started: 3, failures: 2 } }),
+  ],
+  [
+    "loading + a reload due on a destroyed window does nothing",
+    { ...loading, page: reloading },
+    ev.due(win, 2, false),
+    stay({ ...loading, page: reloading }),
   ],
   [
     "loading + an old load failing (aborted by a newer one) is ignored",

@@ -32,7 +32,10 @@
  * (`schedule-reload`), and when the timer fires (`reload-due`) it loads the
  * page only if the window is still tracked and the token is still the one
  * it waits for. A failed load of the current token (`load-failed`) is
- * retried the same way after a delay, so `loading` always has a way out.
+ * retried the same way, so `loading` always has a way out. Retries back off
+ * (250 ms, doubling, capped at 5 s) while `page.failures` counts the
+ * consecutive failures; the first failure of a run is reported once
+ * (`report-error`), and an ack or updateSize() ends the run.
  *
  * `failure` is the last delivery failure reported for the tracked window
  * (#253): a failure is reported through the bridge only when its stage
@@ -62,12 +65,23 @@ export type PreviewPage = {
   readonly token: number;
   /** The token of the last of the manager's own loads that started navigating (0: none yet). */
   readonly started: number;
+  /** Consecutive failed loads since the last ack or updateSize() (#291). */
+  readonly failures: number;
 };
+
+/** The first retry delay after a failed page load. */
+export const LOAD_RETRY_BASE_MS = 250;
+/** The longest retry delay after failed page loads. */
+export const LOAD_RETRY_MAX_MS = 5000;
+
+/** The delay before the retry after `failures` consecutive failed loads (1 = the first). */
+export const loadRetryDelay = (failures: number): number =>
+  Math.min(LOAD_RETRY_BASE_MS * 2 ** (failures - 1), LOAD_RETRY_MAX_MS);
 
 /** The token of a new window's first page load. */
 export const FIRST_PAGE_TOKEN = 1;
 
-const FIRST_PAGE: PreviewPage = { token: FIRST_PAGE_TOKEN, started: 0 };
+const FIRST_PAGE: PreviewPage = { token: FIRST_PAGE_TOKEN, started: 0, failures: 0 };
 
 export type PreviewPhase<W extends PreviewWindow, L> =
   | { readonly kind: "closed"; readonly size: PreviewSize }
@@ -101,7 +115,7 @@ export type PreviewPhase<W extends PreviewWindow, L> =
  * loading (`null`: none), and `render-process-gone` the window whose
  * renderer died. `reload-due` is a scheduled reload's timer firing, and
  * `load-failed` a page load of `win` that failed (its URL token, `null`:
- * none).
+ * none, and the error to report).
  */
 export type PreviewEvent<W extends PreviewWindow, L, F> =
   | { readonly kind: "open"; readonly alive: boolean }
@@ -114,8 +128,18 @@ export type PreviewEvent<W extends PreviewWindow, L, F> =
     }
   | { readonly kind: "navigation-started"; readonly win: W; readonly token: number | null }
   | { readonly kind: "render-process-gone"; readonly win: W }
-  | { readonly kind: "reload-due"; readonly win: W; readonly token: number }
-  | { readonly kind: "load-failed"; readonly win: W; readonly token: number | null }
+  | {
+      readonly kind: "reload-due";
+      readonly win: W;
+      readonly token: number;
+      readonly alive: boolean;
+    }
+  | {
+      readonly kind: "load-failed";
+      readonly win: W;
+      readonly token: number | null;
+      readonly error: Error;
+    }
   | { readonly kind: "send"; readonly frame: F; readonly alive: boolean }
   | { readonly kind: "update-size"; readonly size: PreviewSize; readonly alive: boolean }
   | { readonly kind: "close"; readonly alive: boolean }
@@ -141,8 +165,8 @@ export type PreviewEffect<W extends PreviewWindow, L, F> =
       readonly kind: "schedule-reload";
       readonly win: W;
       readonly token: number;
-      /** "navigation": as soon as the navigation event returns; "failure": after a retry delay. */
-      readonly after: "navigation" | "failure";
+      /** 0 after a navigation (as soon as the event returns); the backoff delay after a failure. */
+      readonly delayMs: number;
     }
   | { readonly kind: "send-frame"; readonly win: W; readonly frame: F }
   | { readonly kind: "close-window"; readonly win: W }
@@ -219,7 +243,7 @@ const readyOnAck = <W extends PreviewWindow, L, F>(
 ): PreviewPhase<W, L> => {
   if (!event.alive || event.senderId !== phase.win.webContents.id) return phase;
   if (event.token !== phase.page.token) return phase;
-  return { ...phase, kind: "ready" };
+  return { ...phase, kind: "ready", page: { ...phase.page, failures: 0 } };
 };
 
 /** Reload the tracked window's page with the next token; it is not ready until that page acks. */
@@ -229,7 +253,7 @@ const reloadPage = <W extends PreviewWindow, L, F>(
 ): PreviewStep<W, L, F> => {
   const token = phase.page.token + 1;
   return {
-    next: { ...phase, kind: "loading", size, page: { ...phase.page, token } },
+    next: { ...phase, kind: "loading", size, page: { ...phase.page, token, failures: 0 } },
     effects: [{ kind: "load-page", win: phase.win, size, token }],
   };
 };
@@ -240,12 +264,13 @@ const reloadPage = <W extends PreviewWindow, L, F>(
  */
 const scheduleReload = <W extends PreviewWindow, L, F>(
   phase: OpenPhase<W, L>,
-  after: "navigation" | "failure",
+  failures: number,
+  delayMs: number,
 ): PreviewStep<W, L, F> => {
   const token = phase.page.token + 1;
   return {
-    next: { ...phase, kind: "loading", page: { ...phase.page, token } },
-    effects: [{ kind: "schedule-reload", win: phase.win, token, after }],
+    next: { ...phase, kind: "loading", page: { ...phase.page, token, failures } },
+    effects: [{ kind: "schedule-reload", win: phase.win, token, delayMs }],
   };
 };
 
@@ -266,7 +291,7 @@ const onNavigation = <W extends PreviewWindow, L, F>(
   if (isOwnLoad(phase.page, event.token)) {
     return unchanged({ ...phase, page: { ...phase.page, started: event.token } });
   }
-  return scheduleReload(phase, "navigation");
+  return scheduleReload(phase, phase.page.failures, 0);
 };
 
 /** A scheduled reload is due: load the page only if it is still the one waited for. */
@@ -274,20 +299,31 @@ const onReloadDue = <W extends PreviewWindow, L, F>(
   phase: OpenPhase<W, L>,
   event: Extract<PreviewEvent<W, L, F>, { kind: "reload-due" }>,
 ): PreviewStep<W, L, F> => {
-  if (event.win !== phase.win || event.token !== phase.page.token) return unchanged(phase);
+  if (!event.alive || event.win !== phase.win || event.token !== phase.page.token) {
+    return unchanged(phase);
+  }
   return {
     next: phase,
     effects: [{ kind: "load-page", win: phase.win, size: phase.size, token: event.token }],
   };
 };
 
-/** The load of the current token failed: retry it with a new token after a delay. */
+/**
+ * The load of the current token failed: retry it with a new token after the
+ * backoff delay. The first failure of a run is reported; later ones are not.
+ */
 const onLoadFailed = <W extends PreviewWindow, L, F>(
   phase: OpenPhase<W, L>,
   event: Extract<PreviewEvent<W, L, F>, { kind: "load-failed" }>,
 ): PreviewStep<W, L, F> => {
   if (event.win !== phase.win || event.token !== phase.page.token) return unchanged(phase);
-  return scheduleReload(phase, "failure");
+  const failures = phase.page.failures + 1;
+  const retry = scheduleReload<W, L, F>(phase, failures, loadRetryDelay(failures));
+  if (failures > 1) return retry;
+  return {
+    next: retry.next,
+    effects: [{ kind: "report-error", error: event.error }, ...retry.effects],
+  };
 };
 
 /**
@@ -303,7 +339,7 @@ const onRendererGone = <W extends PreviewWindow, L, F>(
   return unchanged({
     ...phase,
     kind: "loading",
-    page: { token: phase.page.token + 1, started: phase.page.token },
+    page: { ...phase.page, token: phase.page.token + 1, started: phase.page.token },
   });
 };
 

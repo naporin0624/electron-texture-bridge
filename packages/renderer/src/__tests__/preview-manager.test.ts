@@ -80,7 +80,7 @@ vi.mock("electron", () => {
 });
 
 import { PreviewManager } from "../preview-manager";
-import { TextureDeliveryError, TextureImportError } from "../errors";
+import { PreviewLoadError, TextureDeliveryError, TextureImportError } from "../errors";
 
 const flushPromises = async () => {
   for (const _ of Array.from({ length: 10 })) {
@@ -927,6 +927,92 @@ describe("PreviewManager reloads outside Electron's navigation events (#291)", (
     manager.dispose();
   });
 
+  it("drops the scheduled reload when the user destroyed the window before it ran", () => {
+    const { manager, win } = selfReloaded();
+    win.close(); // destroyed; its "closed" event has not arrived yet
+    vi.runAllTimers();
+
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("treats a loadFile that throws synchronously as a failed load", async () => {
+    const onError = vi.fn();
+    const manager = new PreviewManager(1920, 1080, undefined, onError);
+    manager.open();
+    const win = openWindowOf(manager);
+    startNavigation(win, loadedURL(win));
+    startNavigation(win, loadedURL(win)); // a self reload
+    vi.mocked(win.loadFile).mockImplementationOnce(() => {
+      throw new Error("boom");
+    });
+
+    expect(() => vi.runAllTimers()).not.toThrow();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    const [error] = onError.mock.calls[0] ?? [];
+    expect(error).toBeInstanceOf(PreviewLoadError);
+    expect(error.message).toBe("preview page could not load: boom");
+    await vi.advanceTimersByTimeAsync(250);
+    expect(win.loadFile).toHaveBeenCalledTimes(3);
+    manager.dispose();
+  });
+
+  it("backs off 250 ms, 500 ms, 1 s, ... up to 5 s and reports the failure run once", async () => {
+    const onError = vi.fn();
+    const manager = new PreviewManager(1920, 1080, undefined, onError);
+    manager.open();
+    const win = openWindowOf(manager);
+    vi.mocked(win.loadFile).mockRejectedValue(new Error("ERR_FILE_NOT_FOUND (-6)"));
+    win.webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", loadedURL(win), true);
+
+    const loadsAfter = async (ms: number): Promise<number> => {
+      await vi.advanceTimersByTimeAsync(ms);
+      return vi.mocked(win.loadFile).mock.calls.length;
+    };
+    // load 1 failed; retries at +250, +500, +1000, +2000, +4000, +5000, +5000
+    expect(await loadsAfter(249)).toBe(1);
+    expect(await loadsAfter(1)).toBe(2);
+    expect(await loadsAfter(499)).toBe(2);
+    expect(await loadsAfter(1)).toBe(3);
+    expect(await loadsAfter(1000)).toBe(4);
+    expect(await loadsAfter(2000)).toBe(5);
+    expect(await loadsAfter(4000)).toBe(6);
+    expect(await loadsAfter(4999)).toBe(6);
+    expect(await loadsAfter(1)).toBe(7);
+    expect(await loadsAfter(5000)).toBe(8);
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    const [error] = onError.mock.calls[0] ?? [];
+    expect(error).toBeInstanceOf(PreviewLoadError);
+    expect(error.message).toMatch(/^preview page could not load: ERR_FILE_NOT_FOUND \(-6\)/);
+    expect(error.cause).toBeInstanceOf(Error);
+    manager.dispose();
+  });
+
+  it("starts a new failure run, reported again, after the page acked", async () => {
+    const onError = vi.fn();
+    const manager = new PreviewManager(1920, 1080, undefined, onError);
+    manager.open();
+    const win = openWindowOf(manager);
+    win.webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", loadedURL(win), true);
+    await vi.advanceTimersByTimeAsync(250);
+    startNavigation(win, loadedURL(win));
+    ackFrom(win); // the retry loaded
+
+    startNavigation(win, loadedURL(win)); // a self reload, scheduled at 0 ms
+    await vi.advanceTimersByTimeAsync(0);
+    win.webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", loadedURL(win), true);
+    await vi.advanceTimersByTimeAsync(249);
+    const before = vi.mocked(win.loadFile).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(win.loadFile).mock.calls.length).toBe(before + 1);
+    manager.dispose();
+  });
+
   it("drops the scheduled reload when the window was replaced", () => {
     const { manager, win } = selfReloaded();
     win.close();
@@ -938,7 +1024,10 @@ describe("PreviewManager reloads outside Electron's navigation events (#291)", (
   });
 
   it("retries a rejected load with a new token after a delay, without an unhandled rejection", async () => {
-    const { manager, win } = selfReloaded();
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+    const win = openWindowOf(manager);
+    startNavigation(win, loadedURL(win));
     vi.mocked(win.loadFile).mockRejectedValueOnce(new Error("ERR_FAILED (-2)"));
     await vi.advanceTimersByTimeAsync(0);
     expect(loadedToken(win)).toBe(2);
@@ -948,6 +1037,7 @@ describe("PreviewManager reloads outside Electron's navigation events (#291)", (
     await vi.advanceTimersByTimeAsync(1);
 
     expect(loadedToken(win)).toBe(3);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(PreviewLoadError));
     startNavigation(win, loadedURL(win));
     ackFrom(win);
     manager.sendFrame({ textureInfo: makeTextureInfo() });

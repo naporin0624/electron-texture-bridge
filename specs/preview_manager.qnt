@@ -40,7 +40,10 @@
 // reload decided there is scheduled (`deferred`, a timer) and runs when the
 // timer fires, only if the window is still tracked and the token is still
 // current. A failed load of the current token is retried the same way with a
-// new token. `canRecover` checks that an open, alive, Loading window always
+// new token, backing off (250 ms doubling to 5 s) while `failures` counts the
+// consecutive failures; the first failure of a run is reported once, and an
+// ack or updateSize() ends the run. Loads may fail forever here (no bound on
+// `loadFails`): `canRecover` still holds. `canRecover` checks that an open, alive, Loading window always
 // has a way back to Ready; the witness `neverRecoversAfterReissue` shows the
 // way is taken.
 //
@@ -76,6 +79,9 @@
 //   pnpm exec quint run specs/preview_manager.qnt --main=bugIgnoresLoadFailure    --invariant=canRecover            # violated (#291 review)
 //   pnpm exec quint run specs/preview_manager.qnt --main=bugCrashKeepsStarted     --invariant=canRecover            # violated (#291 review)
 //   pnpm exec quint run specs/preview_manager.qnt --main=correct --invariant=neverRecoversAfterReissue              # violated on purpose: a witness that Ready comes back
+//   pnpm exec quint run specs/preview_manager.qnt --main=correct --invariant=failuresStayShort --max-steps=25     # violated on purpose: long failure runs are explored
+//   pnpm exec quint run specs/preview_manager.qnt --main=bugRetryForeverSilently  --invariant=failureRunReportedOnce # violated (re-review of #317)
+//   pnpm exec quint run specs/preview_manager.qnt --main=bugRetryForeverSilently  --invariant=retryBacksOff          # violated (re-review of #317)
 module preview_manager {
   // updateSize() moves Ready back to Loading (#280). False: it stays Ready.
   const RESET_READY_ON_RELOAD: bool
@@ -113,6 +119,12 @@ module preview_manager {
   // A crash moves `started` up to the old token. False: it keeps `started`,
   // so a load issued before the crash still counts as the manager's own.
   const CRASH_INVALIDATES_STARTED: bool
+  // Retries after failed loads back off: 250 ms doubling, capped at 5 s.
+  // False: every retry waits 250 ms.
+  const BACKOFF_RETRIES: bool
+  // The first failure of a run of failed loads is reported once. False:
+  // nothing is reported.
+  const REPORT_LOAD_FAILURE: bool
 
   type WinState = WinOpen | WinClosing | WinClosed
   type Phase = Closed | Loading(int) | Ready(int) | Closing(int)
@@ -130,6 +142,10 @@ module preview_manager {
   // loading / ready).
   var token: int
   var started: int
+  // Consecutive failed loads since the last ack or updateSize() (TS:
+  // `page.failures`), and the delay of the last retry scheduled after one.
+  var failures: int
+  var lastRetryDelay: int
 
   // ---- environment state ----
   var windows: int -> WinState // every BrowserWindow ever created
@@ -148,9 +164,18 @@ module preview_manager {
   var outcomes: int -> str // each window's last settled delivery ("none" = ok or none yet)
   var reported: int -> str // each window's last reported failure since its last ok
   var reissued: bool // the manager issued a token because of a navigation or a failed load
+  var runReports: int // load failures reported in the current run (since the last reset)
 
   pure val MAX_WINDOWS = 4
   pure val MAX_TOKEN = 5
+  pure val RETRY_BASE_MS = 250
+  pure val RETRY_MAX_MS = 5000
+
+  // The retry delay after the n-th consecutive failure (n >= 1).
+  pure def backoff(n: int): int = {
+    val d = RETRY_BASE_MS * 2^(n - 1)
+    if (d > RETRY_MAX_MS) RETRY_MAX_MS else d
+  }
 
   // The window the phase tracks (0 = none).
   pure def trackedWin(p: Phase): int = match p {
@@ -181,6 +206,9 @@ module preview_manager {
     inflight' = Set(),
     deferred' = Set(),
     reissued' = false,
+    failures' = 0,
+    lastRetryDelay' = 0,
+    runReports' = 0,
     token' = 0,
     started' = 0,
     nextId' = 1,
@@ -205,6 +233,9 @@ module preview_manager {
   action keepTokens = all {
     token' = token,
     started' = started,
+    failures' = failures,
+    lastRetryDelay' = lastRetryDelay,
+    runReports' = runReports,
   }
 
   // open: when not open, create a window, register its listener, load it
@@ -224,6 +255,9 @@ module preview_manager {
     reissued' = reissued,
     token' = 1,
     started' = 0,
+    failures' = 0,
+    lastRetryDelay' = 0,
+    runReports' = 0,
     nextId' = nextId + 1,
     sentWhileLoading' = sentWhileLoading,
     failure' = if (OPEN_RESETS_FAILURE) "none" else failure,
@@ -362,6 +396,9 @@ module preview_manager {
       phase' = if (tracked and not(own)) loadingOf(phase) else phase,
       started' = if (tracked and own) t else started,
       token' = if (failedRetry) token + 2 else if (reissue) token + 1 else token,
+      failures' = failures,
+      lastRetryDelay' = lastRetryDelay,
+      runReports' = runReports,
       loads' = pending,
       deferred' =
         if (reissue and DEFER_RELOAD) deferred.union(Set((w, token + 1)))
@@ -406,6 +443,9 @@ module preview_manager {
       phase' = if (tracked) loadingOf(phase) else phase,
       token' = if (tracked and RELOAD_REISSUES_TOKEN) token + 1 else token,
       started' = if (tracked and RELOAD_REISSUES_TOKEN and CRASH_INVALIDATES_STARTED) token else started,
+      failures' = failures,
+      lastRetryDelay' = lastRetryDelay,
+      runReports' = runReports,
     }
   }
 
@@ -441,7 +481,6 @@ module preview_manager {
   action loadFails(w: int, t: int): bool = all {
     loads.contains((w, t)),
     windows.get(w) == WinOpen,
-    token < MAX_TOKEN,
     loads' = loads.exclude(Set((w, t))),
     pageTok' = pageTok,
     pageAlive' = pageAlive,
@@ -460,6 +499,12 @@ module preview_manager {
     all {
       phase' = if (retry) loadingOf(phase) else phase,
       token' = if (retry) token + 1 else token,
+      failures' = if (retry) failures + 1 else failures,
+      lastRetryDelay' =
+        if (not(retry)) lastRetryDelay
+        else if (BACKOFF_RETRIES) backoff(failures + 1)
+        else RETRY_BASE_MS,
+      runReports' = if (retry and failures == 0 and REPORT_LOAD_FAILURE) runReports + 1 else runReports,
       deferred' = if (retry) deferred.union(Set((w, token + 1))) else deferred,
       reissued' = (reissued or retry),
     }
@@ -509,7 +554,15 @@ module preview_manager {
     inflight' = inflight.exclude(Set((w, t))),
     deferred' = deferred,
     reissued' = reissued,
-    keepTokens,
+    token' = token,
+    started' = started,
+    lastRetryDelay' = lastRetryDelay,
+    // An ack that makes the phase Ready ends the failure run.
+    val acked = isReady(readyPhase(phase, w, isOpen and (t == token or not(ACK_CHECKS_TOKEN))))
+    all {
+      failures' = if (acked) 0 else failures,
+      runReports' = if (acked) 0 else runReports,
+    },
     phase' = readyPhase(phase, w, isOpen and (t == token or not(ACK_CHECKS_TOKEN))),
     windows' = windows,
     ipcListeners' = ipcListeners,
@@ -541,6 +594,9 @@ module preview_manager {
     reissued' = reissued,
     token' = token + 1,
     started' = started,
+    failures' = 0,
+    lastRetryDelay' = lastRetryDelay,
+    runReports' = 0,
     phase' = reloadPhase(phase),
     windows' = windows,
     ipcListeners' = ipcListeners,
@@ -673,6 +729,19 @@ module preview_manager {
     )
   }
 
+  // A run of failed loads is reported exactly once: once while it lasts,
+  // never before it starts (re-review of #317).
+  val failureRunReportedOnce: bool = runReports == (if (failures > 0) 1 else 0)
+
+  // Retries after failed loads back off and never wait longer than 5 s.
+  val retryBacksOff: bool =
+    failures > 0 implies (lastRetryDelay == backoff(failures) and lastRetryDelay <= RETRY_MAX_MS)
+
+  // Witness (violated on purpose on `correct`): runs of 4+ consecutive
+  // failed loads are explored, so `canRecover` and the two checks above hold
+  // on traces where loads keep failing.
+  val failuresStayShort: bool = failures < 4
+
   // Witness (violated on purpose on `correct`): after a reload the manager
   // did not start, or a failed load, the preview does get back to Ready.
   val neverRecoversAfterReissue: bool = not(reissued and isReady(phase) and isOpen)
@@ -691,61 +760,65 @@ module preview_manager {
 }
 
 module correct {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugReloadKeepsReady {
-  import preview_manager(RESET_READY_ON_RELOAD = false, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = false, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugClosedIgnoresIdentity {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = false, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = false, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugClosedKeepsListener {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = false, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = false, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugOpenSkipsListener {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = false, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = false, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugReportEveryFailure {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = false, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = false, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugResultIgnoresWindow {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = false, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = false, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugReopenKeepsFailure {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = false, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = false, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugAckIgnoresToken {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = false, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = false, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugNavigationKeepsReady {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = false, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = false, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugReloadKeepsToken {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = false, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = false, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module preFix291 {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = false, NAVIGATION_RESETS_READY = false, RELOAD_REISSUES_TOKEN = false, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = false, NAVIGATION_RESETS_READY = false, RELOAD_REISSUES_TOKEN = false, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugReloadInsideNavigation {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = false, HANDLE_LOAD_FAILURE = false, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = false, HANDLE_LOAD_FAILURE = false, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugIgnoresLoadFailure {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = false, CRASH_INVALIDATES_STARTED = true).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = false, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
 }
 
 module bugCrashKeepsStarted {
-  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = false).*
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = false, BACKOFF_RETRIES = true, REPORT_LOAD_FAILURE = true).*
+}
+
+module bugRetryForeverSilently {
+  import preview_manager(RESET_READY_ON_RELOAD = true, CLOSED_CHECKS_IDENTITY = true, CLOSED_REMOVES_LISTENER = true, OPEN_REGISTERS_LISTENER = true, DEDUPE_FAILURES = true, RESULTS_CHECK_WINDOW = true, OPEN_RESETS_FAILURE = true, ACK_CHECKS_TOKEN = true, NAVIGATION_RESETS_READY = true, RELOAD_REISSUES_TOKEN = true, DEFER_RELOAD = true, HANDLE_LOAD_FAILURE = true, CRASH_INVALIDATES_STARTED = true, BACKOFF_RETRIES = false, REPORT_LOAD_FAILURE = false).*
 }

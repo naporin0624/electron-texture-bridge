@@ -3,7 +3,7 @@ import path from "path";
 import type { TextureInfo } from "@napolab/texture-bridge-core";
 import { importTexture, sendImportedTexture } from "@napolab/texture-bridge-core/electron";
 import { Result, ResultAsync, okAsync } from "neverthrow";
-import { TextureDeliveryError, TextureImportError } from "./errors";
+import { PreviewLoadError, TextureDeliveryError, TextureImportError } from "./errors";
 import {
   FIRST_PAGE_TOKEN,
   reducePreview,
@@ -48,27 +48,36 @@ type Phase = PreviewPhase<BrowserWindow, PreviewReadyListener>;
 type Event = PreviewEvent<BrowserWindow, PreviewReadyListener, Frame>;
 type Effect = PreviewEffect<BrowserWindow, PreviewReadyListener, Frame>;
 
-/** How long a failed page load waits before it is retried (#291). */
-const LOAD_RETRY_DELAY_MS = 250;
+/** A failed page load, with the cause, as reported through `onError` (#291). */
+const loadFailure = (cause: unknown): PreviewLoadError =>
+  new PreviewLoadError(`preview page could not load: ${toError(cause).message}`, { cause });
+
+const startLoad = (win: BrowserWindow, size: PreviewSize, token: number): Promise<void> =>
+  win.loadFile(assetPath("preview.html"), {
+    query: { w: `${size.width}`, h: `${size.height}`, t: `${token}` },
+  });
+
+/** `loadFile` with a synchronous throw folded into a Result. */
+const safeStartLoad = Result.fromThrowable(startLoad, loadFailure);
 
 /**
  * `t` carries the page token the page echoes in its "preview-ready" ack
- * (#291). A rejected load goes to `onFailure` instead of becoming an
- * unhandled rejection; the reducer decides whether to retry.
+ * (#291). A load that throws or rejects goes to `onFailure` instead of
+ * escaping or becoming an unhandled rejection; the reducer decides whether
+ * to retry.
  */
 const loadPreviewPage = (
   win: BrowserWindow,
   size: PreviewSize,
   token: number,
-  onFailure: () => void,
+  onFailure: (error: PreviewLoadError) => void,
 ): void => {
-  const load = win.loadFile(assetPath("preview.html"), {
-    query: { w: `${size.width}`, h: `${size.height}`, t: `${token}` },
-  });
-  void ResultAsync.fromPromise(Promise.resolve(load), toError).match(
-    () => {},
-    () => onFailure(),
-  );
+  void safeStartLoad(win, size, token)
+    .asyncAndThen((load) => ResultAsync.fromPromise(Promise.resolve(load), loadFailure))
+    .match(
+      () => {},
+      (error) => onFailure(error),
+    );
 };
 
 /**
@@ -202,10 +211,9 @@ export class PreviewManager {
         return;
       case "schedule-reload": {
         const { win, token } = effect;
-        const delay = effect.after === "failure" ? LOAD_RETRY_DELAY_MS : 0;
         setTimeout(() => {
-          this.#dispatch({ kind: "reload-due", win, token });
-        }, delay);
+          this.#dispatch({ kind: "reload-due", win, token, alive: !win.isDestroyed() });
+        }, effect.delayMs);
         return;
       }
       case "send-frame":
@@ -230,8 +238,8 @@ export class PreviewManager {
   }
 
   #loadPage(win: BrowserWindow, size: PreviewSize, token: number): void {
-    loadPreviewPage(win, size, token, () => {
-      this.#dispatch({ kind: "load-failed", win, token });
+    loadPreviewPage(win, size, token, (error) => {
+      this.#dispatch({ kind: "load-failed", win, token, error });
     });
   }
 
@@ -273,9 +281,10 @@ export class PreviewManager {
     win.webContents.on("render-process-gone", () => {
       this.#dispatch({ kind: "render-process-gone", win });
     });
-    win.webContents.on("did-fail-load", (_event, _code, _description, url, isMainFrame) => {
+    win.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
       if (!isMainFrame) return;
-      this.#dispatch({ kind: "load-failed", win, token: tokenOfURL(url) });
+      const error = loadFailure(new Error(`${description} (${code}) ${url}`));
+      this.#dispatch({ kind: "load-failed", win, token: tokenOfURL(url), error });
     });
     this.#loadPage(win, size, FIRST_PAGE_TOKEN);
     win.on("closed", () => {
