@@ -15,10 +15,10 @@ accept するときは `--reason` に確かめた結果を書く。
 
 ```bash
 # 内部の値: 公開入力から届かない
-pnpm exec mutator accept <key> --reason "never-default: SlotPhase is built only by the reducer; not reachable from public input"
+pnpm --filter ./packages/<pkg> exec mutator accept <key> --reason "never-default: SlotPhase is built only by the reducer; not reachable from public input"
 
 # 公開入力から届くが、入口で検証している
-pnpm exec mutator accept <key> --reason "never-default: mode comes from public options; validated at runtime in createX (throws TypeError)"
+pnpm --filter ./packages/<pkg> exec mutator accept <key> --reason "never-default: mode comes from public options; validated at runtime in createX (throws TypeError)"
 ```
 
 `mutator` / `mutation-test-loop` の skill は `mutator init-skill` のコピーなので、この手順はそちらには書かない。
