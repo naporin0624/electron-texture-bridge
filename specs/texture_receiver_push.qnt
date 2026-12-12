@@ -49,8 +49,10 @@
 // the calls are serialized (mac: every sink call runs under `push.mutex`,
 // staging-thread rejections and Metal completions alike, and completions of
 // one command queue run in commit order; win: the one Spout push worker), so
-// `seq` is native order. Frames and rejections share the subscription's one
-// TSFN (`PushDelivery::Frame | Rejected`), a FIFO the JS thread drains in
+// `seq` is the order of the native sink calls. That is not always the order
+// frames were staged: on mac a frame staged before a rejection reaches the
+// sink when its command buffer completes, which can be after the rejection.
+// Frames and rejections share the subscription's one TSFN (`PushDelivery::Frame | Rejected`), a FIFO the JS thread drains in
 // order (`consume`): `fifo` per subscription, and `seen` is what JS was
 // handed, in order. The `RejectionGate` belongs to the sink (`frame_sink`
 // builds one per installed subscription): `gates` is its `last`, 0 while
@@ -70,7 +72,7 @@
 //   noStaleRejection               | holds   | bugRejectionQueue
 //   reportedOncePerState           | holds   | bugNoGate
 //   noRejectionSwallowed           | holds   | bugNoRearm
-//   neverReportedTwice (witness)   | fails   | — (the same reason is reported again after a frame)
+//   neverReportedAfterFrame (witness) | fails | — (R(A), frame, R(A): the gate re-arms)
 //
 // The leak needs both flips of bugDrainBeforeAbortNoClosedCell. Each alone
 // keeps everyHandleClosedOnce (modules drainBeforeAbortOnly / noClosedCellOnly
@@ -83,21 +85,21 @@
 //   for inv in everyHandleClosedOnce noSinkAfterStop noSubscriptionWithoutReceiver destroyAfterTeardown \
 //       noStaleRejection reportedOncePerState noRejectionSwallowed; do
 //     pnpm exec quint run specs/texture_receiver_push.qnt --main=correct \
-//       --invariant=$inv --max-steps=12 --max-samples=30000 --seed=1; done
+//       --invariant=$inv --max-steps=12 --max-samples=200000 --seed=1; done
 //   for m in drainBeforeAbortOnly noClosedCellOnly; do
 //     pnpm exec quint run specs/texture_receiver_push.qnt --main=$m \
-//       --invariant=everyHandleClosedOnce --max-steps=12 --max-samples=30000 --seed=1; done
+//       --invariant=everyHandleClosedOnce --max-steps=12 --max-samples=200000 --seed=1; done
 //
 // Violated (expect "[violation] Found an issue"):
-//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugDrainBeforeAbortNoClosedCell --invariant=everyHandleClosedOnce --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugCloseWithoutTake --invariant=everyHandleClosedOnce --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugStopLeavesSink --invariant=noSinkAfterStop --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugDestroyFirst --invariant=noSubscriptionWithoutReceiver --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugDestroyFirst --invariant=destroyAfterTeardown --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugRejectionQueue --invariant=noStaleRejection --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugNoGate --invariant=reportedOncePerState --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugNoRearm --invariant=noRejectionSwallowed --max-steps=12 --max-samples=30000 --seed=1
-//   pnpm exec quint run specs/texture_receiver_push.qnt --main=correct --invariant=neverReportedTwice --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugDrainBeforeAbortNoClosedCell --invariant=everyHandleClosedOnce --max-steps=12 --max-samples=200000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugCloseWithoutTake --invariant=everyHandleClosedOnce --max-steps=12 --max-samples=200000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugStopLeavesSink --invariant=noSinkAfterStop --max-steps=12 --max-samples=200000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugDestroyFirst --invariant=noSubscriptionWithoutReceiver --max-steps=12 --max-samples=200000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugDestroyFirst --invariant=destroyAfterTeardown --max-steps=12 --max-samples=200000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugRejectionQueue --invariant=noStaleRejection --max-steps=12 --max-samples=200000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugNoGate --invariant=reportedOncePerState --max-steps=12 --max-samples=200000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=bugNoRearm --invariant=noRejectionSwallowed --max-steps=12 --max-samples=200000 --seed=1
+//   pnpm exec quint run specs/texture_receiver_push.qnt --main=correct --invariant=neverReportedAfterFrame --max-steps=12 --max-samples=200000 --seed=1
 module texture_receiver_push {
   // Retire drains the pending cell before aborting the TSFN and clearing the
   // callback. Correct: false (clear → abort → close).
@@ -574,13 +576,14 @@ module texture_receiver_push {
   // flowed again are all reported.
   val noRejectionSwallowed = not(s.swallowed)
 
-  // Witness (fails on correct): some subscription reports the same reason
-  // twice, i.e. the gate re-arms after a frame and the trace reaches it.
-  val neverReportedTwice = SUBS.forall(sub => {
+  // Witness (fails on correct): the gate re-arms. Some subscription hands JS
+  // a rejection, then a frame, then the same reason again.
+  val neverReportedAfterFrame = SUBS.forall(sub => {
     val l = s.seen.get(sub)
-    l.indices().forall(i => l.indices().forall(j =>
-      (i < j and not(isFrame(l[i])) and not(isFrame(l[j]))) implies reasonOf(l[i]) != reasonOf(l[j])
-    ))
+    l.indices().forall(i => l.indices().forall(k => l.indices().forall(j =>
+      not(i < k and k < j and not(isFrame(l[i])) and isFrame(l[k]) and not(isFrame(l[j]))
+        and reasonOf(l[i]) == reasonOf(l[j]))
+    )))
   })
 }
 
