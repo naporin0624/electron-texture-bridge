@@ -1,5 +1,6 @@
 // Model of `TextureReceiver`'s push lifecycle in packages/native/src/lib.rs
-// (with the pure reducer in packages/native/src/receiver_phase.rs):
+// (with the pure reducer in packages/native/src/receiver_phase.rs and the
+// push sink's per-frame decisions in packages/native/src/push_delivery.rs):
 //
 //   ReceiverPhase = Polling | Pushing(sub) | Stopped
 //   ReceiverEvent = Subscribe | Unsubscribe | Subscribed | Stop
@@ -217,6 +218,9 @@ module texture_receiver_push {
 
   // ---- native push thread ----
 
+  // `push_delivery::deliver` for a described frame: admit into the cell (a
+  // Closed cell closes the handle), queue, and on a failed queue take the
+  // handle back out before closing it (TAKE_BEFORE_CLOSE).
   // `callOk`: `tsfn.call(NonBlocking)` can fail even on a live TSFN (closing
   // env, queue refused), not only after abort.
   pure def pushFrame(st: State, callOk: bool): State = {

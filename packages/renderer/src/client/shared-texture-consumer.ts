@@ -129,6 +129,23 @@ type Dispatcher = MultiDispatcher<DispatchArgs, Promise<void>>;
 export const createSharedTextureBindingRegistry = (): SharedTextureBindingRegistry =>
   new WeakSet<SharedTextureReceiverTarget>();
 
+/**
+ * The registry from `options`, or a `TypeError` that names the fix. Typed
+ * callers cannot omit it; plain-JS callers (CJS preloads) otherwise get an
+ * opaque "cannot read properties of undefined".
+ */
+const requireRegistry = (
+  options: Partial<BindSharedTextureReceiverOptions> | undefined,
+): SharedTextureBindingRegistry => {
+  const registry = options?.registry;
+  if (registry === undefined) {
+    throw new TypeError(
+      "bindSharedTextureReceiver: options.registry is required; pass { registry: createSharedTextureBindingRegistry() }",
+    );
+  }
+  return registry;
+};
+
 const createConsumerPool = (): Dispatcher =>
   createMultiDispatcher<DispatchArgs, Promise<void>>({
     combine: async (results) => {
@@ -289,13 +306,16 @@ const consumeOn = (
  *
  * @throws {SharedTextureReceiverAlreadyBoundError} `target` already has a live
  * binding in `registry` (dispose it first).
+ * @throws {TypeError} `options.registry` is missing (plain-JS callers); nothing
+ * is installed on `target`.
  *
  * @experimental Requires Electron 40+ `sharedTexture` module.
  */
 export const bindSharedTextureReceiver = (
   target: SharedTextureReceiverTarget,
-  { registry }: BindSharedTextureReceiverOptions,
+  options: BindSharedTextureReceiverOptions,
 ): BoundSharedTextureReceiver => {
+  const registry = requireRegistry(options);
   if (registry.has(target)) throw new SharedTextureReceiverAlreadyBoundError();
 
   const dispatcher = createConsumerPool();
