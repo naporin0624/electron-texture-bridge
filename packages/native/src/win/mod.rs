@@ -786,4 +786,203 @@ mod tests {
             "right half must be RGBA"
         );
     }
+
+    // ---- #326 / #327: the Sender and Receiver wrappers end to end.
+
+    /// Send `source` from `sender` until `receiver` has read one frame back,
+    /// so the receiver is connected when this returns.
+    fn receive_one_frame(
+        sender: &Sender,
+        receiver: &mut receiver::Receiver,
+        source: &SharedSourceTexture,
+        name: &str,
+    ) {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            sender
+                .send(source.raw_handle())
+                .expect("send shared texture via Spout");
+            match receiver.receive_rgba() {
+                Ok(Some(_)) => return,
+                Ok(None) | Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Ok(None) => panic!("no frame received from {name} within 5 s"),
+                Err(e) => panic!("Spout receiver never connected to {name}: {e}"),
+            }
+        }
+    }
+
+    fn listed_sender_names() -> Vec<String> {
+        let json = receiver::list_senders_json().expect("list Spout senders");
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("sender list is JSON");
+        parsed
+            .as_array()
+            .expect("sender list is a JSON array")
+            .iter()
+            .filter_map(|entry| entry["name"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    #[test]
+    fn send_rgba_is_refused_on_windows() {
+        let sender = Sender::new("etb-send-rgba-stub-test", 4, 4).expect("create Spout sender");
+        let err = sender
+            .send_rgba(&[0; 64], 4, 4, 16)
+            .expect_err("send_rgba is not implemented on Windows");
+        assert!(err.contains("not yet implemented"), "got: {err}");
+    }
+
+    #[test]
+    fn resize_succeeds_on_a_live_sender() {
+        let sender = Sender::new("etb-resize-test", 4, 4).expect("create Spout sender");
+        sender.resize(8, 8).expect("resize a live sender");
+    }
+
+    #[test]
+    fn close_shared_handle_refuses_a_null_handle() {
+        let err = close_shared_handle(0).expect_err("a null handle must be refused");
+        assert!(err.contains("null"), "got: {err}");
+    }
+
+    // Without a preview tap nothing is ever pending (the C side returns 0
+    // before polling), so `poll_preview` must report false.
+    #[test]
+    fn poll_preview_reports_nothing_pending_without_a_tap() {
+        let sender = Sender::new("etb-poll-preview-idle-test", 4, 4).expect("create Spout sender");
+        assert!(!sender.poll_preview());
+    }
+
+    // A sender appears in the Spout sender list once it has sent a frame, and
+    // dropping it releases the name (`Drop` -> `spout_bridge_destroy` ->
+    // `ReleaseSender`).
+    #[test]
+    fn list_senders_json_lists_a_live_sender_until_it_is_dropped() {
+        use std::time::{Duration, Instant};
+        const WIDTH: u32 = 16;
+        const HEIGHT: u32 = 16;
+        let frame = split_frame(WIDTH, HEIGHT, [0, 0, 255, 255], [0, 255, 0, 255]);
+        let source = SharedSourceTexture::bgra(&frame, WIDTH, HEIGHT);
+        let name = "etb-list-senders-test";
+
+        let sender = Sender::new(name, WIDTH, HEIGHT).expect("create Spout sender");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            sender
+                .send(source.raw_handle())
+                .expect("send shared texture via Spout");
+            if listed_sender_names().iter().any(|n| n == name) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{name} never appeared in the sender list"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        drop(sender);
+        assert!(
+            !listed_sender_names().iter().any(|n| n == name),
+            "a dropped sender must leave the Spout sender list"
+        );
+    }
+
+    #[test]
+    fn receiver_reports_its_sender_name() {
+        let receiver =
+            receiver::Receiver::new("etb-receiver-name-test").expect("create Spout receiver");
+        assert_eq!(receiver.sender_name(), "etb-receiver-name-test");
+    }
+
+    // A receiver whose sender never appeared is not connected and cannot read
+    // a frame.
+    #[test]
+    fn receiver_without_a_sender_is_not_connected() {
+        let mut receiver =
+            receiver::Receiver::new("etb-receiver-no-sender-test").expect("create Spout receiver");
+        assert!(!receiver.is_connected());
+        let err = receiver
+            .receive_rgba()
+            .expect_err("no sender means not connected");
+        assert!(err.contains("not connected"), "got: {err}");
+    }
+
+    // Once a frame has been read the receiver is connected and Spout flags the
+    // frame as new; `destroy` releases the native receiver, after which it is
+    // neither connected nor able to read.
+    #[test]
+    fn receiver_is_connected_after_a_frame_until_destroyed() {
+        const WIDTH: u32 = 16;
+        const HEIGHT: u32 = 16;
+        let frame = split_frame(WIDTH, HEIGHT, [10, 20, 30, 255], [40, 50, 60, 255]);
+        let source = SharedSourceTexture::bgra(&frame, WIDTH, HEIGHT);
+        let name = "etb-receiver-connected-test";
+        let sender = Sender::new(name, WIDTH, HEIGHT).expect("create Spout sender");
+        let mut receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        receive_one_frame(&sender, &mut receiver, &source, name);
+        assert!(receiver.is_connected(), "connected after reading a frame");
+        assert!(
+            receiver.has_new_frame(),
+            "the frame just read is flagged new"
+        );
+
+        receiver.destroy();
+        assert!(
+            !receiver.is_connected(),
+            "destroyed receiver is not connected"
+        );
+        assert!(!receiver.has_new_frame(), "destroyed receiver has no frame");
+        assert!(
+            receiver
+                .receive_rgba()
+                .expect("destroyed receive is not an error")
+                .is_none(),
+            "destroyed receiver reads nothing"
+        );
+    }
+
+    // The push path: a subscribed callback receives the sender's frames as
+    // NT handles, which the test closes as the sink must.
+    #[test]
+    fn set_frame_callback_delivers_pushed_frames() {
+        use crate::push_rejection::PushEvent;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        const WIDTH: u32 = 16;
+        const HEIGHT: u32 = 16;
+        let frame = split_frame(WIDTH, HEIGHT, [10, 20, 30, 255], [40, 50, 60, 255]);
+        let source = SharedSourceTexture::bgra(&frame, WIDTH, HEIGHT);
+        let name = "etb-receiver-push-test";
+        let sender = Sender::new(name, WIDTH, HEIGHT).expect("create Spout sender");
+        let mut receiver = receiver::Receiver::new(name).expect("create Spout receiver");
+
+        let (tx, rx) = mpsc::channel::<(u32, u32)>();
+        let tx = std::sync::Mutex::new(tx);
+        receiver.set_frame_callback(Some(Box::new(move |event| {
+            if let PushEvent::Frame(info) = event {
+                let _ = close_shared_handle(info.nt_handle);
+                let _ = tx.lock().unwrap().send((info.width, info.height));
+            }
+        })));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let size = loop {
+            sender
+                .send(source.raw_handle())
+                .expect("send shared texture via Spout");
+            if let Ok(size) = rx.recv_timeout(Duration::from_millis(20)) {
+                break size;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no pushed frame from {name} within 5 s"
+            );
+        };
+        assert_eq!(size, (WIDTH, HEIGHT));
+        receiver.set_frame_callback(None);
+    }
 }
