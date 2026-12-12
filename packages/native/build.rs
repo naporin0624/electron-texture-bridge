@@ -8,17 +8,20 @@ fn main() {
         .parent()
         .unwrap(); // root
 
-    // `_vendor_dir` is only consumed on mac/win; silence unused warning on others.
-    let _vendor_dir = workspace_root.join("vendor");
+    let vendor_dir = workspace_root.join("vendor");
 
-    #[cfg(target_os = "windows")]
-    build_windows(&_vendor_dir);
-
-    #[cfg(target_os = "macos")]
-    build_macos(&_vendor_dir);
+    // A build script runs on the host, so `#[cfg(target_os = ...)]` here would
+    // describe the host, not the target being built. Cargo exposes the target
+    // as `CARGO_CFG_TARGET_OS`; branch on it so a cross build (for example
+    // `cargo check --target x86_64-pc-windows-msvc` from macOS) picks the
+    // target's bridge and link args (#308).
+    match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => build_windows(&vendor_dir),
+        Ok("macos") => build_macos(&vendor_dir),
+        _ => {}
+    }
 }
 
-#[cfg(target_os = "windows")]
 fn build_windows(vendor_dir: &std::path::Path) {
     // C++ ソースの変更を検知してリビルドする
     println!("cargo:rerun-if-changed=cpp/win/spout_bridge.cpp");
@@ -78,7 +81,6 @@ fn build_windows(vendor_dir: &std::path::Path) {
     );
 }
 
-#[cfg(target_os = "macos")]
 fn build_macos(vendor_dir: &std::path::Path) {
     let vendor_str = vendor_dir.to_str().unwrap();
 
@@ -136,7 +138,6 @@ fn build_macos(vendor_dir: &std::path::Path) {
 /// cdylib that benches/ cannot link (adding `rlib` turns off LTO for the
 /// published addon). The benches include the sources they measure with
 /// `#[path]` instead, so they get the same native libraries as link args.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn link_benches(args: &[String]) {
     for arg in args {
         println!("cargo:rustc-link-arg-benches={arg}");
