@@ -5,18 +5,23 @@
 //!
 //! The crate is `cdylib` only, so `cargo test` never builds the addon for an
 //! integration test. This test builds it with a nested `cargo build --lib`
-//! (same profile and target dir; Cargo has released its lock by the time
-//! tests run), copies it next to nothing else as a `.node` file, and starts
-//! Electron with it.
+//! (same profile; Cargo has released its lock by the time tests run) and
+//! starts Electron with a `.node` copy of it. The nested build writes to the
+//! default target dir or `CARGO_TARGET_DIR`; a `--target-dir` given to the
+//! outer `cargo test` on the command line does not reach it.
 //!
 //! macOS only: the receiver checks need Syphon discovery, which runs on the
 //! main thread's CFRunLoop (Electron has one, plain Node does not). Windows
 //! is covered by #243. Needs `pnpm install` (for Electron in
 //! packages/example).
+//!
+//! Local only: CI and the release workflows run `cargo test --lib`, so this
+//! test never runs on a hosted runner.
 #![cfg(target_os = "macos")]
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const MANIFEST_DIR: &str = env!("CARGO_MANIFEST_DIR");
@@ -68,20 +73,28 @@ fn electron_binary() -> PathBuf {
     package.join("dist").join(relative.trim())
 }
 
-/// Copy the addon to a `.node` file Node's `require` accepts.
-fn stage_addon(dylib: &Path) -> PathBuf {
+/// Scratch dir for the staged addon and Electron's output.
+fn work_dir() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("addon-test");
     std::fs::create_dir_all(&dir).expect("create addon-test dir");
+    dir
+}
+
+/// Copy the addon to a `.node` file Node's `require` accepts.
+fn stage_addon(dir: &Path, dylib: &Path) -> PathBuf {
     let node = dir.join("texture_bridge.node");
     std::fs::copy(dylib, &node).expect("copy the addon");
     node
 }
 
-/// Wait for Electron, killing it if it outlives `TIMEOUT`.
-fn run_bounded(mut command: Command) -> Output {
+/// Run Electron with its output in files (a full pipe would block it), and
+/// kill it if it outlives `TIMEOUT`. Returns the status, stdout and stderr.
+fn run_bounded(dir: &Path, mut command: Command) -> (ExitStatus, String, String) {
+    let stdout_path = dir.join("electron.stdout");
+    let stderr_path = dir.join("electron.stderr");
     let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(File::create(&stdout_path).expect("create stdout file"))
+        .stderr(File::create(&stderr_path).expect("create stderr file"))
         .spawn()
         .expect("start Electron");
     let start = Instant::now();
@@ -92,12 +105,15 @@ fn run_bounded(mut command: Command) -> Output {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    child.wait_with_output().expect("collect Electron output")
+    let status = child.wait().expect("wait for Electron");
+    let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+    (status, read(&stdout_path), read(&stderr_path))
 }
 
 #[test]
 fn napi_wiring_behaves_in_electron() {
-    let addon = stage_addon(&build_addon());
+    let dir = work_dir();
+    let addon = stage_addon(&dir, &build_addon());
     let script = Path::new(MANIFEST_DIR).join("tests/addon/main.cjs");
     let mut command = Command::new(electron_binary());
     command
@@ -111,13 +127,10 @@ fn napi_wiring_behaves_in_electron() {
             "DYLD_FALLBACK_FRAMEWORK_PATH",
             Path::new(MANIFEST_DIR).join("../../vendor"),
         );
-    let output = run_bounded(command);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (status, stdout, stderr) = run_bounded(&dir, command);
     println!("{stdout}");
     assert!(
-        output.status.success(),
-        "addon checks failed ({:?}):\n{stdout}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+        status.success(),
+        "addon checks failed ({status:?}):\n{stdout}\n{stderr}"
     );
 }

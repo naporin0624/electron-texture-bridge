@@ -13,8 +13,28 @@
 const assert = require("node:assert/strict");
 const { app } = require("electron");
 
-const addon = require(process.env.TEXTURE_BRIDGE_ADDON);
-const { TextureSender, TextureReceiver, getPlatform, listSenders, closeNativeHandle } = addon;
+/** Report a failure outside any case and quit at once, so cargo-mutants sees a failure, not a timeout. */
+const bail = (label, error) => {
+  console.log(`not ok - ${label}\n  ${indent(error)}`);
+  app.exit(1);
+};
+
+const indent = (error) => `${error?.stack ?? error}`.replaceAll("\n", "\n  ");
+
+process.on("uncaughtException", (error) => bail("uncaught exception", error));
+process.on("unhandledRejection", (reason) => bail("unhandled rejection", reason));
+
+const loadAddon = (path) => {
+  try {
+    return require(path);
+  } catch (error) {
+    bail(`load the addon from ${path}`, error);
+    return undefined;
+  }
+};
+
+const addon = loadAddon(process.env.TEXTURE_BRIDGE_ADDON);
+const { TextureSender, TextureReceiver, getPlatform, listSenders, closeNativeHandle } = addon ?? {};
 
 const STOPPED_SENDER = /TextureSender has been stopped/;
 const STOPPED_RECEIVER = /TextureReceiver has been stopped/;
@@ -62,7 +82,10 @@ const twoTone = (top, bottom) => {
 };
 const RED_OVER_BLUE = twoTone([0, 0, 255, 255], [255, 0, 0, 255]);
 
-/** First RGBA pixel of a received frame, as `r,g,b,a`. */
+const RED = "255,0,0,255";
+const BLUE = "0,0,255,255";
+
+/** First RGBA pixel (top-left) of a received frame, as `r,g,b,a`. */
 const firstPixel = (frame) => [...frame.data.subarray(0, 4)].join(",");
 
 const publish = async (label) => {
@@ -105,7 +128,10 @@ test("getPlatform() names Syphon Metal", () => {
 });
 
 test("closeNativeHandle rejects a handle that is not 8 bytes", () => {
-  assert.throws(() => closeNativeHandle(Buffer.alloc(4)));
+  assert.throws(
+    () => closeNativeHandle(Buffer.alloc(4)),
+    /close_native_handle: expected 8-byte buffer, got 4/,
+  );
 });
 
 test("listSenders() lists a sender this process publishes", async () => {
@@ -141,7 +167,7 @@ test("every TextureSender method throws after stop()", () => {
 
 test("send() reports a native failure for a handle that names no IOSurface", () => {
   const sender = new TextureSender(uniqueName("bad-handle"), W, H);
-  assert.throws(() => sender.send(0x7fff_ffff, W, H));
+  assert.throws(() => sender.send(0x7fff_ffff, W, H), /Failed to send texture via Syphon/);
   sender.stop();
 });
 
@@ -163,18 +189,29 @@ test("setPreview delivers downscaled RGBA frames; pollPreview() is false on macO
   sender.stop();
 });
 
-test("setPreview(null) drops previews already queued for the old callback", async () => {
-  const sender = new TextureSender(uniqueName("preview-detach"), W, H);
+/**
+ * Enable a preview, send one frame and spin until the GPU has finished it, so
+ * its preview is queued for the JS thread. `beforeYield` runs in the same tick.
+ */
+const queuePreview = async (label, beforeYield) => {
+  const sender = new TextureSender(uniqueName(label), W, H);
   let calls = 0;
   sender.setPreview(16, 16, () => calls++);
-  // Send and let the GPU finish, so the preview is queued for the JS thread
-  // before the callback is removed in the same tick.
   sender.sendRgbaBuffer(RED_OVER_BLUE, W, H);
   busyWait(200);
-  sender.setPreview(16, 16, null);
+  beforeYield(sender);
   await sleep(300);
-  assert.equal(calls, 0);
   sender.stop();
+  return calls;
+};
+
+test("setPreview(null) drops previews already queued for the old callback", async () => {
+  // Control: without clearing, the queued preview does reach the callback.
+  assert.equal(await queuePreview("preview-queued", () => {}), 1);
+  assert.equal(
+    await queuePreview("preview-detach", (sender) => sender.setPreview(16, 16, null)),
+    0,
+  );
 });
 
 test("at most two previews wait for a busy JS thread", async () => {
@@ -201,11 +238,14 @@ test("stop() withdraws the Syphon server", async () => {
   await waitFor(() => !isListed(name), `${name} to leave listSenders()`);
 });
 
+/** Publish a sender and keep only its name, so the sender itself can be collected. */
+const publishAndForget = async (label) => {
+  const { name } = await publish(label);
+  return name;
+};
+
 test("a TextureSender collected without stop() withdraws its server", async () => {
-  const name = await (async () => {
-    const { name: published } = await publish("gc-sender");
-    return published;
-  })();
+  const name = await publishAndForget("gc-sender");
   await collectGarbage();
   await waitFor(() => !isListed(name), `${name} to leave listSenders() after GC`);
 });
@@ -222,6 +262,8 @@ test("a receiver reads the sender's frames by polling", async () => {
   assert.equal(frame.width, W);
   assert.equal(frame.height, H);
   assert.equal(frame.data.length, W * H * 4);
+  // BGRA in, RGBA out, top row first.
+  assert.equal(firstPixel(frame), RED);
   assert.equal(receiver.getWidth(), W);
   assert.equal(receiver.getHeight(), H);
   receiver.stop();
@@ -247,25 +289,30 @@ test("a stopped receiver returns safe defaults and refuses onSharedTexture", asy
  * Read a shared-texture frame back as pixels: send its IOSurface through a
  * second sender and poll that one's receiver.
  */
+const relayUntilRead = async (relaySender, relayReceiver, frame) => {
+  const end = Date.now() + 5000;
+  while (Date.now() < end) {
+    relaySender.sendSurface(frame.handle, frame.width, frame.height);
+    await sleep(30);
+    const back = relayReceiver.hasNewFrame() ? relayReceiver.receiveFrame() : null;
+    if (back) return firstPixel(back);
+  }
+  throw new Error("timed out reading the relayed frame back");
+};
+
 const readBackPixel = async (frame) => {
   const relay = await publish("relay");
   const relayReceiver = new TextureReceiver(relay.name);
-  const pixel = await (async () => {
-    const end = Date.now() + 5000;
-    while (Date.now() < end) {
-      relay.sender.sendSurface(frame.handle, frame.width, frame.height);
-      await sleep(30);
-      if (relayReceiver.hasNewFrame()) {
-        const back = relayReceiver.receiveFrame();
-        if (back) return firstPixel(back);
-      }
-    }
-    throw new Error("timed out reading the relayed frame back");
-  })();
+  const pixel = await relayUntilRead(relay.sender, relayReceiver, frame);
   relayReceiver.stop();
   relay.sender.stop();
   return pixel;
 };
+
+// Relayed through sendSurface and read back by receiveFrame, a flipped frame
+// shows the sender's top row (red) first and an unflipped one its bottom
+// row (blue).
+const FLIP_EXPECTATION = { flippedPixel: RED, uprightPixel: BLUE };
 
 const receiveShared = async (sender, receiver) =>
   sendUntil(sender, () => receiver.receiveSharedTexture(), "receiveSharedTexture()");
@@ -286,7 +333,7 @@ test("receiveSharedTexture() hands out a closable IOSurface and setFlipY flips i
   const uprightPixel = await readBackPixel(upright);
   closeNativeHandle(upright.handle);
 
-  assert.notEqual(flippedPixel, uprightPixel);
+  assert.deepEqual({ flippedPixel, uprightPixel }, FLIP_EXPECTATION);
   receiver.stop();
   sender.stop();
 });
@@ -339,16 +386,19 @@ test("unsubscribing drops the frames queued for JS and releases their handles", 
   sender.stop();
 });
 
+/** Subscribe a receiver without keeping a reference to it, so it can be collected. */
+const subscribeAndForget = (name, onFrame) => {
+  const receiver = new TextureReceiver(name);
+  receiver.onSharedTexture(onFrame);
+};
+
 test("a receiver collected without stop() stops pushing", async () => {
   const { name, sender } = await publish("gc-receiver");
   let pushed = 0;
-  (() => {
-    const receiver = new TextureReceiver(name);
-    receiver.onSharedTexture((frame) => {
-      pushed++;
-      closeNativeHandle(frame.handle);
-    });
-  })();
+  subscribeAndForget(name, (frame) => {
+    pushed++;
+    closeNativeHandle(frame.handle);
+  });
   await sendUntil(sender, () => pushed > 0, "a pushed frame");
   await collectGarbage();
   await sleep(100);
@@ -369,23 +419,28 @@ const withTimeout = (promise, ms) =>
     new Promise((_, reject) => setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms)),
   ]);
 
+/** Run a case, turning a synchronous throw into a rejection. */
+const runCase = async (fn) => fn();
+
 const run = async () => {
   let failed = 0;
   for (const { name, fn } of cases) {
     try {
-      await withTimeout(Promise.resolve().then(fn), 20_000);
+      await withTimeout(runCase(fn), 20_000);
       console.log(`ok - ${name}`);
     } catch (error) {
       failed++;
-      console.log(`not ok - ${name}\n  ${String(error && error.stack).replaceAll("\n", "\n  ")}`);
+      console.log(`not ok - ${name}\n  ${indent(error)}`);
     }
   }
   console.log(`${cases.length - failed}/${cases.length} passed`);
   app.exit(failed === 0 ? 0 : 1);
 };
 
-app.dock?.hide();
-app.whenReady().then(run, (error) => {
-  console.log(`not ok - app.whenReady\n  ${error}`);
-  app.exit(1);
-});
+const main = async () => {
+  app.dock?.hide();
+  await app.whenReady();
+  await run();
+};
+
+if (addon !== undefined) main();
