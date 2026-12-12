@@ -497,15 +497,33 @@ const reduceSending = <S>(
   }
 };
 
-/** Pure: no I/O, no mutation. */
-export const reduceSlot = <S>(slot: SlotPhase<S>, event: SlotEvent<S>): SlotStep<S> => {
-  switch (slot.phase) {
-    case "idle":
-      if (event.kind !== "offer") return { next: slot, effects: [] };
+const reduceIdleSlot = <S>(
+  slot: Extract<SlotPhase<S>, { phase: "idle" }>,
+  event: SlotEvent<S>,
+): SlotStep<S> => {
+  switch (event.kind) {
+    case "offer":
       return {
         next: { phase: "sending", queued: null },
         effects: [{ kind: "send", shared: event.shared }],
       };
+    case "drop":
+    case "advance":
+    case "finish":
+      // No-op rows: an idle slot has no queued frame to drop, send or release.
+      return { next: slot, effects: [] };
+    default: {
+      const _exhaustive: never = event;
+      throw new Error(`unhandled slot event: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
+/** Pure: no I/O, no mutation. */
+export const reduceSlot = <S>(slot: SlotPhase<S>, event: SlotEvent<S>): SlotStep<S> => {
+  switch (slot.phase) {
+    case "idle":
+      return reduceIdleSlot(slot, event);
     case "sending":
       return reduceSending(slot, event);
     default: {
