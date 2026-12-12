@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.19.0](https://github.com/naporin0624/electron-texture-bridge/compare/core-v0.18.1...core-v0.19.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **renderer:** bindSharedTextureReceiver now requires a second argument { registry }. Create it once per renderer process with createSharedTextureBindingRegistry() and pass it to every bind.
+
+### Features
+
+* **native:** define [Symbol.dispose] on the native classes instead of patching them from core ([e02f2a0](https://github.com/naporin0624/electron-texture-bridge/commit/e02f2a054df6f0082e683705b6754a50ed7108ef))
+* **renderer:** inject the shared texture binding registry ([ab74e20](https://github.com/naporin0624/electron-texture-bridge/commit/ab74e2019dab692291d1999dcb79f8df4a02dab4)), closes [#263](https://github.com/naporin0624/electron-texture-bridge/issues/263)
+* **renderer:** report preview failures through a bridge event ([99907b4](https://github.com/naporin0624/electron-texture-bridge/commit/99907b4668429ba3ff36cb16d5e48be03c275ad4))
+
+
+### Bug Fixes
+
+* **core:** document NtHandleRangeError and re-export it from renderer ([c3fa11c](https://github.com/naporin0624/electron-texture-bridge/commit/c3fa11cce43f54fe923a3209e81a30c7d18e60f3))
+* **core:** reject NT handles outside the safe integer range instead of rounding them ([aafbda6](https://github.com/naporin0624/electron-texture-bridge/commit/aafbda6587f13529e16fc5ee1307af9571f05814))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @napolab/texture-bridge bumped to 0.19.0
+
 ## [0.18.1](https://github.com/naporin0624/electron-texture-bridge/compare/core-v0.18.0...core-v0.18.1) (2026-11-07)
 
 

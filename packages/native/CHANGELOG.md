@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.19.0](https://github.com/naporin0624/electron-texture-bridge/compare/native-v0.18.1...native-v0.19.0) (2026-12-12)
+
+
+### Features
+
+* **bench:** add Rust criterion benches to the pre-push A/B check ([e65ef5e](https://github.com/naporin0624/electron-texture-bridge/commit/e65ef5e462d51e5420da7e47aacf3f7f2fa8efb5))
+* **bench:** add Rust criterion benches to the pre-push A/B check ([b5f7e43](https://github.com/naporin0624/electron-texture-bridge/commit/b5f7e43cf2a5607d4ff6ce22518ea3a085d57f91))
+* **native:** define [Symbol.dispose] on the native classes ([557f455](https://github.com/naporin0624/electron-texture-bridge/commit/557f455caf5c829257633a4bfcd95d15d00d9d32))
+* **native:** define [Symbol.dispose] on the native classes instead of patching them from core ([e02f2a0](https://github.com/naporin0624/electron-texture-bridge/commit/e02f2a054df6f0082e683705b6754a50ed7108ef))
+
+
+### Bug Fixes
+
+* **native,renderer:** report natively dropped push frames to JS once per state change ([0e902b5](https://github.com/naporin0624/electron-texture-bridge/commit/0e902b516afee0a8e8e89b128d59c4bb60662727)), closes [#220](https://github.com/naporin0624/electron-texture-bridge/issues/220)
+* **native,renderer:** resolve MSAA sRGB Spout senders; report natively dropped push frames to JS ([92c31a9](https://github.com/naporin0624/electron-texture-bridge/commit/92c31a9ffb8c2716b3d26861041d1fa074b3b3c0))
+* **native:** compute the Syphon IOSurface alloc size without u32 wrap ([e49048a](https://github.com/naporin0624/electron-texture-bridge/commit/e49048ab1b2ecf1e923b694a5fbe854a1e4da515))
+* **native:** compute the Syphon IOSurface alloc size without u32 wrap ([28d0b8b](https://github.com/naporin0624/electron-texture-bridge/commit/28d0b8b5d33f235b4251d2fef1654b8d6aa8375d)), closes [#185](https://github.com/naporin0624/electron-texture-bridge/issues/185)
+* **native:** copy mip 0 of mipmapped / array Spout sender textures ([2901220](https://github.com/naporin0624/electron-texture-bridge/commit/2901220cc59017cbd7b39f868ebea1359f9b5de7)), closes [#208](https://github.com/naporin0624/electron-texture-bridge/issues/208)
+* **native:** embed the Common-Controls v6 manifest in the Windows addon ([e074de3](https://github.com/naporin0624/electron-texture-bridge/commit/e074de3f8ea5db861855a7e5031c3f9df3a5fe59))
+* **native:** embed the Common-Controls v6 manifest in the Windows addon ([5e41851](https://github.com/naporin0624/electron-texture-bridge/commit/5e4185141df17f3697f9b8f7ed5eef33c3655492)), closes [#306](https://github.com/naporin0624/electron-texture-bridge/issues/306)
+* **native:** fail the MSAA smoke tests instead of skipping; tell copy failures from unresolvable formats ([0d12ec0](https://github.com/naporin0624/electron-texture-bridge/commit/0d12ec0dd6884036568be3eba147e6b4c44ab02a)), closes [#219](https://github.com/naporin0624/electron-texture-bridge/issues/219)
+* **native:** find Syphon.framework from cargo's new build-dir layout in tests ([67a7de9](https://github.com/naporin0624/electron-texture-bridge/commit/67a7de92c09b20451967501da6a65c58be78ce9a))
+* **native:** find Syphon.framework from cargo's new build-dir layout in tests ([426b3d7](https://github.com/naporin0624/electron-texture-bridge/commit/426b3d77f6a049df6e53d524f991b7f4c9dde673))
+* **native:** find Syphon.framework in tests and benches without layout-specific rpaths ([6c8efd7](https://github.com/naporin0624/electron-texture-bridge/commit/6c8efd763dbbb93f9d08a7460d7ce4e66460d32a))
+* **native:** find Syphon.framework in tests and benches without layout-specific rpaths ([efda09e](https://github.com/naporin0624/electron-texture-bridge/commit/efda09e68833fa479a1f3949b5e82d936cec5483)), closes [#233](https://github.com/naporin0624/electron-texture-bridge/issues/233)
+* **native:** pick the platform build by target OS, not host OS ([d98fbe1](https://github.com/naporin0624/electron-texture-bridge/commit/d98fbe1f14f3022797f775036e5fdd9f93ffbd79))
+* **native:** pick the platform build by target OS, not host OS ([891cb15](https://github.com/naporin0624/electron-texture-bridge/commit/891cb15368da759c8e978cb7606c4debfcf52169)), closes [#308](https://github.com/naporin0624/electron-texture-bridge/issues/308)
+* **native:** regenerate index.d.ts and flag stale typings in platform-smoke ([ef7dbba](https://github.com/naporin0624/electron-texture-bridge/commit/ef7dbbadb2d4f94fcba59d7e09315f29f6d5e839))
+* **native:** regenerate index.d.ts from the current Rust docs ([99557e5](https://github.com/naporin0624/electron-texture-bridge/commit/99557e56ef725d8ff08efab9e557921c63a13162)), closes [#198](https://github.com/naporin0624/electron-texture-bridge/issues/198)
+* **native:** reject Spout senders whose texture is not 4 bytes per pixel in receiveFrame ([883a842](https://github.com/naporin0624/electron-texture-bridge/commit/883a8424e7b50455ae4716f4ed778a124c17f4b4))
+* **native:** reject Spout senders whose texture is not 4 bytes per pixel in receiveFrame ([ac0460c](https://github.com/naporin0624/electron-texture-bridge/commit/ac0460c522ce28e2bc091613abd8e420672a25bf)), closes [#156](https://github.com/naporin0624/electron-texture-bridge/issues/156)
+* **native:** reject undersized buffers in sendRgbaBuffer before FFI ([c1130d9](https://github.com/naporin0624/electron-texture-bridge/commit/c1130d91c040b2676240865719512ab30a68e2fa))
+* **native:** reject undersized buffers in sendRgbaBuffer before FFI ([8be878b](https://github.com/naporin0624/electron-texture-bridge/commit/8be878b08119cc460c7e6dcb69500e81649d5e73)), closes [#155](https://github.com/naporin0624/electron-texture-bridge/issues/155)
+* **native:** report sRGB Spout senders as their UNORM format ([40699ac](https://github.com/naporin0624/electron-texture-bridge/commit/40699ac2fc040cc45f82dfdef2b35b55ec655644)), closes [#206](https://github.com/naporin0624/electron-texture-bridge/issues/206)
+* **native:** resolve multisampled sRGB Spout senders through an intermediate texture ([6ade702](https://github.com/naporin0624/electron-texture-bridge/commit/6ade702f139f58ff18556c237b8dba717e8b6dec)), closes [#219](https://github.com/naporin0624/electron-texture-bridge/issues/219)
+* **native:** size Spout receive staging from the opened texture, not the declared values ([f3be994](https://github.com/naporin0624/electron-texture-bridge/commit/f3be994315f9d2ea27cad5b6293eade1d7901ecd))
+* **native:** size Spout receive staging from the opened texture, not the declared values ([2bf2ae7](https://github.com/naporin0624/electron-texture-bridge/commit/2bf2ae728f53a4d3bd7a124d86a45112cd30d1da)), closes [#190](https://github.com/naporin0624/electron-texture-bridge/issues/190)
+* **native:** Spout receive format/layout follow-ups ([#205](https://github.com/naporin0624/electron-texture-bridge/issues/205)) ([7ac117c](https://github.com/naporin0624/electron-texture-bridge/commit/7ac117c577b70d47da97c0d10c3e9c61d3e9bd42))
+* **native:** use AtomicUsize::try_update in PreviewGate ([14bb0f2](https://github.com/naporin0624/electron-texture-bridge/commit/14bb0f2805a6f015ab9282be79d4616f38f023e5))
+* **native:** use AtomicUsize::try_update in PreviewGate ([cb11b23](https://github.com/naporin0624/electron-texture-bridge/commit/cb11b23cfc1458be86c823c6e06adbad870f41b9)), closes [#277](https://github.com/naporin0624/electron-texture-bridge/issues/277)
+* **native:** use the declared type for a typeless Spout texture ([1bf613b](https://github.com/naporin0624/electron-texture-bridge/commit/1bf613b10745fd6d17e0bf485df840490b9295c2)), closes [#207](https://github.com/naporin0624/electron-texture-bridge/issues/207)
+
 ## [0.18.1](https://github.com/naporin0624/electron-texture-bridge/compare/native-v0.18.0...native-v0.18.1) (2026-11-07)
 
 

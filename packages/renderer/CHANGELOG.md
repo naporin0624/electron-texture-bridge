@@ -1,5 +1,89 @@
 # Changelog
 
+## [0.19.0](https://github.com/naporin0624/electron-texture-bridge/compare/renderer-v0.18.1...renderer-v0.19.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **renderer:** bindSharedTextureReceiver now requires a second argument { registry }. Create it once per renderer process with createSharedTextureBindingRegistry() and pass it to every bind.
+
+### Features
+
+* **bench:** port Genovese A/B bench with a pre-push regression check ([8fda92d](https://github.com/naporin0624/electron-texture-bridge/commit/8fda92dd31b0e3d443ec1c78ed5c979a0e208d90))
+* **bench:** port Genovese A/B bench with a pre-push regression check ([d255266](https://github.com/naporin0624/electron-texture-bridge/commit/d255266d7754afb3e889c1f1db81d5254a58682c))
+* **renderer:** add first-match runner for frame source plugins ([5293ccd](https://github.com/naporin0624/electron-texture-bridge/commit/5293ccd9dc38765d8099e74a2889cb588aed4d3a))
+* **renderer:** add frame source error classes ([4717fe3](https://github.com/naporin0624/electron-texture-bridge/commit/4717fe3c5465be9c70910c8e2a343283b8b418c0))
+* **renderer:** add frame source router ([d0dec1d](https://github.com/naporin0624/electron-texture-bridge/commit/d0dec1dcbb439883b7120a4920c2ad0c7fa88580))
+* **renderer:** add local frame source plugin ([582c872](https://github.com/naporin0624/electron-texture-bridge/commit/582c8727c24b1363bd0fb9a07ccaa1a6e81544e7))
+* **renderer:** add sender frame source plugin with shared receivers ([193bb44](https://github.com/naporin0624/electron-texture-bridge/commit/193bb440a54070254f939f48d03032c1aaa048c0))
+* **renderer:** export createSenderFrameSourceWith and SenderFrameSourceDeps ([cda6fcf](https://github.com/naporin0624/electron-texture-bridge/commit/cda6fcf54e6af1bf925772f5a33967f417e30480))
+* **renderer:** export frame source router and plugins ([9a369fb](https://github.com/naporin0624/electron-texture-bridge/commit/9a369fb48b026d4dda886e19abebaa03cd2f182f))
+* **renderer:** expose the current preview failure as previewFailure ([91a9ba7](https://github.com/naporin0624/electron-texture-bridge/commit/91a9ba743ceb33a6d08c528c5105eeb65dc6de25))
+* **renderer:** frame source plugins with prefix routing and reducer lifecycles ([8f240ec](https://github.com/naporin0624/electron-texture-bridge/commit/8f240ecac1102a8828b26e4128989a004adcf84f))
+* **renderer:** inject the shared texture binding registry ([ab74e20](https://github.com/naporin0624/electron-texture-bridge/commit/ab74e2019dab692291d1999dcb79f8df4a02dab4)), closes [#263](https://github.com/naporin0624/electron-texture-bridge/issues/263)
+* **renderer:** report preview failures through a bridge event ([99907b4](https://github.com/naporin0624/electron-texture-bridge/commit/99907b4668429ba3ff36cb16d5e48be03c275ad4))
+* **renderer:** report preview failures through a bridge event ([6918178](https://github.com/naporin0624/electron-texture-bridge/commit/69181780e1e996137aa0089c85119ddb58809011)), closes [#253](https://github.com/naporin0624/electron-texture-bridge/issues/253)
+
+
+### Bug Fixes
+
+* **core:** document NtHandleRangeError and re-export it from renderer ([c3fa11c](https://github.com/naporin0624/electron-texture-bridge/commit/c3fa11cce43f54fe923a3209e81a30c7d18e60f3))
+* **core:** reject NT handles outside the safe integer range instead of rounding them ([aafbda6](https://github.com/naporin0624/electron-texture-bridge/commit/aafbda6587f13529e16fc5ee1307af9571f05814))
+* **native,renderer:** report natively dropped push frames to JS once per state change ([0e902b5](https://github.com/naporin0624/electron-texture-bridge/commit/0e902b516afee0a8e8e89b128d59c4bb60662727)), closes [#220](https://github.com/naporin0624/electron-texture-bridge/issues/220)
+* **native,renderer:** resolve MSAA sRGB Spout senders; report natively dropped push frames to JS ([92c31a9](https://github.com/naporin0624/electron-texture-bridge/commit/92c31a9ffb8c2716b3d26861041d1fa074b3b3c0))
+* **renderer:** admit a sender connection only after its forward exists ([205a19f](https://github.com/naporin0624/electron-texture-bridge/commit/205a19fab094e9f25148939cffd1776abfd4f255))
+* **renderer:** announce the breaker stop even when the triggering error emit throws ([3874561](https://github.com/naporin0624/electron-texture-bridge/commit/3874561d105806d0af828bf3e706707eccb49e46))
+* **renderer:** announce the breaker stop even when the triggering error emit throws ([ba96e22](https://github.com/naporin0624/electron-texture-bridge/commit/ba96e22f64b2ac9bfd94b3079d9f33b58cce6b86)), closes [#172](https://github.com/naporin0624/electron-texture-bridge/issues/172)
+* **renderer:** back off failed preview loads and report a failure run once ([#291](https://github.com/naporin0624/electron-texture-bridge/issues/291)) ([b55cecd](https://github.com/naporin0624/electron-texture-bridge/commit/b55cecda484fc99fb8236a1d892b87f3c792b976))
+* **renderer:** close the held frame on every dispatch path; model [#115](https://github.com/naporin0624/electron-texture-bridge/issues/115) in the spec ([0545d22](https://github.com/naporin0624/electron-texture-bridge/commit/0545d220c6c672e85fc3d0b3995f1b5ebb7257af))
+* **renderer:** close the held frame on every dispatch path; model [#115](https://github.com/naporin0624/electron-texture-bridge/issues/115) in the spec ([7bba6e3](https://github.com/naporin0624/electron-texture-bridge/commit/7bba6e348705944175830ef4ee2753aa0d97b6a7))
+* **renderer:** count breaker failures only while the receiver runs ([#287](https://github.com/naporin0624/electron-texture-bridge/issues/287)) ([12b8ecd](https://github.com/naporin0624/electron-texture-bridge/commit/12b8ecd6c7299250062eebedbc380e62b4dae25e))
+* **renderer:** count breaker failures only while the receiver runs ([#287](https://github.com/naporin0624/electron-texture-bridge/issues/287)) ([b9fbe0b](https://github.com/naporin0624/electron-texture-bridge/commit/b9fbe0b83652811a0e8847e326b2c5d9bda8a2a6))
+* **renderer:** dispose every frame source plugin even when one throws ([6ec3e71](https://github.com/naporin0624/electron-texture-bridge/commit/6ec3e71ed875ff25363680e75dc326c2bd393d78))
+* **renderer:** dispose the bridge when rendererUrl fails to load ([c5febcb](https://github.com/naporin0624/electron-texture-bridge/commit/c5febcbf4678b99b77af79fd0e354aaf25fbf72b))
+* **renderer:** dispose the bridge when rendererUrl fails to load ([a3278ce](https://github.com/naporin0624/electron-texture-bridge/commit/a3278ceefeb22e0115a978bc21ce93190e2b0f01)), closes [#119](https://github.com/naporin0624/electron-texture-bridge/issues/119)
+* **renderer:** dispose the bridge when the resize rollback sender also fails ([34bfce2](https://github.com/naporin0624/electron-texture-bridge/commit/34bfce2eafb5e835fed1c1c9e96cd98a06c2411d))
+* **renderer:** dispose the bridge when the resize rollback sender also fails ([c5c2228](https://github.com/naporin0624/electron-texture-bridge/commit/c5c22284311c7981a9472661059211c35e7cf04f)), closes [#116](https://github.com/naporin0624/electron-texture-bridge/issues/116)
+* **renderer:** docs and messages from the [#298](https://github.com/naporin0624/electron-texture-bridge/issues/298) / [#293](https://github.com/naporin0624/electron-texture-bridge/issues/293) / [#304](https://github.com/naporin0624/electron-texture-bridge/issues/304) follow-ups ([8f56188](https://github.com/naporin0624/electron-texture-bridge/commit/8f56188cf2a2869c34d191781ed7e617548ca55f))
+* **renderer:** drop the held frame once a newer frame is fanned out ([a9ed8c5](https://github.com/naporin0624/electron-texture-bridge/commit/a9ed8c5258fddfa44862a7ed1c800cf661f3e22c))
+* **renderer:** drop the held frame once a newer frame is fanned out ([7e4f736](https://github.com/naporin0624/electron-texture-bridge/commit/7e4f7366a5d02173a28bb7337fc6efce544838b6)), closes [#115](https://github.com/naporin0624/electron-texture-bridge/issues/115)
+* **renderer:** expose a failing preview load through previewFailure ([#291](https://github.com/naporin0624/electron-texture-bridge/issues/291)) ([248073d](https://github.com/naporin0624/electron-texture-bridge/commit/248073dc2ef58e010bb665af520c1c25a3b5a0fc))
+* **renderer:** hand a target its queued frame even when a listener throws ([053154a](https://github.com/naporin0624/electron-texture-bridge/commit/053154a0557650d0531fbb63a73af187f9a0a340))
+* **renderer:** hand a target its queued frame even when a listener throws ([28f5b71](https://github.com/naporin0624/electron-texture-bridge/commit/28f5b719ba58b6370fb8618f7c8e0f4492d28a2c)), closes [#165](https://github.com/naporin0624/electron-texture-bridge/issues/165)
+* **renderer:** hand off the queued frame even when releasing the import throws ([14289a3](https://github.com/naporin0624/electron-texture-bridge/commit/14289a38c9923fb73df6beeb653a1faa24073510))
+* **renderer:** keep a throwing onFps / onError from stopping the broadcast ([4728900](https://github.com/naporin0624/electron-texture-bridge/commit/47289008d70d03611ca6cbafef451df3fdd9023c))
+* **renderer:** keep neverthrow types out of the public frame source declarations ([dee81f7](https://github.com/naporin0624/electron-texture-bridge/commit/dee81f74f1dcf6088179ea663df643f0af4313b6))
+* **renderer:** keep one receiver per key when the factory re-enters connect ([5ac4606](https://github.com/naporin0624/electron-texture-bridge/commit/5ac4606e9f5cfd8264175c6995d2cafe0dad0b35))
+* **renderer:** keep one receiver per key when the factory re-enters connect ([3b99399](https://github.com/naporin0624/electron-texture-bridge/commit/3b9939909094cb19d488b6deb8b3b6429fb1c2c5)), closes [#292](https://github.com/naporin0624/electron-texture-bridge/issues/292)
+* **renderer:** keep the new preview window when the old one's "closed" arrives late ([0865a19](https://github.com/naporin0624/electron-texture-bridge/commit/0865a19c95397eba6f208c09115d1a451f2de685))
+* **renderer:** keep the new preview window when the old one's "closed" arrives late ([1eae3d1](https://github.com/naporin0624/electron-texture-bridge/commit/1eae3d1538f7e20cd94c29b417f7cbec2a2b3ee0)), closes [#114](https://github.com/naporin0624/electron-texture-bridge/issues/114)
+* **renderer:** keep the original message in PreviewLoadError; document load failures in the JSDoc ([#291](https://github.com/naporin0624/electron-texture-bridge/issues/291)) ([35472e9](https://github.com/naporin0624/electron-texture-bridge/commit/35472e9bba47ee07b107e2a45dacc05e8403b1d2))
+* **renderer:** leave an unspecified flipY to the receiver's platform default ([752e71a](https://github.com/naporin0624/electron-texture-bridge/commit/752e71ab28d3c3892be5687521a8bd4efb4d2274))
+* **renderer:** re-export SenderInfo for SenderFrameSourceDeps ([a648709](https://github.com/naporin0624/electron-texture-bridge/commit/a64870968ee5ea25e7ed5be93a1b037040680d59))
+* **renderer:** record a send's outcome even when releasing its import throws ([e2030c8](https://github.com/naporin0624/electron-texture-bridge/commit/e2030c8e184c7dfa21c7fe4d9067f7190da0d83e))
+* **renderer:** record a send's outcome even when releasing its import throws ([a9054cd](https://github.com/naporin0624/electron-texture-bridge/commit/a9054cd6d894538c96b4ed5f8aa36a19c054ebb3)), closes [#175](https://github.com/naporin0624/electron-texture-bridge/issues/175)
+* **renderer:** refuse connect on a disposed frame source router ([455a9d7](https://github.com/naporin0624/electron-texture-bridge/commit/455a9d7c8b0b8f0c0421e430daa49b9adb7056bc))
+* **renderer:** reject an invalid receive mode in createSharedTextureReceiver ([e379bb3](https://github.com/naporin0624/electron-texture-bridge/commit/e379bb385f80c0ca987c7e307439f84c3f102de2))
+* **renderer:** reject an invalid receive mode in createSharedTextureReceiver ([bcc8e5a](https://github.com/naporin0624/electron-texture-bridge/commit/bcc8e5a9e8e97784dbb5fc5bcf00120950693d8f)), closes [#214](https://github.com/naporin0624/electron-texture-bridge/issues/214)
+* **renderer:** reject connect on a disposed sender frame source ([5814533](https://github.com/naporin0624/electron-texture-bridge/commit/581453378524dd603239c2670935722577a1b218))
+* **renderer:** reject connect on a disposed sender frame source ([c3510fb](https://github.com/naporin0624/electron-texture-bridge/commit/c3510fb5390321696c2d2f4e08bc31b2c156dadf))
+* **renderer:** reload the preview outside navigation events and recover from failed loads ([#291](https://github.com/naporin0624/electron-texture-bridge/issues/291)) ([d2666da](https://github.com/naporin0624/electron-texture-bridge/commit/d2666dad7fa262abca8ccc0ddfabdadbe4f74038))
+* **renderer:** restart a shared receiver its circuit breaker stopped ([53a32d1](https://github.com/naporin0624/electron-texture-bridge/commit/53a32d1134f9a8abee5da6f8cc5b6ed132b29419))
+* **renderer:** settle bookkeeping before emitting to user listeners ([dd5a616](https://github.com/naporin0624/electron-texture-bridge/commit/dd5a616b9f8c5b5f6291445ac5d4d97e2f33a36e))
+* **renderer:** settle bookkeeping before user listeners and always hand off the queued frame ([7b74fb7](https://github.com/naporin0624/electron-texture-bridge/commit/7b74fb7058e005f4e294f548ef14591a0b66ba6e))
+* **renderer:** stop sending preview frames while updateSize reloads the page ([761d0bf](https://github.com/naporin0624/electron-texture-bridge/commit/761d0bf22ba169adaa8c99375939026033f03b40))
+* **renderer:** stop sending preview frames while updateSize reloads the page ([cdb2007](https://github.com/naporin0624/electron-texture-bridge/commit/cdb20078ecf5defd74b43d619c6e08ca6b468896)), closes [#280](https://github.com/naporin0624/electron-texture-bridge/issues/280)
+* **renderer:** throw a descriptive TypeError when bindSharedTextureReceiver gets no registry ([af5558f](https://github.com/naporin0624/electron-texture-bridge/commit/af5558f8d4023bb842e253ab5fda34b6f9475596)), closes [#304](https://github.com/naporin0624/electron-texture-bridge/issues/304)
+* **renderer:** tie preview readiness to the page, not the window ([#291](https://github.com/naporin0624/electron-texture-bridge/issues/291)) ([1d57844](https://github.com/naporin0624/electron-texture-bridge/commit/1d578442115fa06d291ee9e5fe31fbe6c9fb18d9))
+* **renderer:** tie preview readiness to the page, not the window ([#291](https://github.com/naporin0624/electron-texture-bridge/issues/291)) ([25b84d3](https://github.com/naporin0624/electron-texture-bridge/commit/25b84d3c3414996f28d1f0972aa7e3b09f558d10))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @napolab/texture-bridge-core bumped to 0.19.0
+
 ## [0.18.1](https://github.com/naporin0624/electron-texture-bridge/compare/renderer-v0.18.0...renderer-v0.18.1) (2026-11-07)
 
 
