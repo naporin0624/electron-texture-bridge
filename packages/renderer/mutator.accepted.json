@@ -171,6 +171,10 @@
     "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",
     "where": "src/client/shared-texture-consumer.ts:211:23 `unhandled binding phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
+  "2u3kvc26jx": {
+    "reason": "never-default: PreviewLoadFailure is built only by the preview reducer (NOT_FAILING / nextLoadFailure in preview-manager-phase.ts); no public option, IPC message or native value carries it, so no runtime value reaches this branch",
+    "where": "src/preview-manager-phase.ts:565:23 `unhandled load failure: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "30jtnssx22": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
     "where": "src/shared-texture-receiver-phase.ts:531:23 `unhandled slot phase: ${JSON.stringify(_exhaustive)}` -> ``"
@@ -254,6 +258,10 @@
   "ndwqnd61t1": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/frame-source/shared-receiver.ts:498:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "ruef7ie9vx": {
+    "reason": "never-default: PreviewLoadFailure is built only by the preview reducer (NOT_FAILING / nextLoadFailure in preview-manager-phase.ts); no public option, IPC message or native value carries it, so no runtime value reaches this branch",
+    "where": "src/preview-manager-phase.ts:91:23 `unhandled load failure: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "t72d3bajcb": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
