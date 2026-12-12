@@ -611,7 +611,7 @@ try {
 // native アドオンが読み込まれるときに、TextureSender と TextureReceiver に
 // [Symbol.dispose]()（stop() と同じ）を定義します。そのため
 // @napolab/texture-bridge と @napolab/texture-bridge-core のどちらから import しても使えます。
-// Symbol.dispose のあるランタイム（Node.js 20+ / Electron 29+）が必要です。無いランタイムでは定義されません。
+// Symbol.dispose のあるランタイム（Node.js 18.18+ / 20.4+、Electron 29+）が必要です。無いランタイムでは定義されません。
 // 型定義が Symbol.dispose を参照するので、skipLibCheck を使わない場合は
 // tsconfig.json に `"lib": ["ESNext.Disposable"]`（または Symbol.dispose を宣言する @types/node）が必要です。
 using sender = new TextureSender("MyApp", 1920, 1080);

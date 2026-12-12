@@ -736,7 +736,7 @@ try {
 // The native addon defines [Symbol.dispose]() (same as stop()) on
 // TextureSender and TextureReceiver when it loads, so this works whether you
 // import @napolab/texture-bridge or @napolab/texture-bridge-core.
-// Requires a runtime with Symbol.dispose (Node.js 20+ / Electron 29+); on one
+// Requires a runtime with Symbol.dispose (Node.js 18.18+ / 20.4+, Electron 29+); on one
 // without it, the method is not defined. The typings name Symbol.dispose, so
 // TypeScript needs `"lib": ["ESNext.Disposable"]` (or @types/node, which
 // declares it) unless you use `skipLibCheck`.
