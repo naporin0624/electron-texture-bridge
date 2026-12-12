@@ -46,7 +46,7 @@ jobs:
           Remove-Item -Recurse -Force _spout2_tmp
 
       - name: Install cargo-mutants
-        run: cargo install --locked cargo-mutants
+        run: cargo install --locked cargo-mutants --version 27.1.0
 
       # -f adds src/win/ to the config's default (platform-independent) scope.
       # lib.rs is left out on purpose: its napi surface is tracked by #240 / #318.
