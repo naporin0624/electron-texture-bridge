@@ -110,6 +110,19 @@ re-opening the preview and `dispose()` reset it). Emitting it with no
 listener is safe, and a throwing listener is logged without stopping later
 reports.
 
+`previewError` also reports a `PreviewLoadError` when the preview page itself
+could not load (`loadFile` failed, or `did-fail-load` for its main frame); the
+original failure is its `cause`. The manager retries the load, backing off from
+250 ms and doubling up to 5 s, and reports only the first failure of a run of
+consecutive failures. A run ends when the page loads and acks, or on
+`updateSize()`. While the page keeps failing to load, `bridge.previewFailure`
+holds that `PreviewLoadError` — the preview opens before
+`createTextureBridge()` resolves, so this is how to read a load failure
+reported before your listener was attached — and it returns to `null` once
+the page acks (or on `updateSize()`). The preview also reloads itself with a new page
+token when its page reloads (Ctrl+R) or navigates away, and stops receiving
+frames after a renderer crash until the page is reloaded.
+
 `forwardStatus` reports the delivery state of each `forwardFrames`
 registration — the only channel that does, since forwarding never raises
 `"error"` and never touches `frameDropped` / `droppedReason`. It fires on
