@@ -51,6 +51,7 @@ Quint と mutator を使った spec 駆動で開発を進めること。
 - Rust（`packages/native`）の網羅性は cargo-mutants で見ること（mutator は TypeScript だけが対象）
     - `cargo install --locked cargo-mutants` で入れ、repo の root で `cargo mutants -j 4` を実行する。config は `.cargo/mutants.toml`
     - 既定の対象は OS に依存しないモジュール（`js_args` / `js_dispatch` / `pixel_format` / `preview_gate` / `push_delivery` / `push_rejection` / `receiver_phase` / `receiver_slot` / `rgba_layout` / `sender_phase` / `types`）。`src/mac/` と `src/win/` は、その OS で `-f` を付けて実行する（`-f` は既定の対象に足される。コマンドは config のコメント）。別の OS で実行すると、コンパイルされないコードの mutant が missed として出る
+    - `src/lib.rs`（napi の配線）は、macOS では `packages/native/tests/addon.rs` が `cargo build --lib` で作った addon を Electron で読み込み、`tests/addon/main.cjs` の検査を回す。Syphon の server 探索は main thread の CFRunLoop で動くので、plain Node ではなく Electron を使う。Electron は `packages/example` のものを使うので、先に `pnpm install` が要る。`cargo test` のたびに Electron が数秒起動し、終わると自分で exit する（時間切れなら test が kill する）。この test はローカル専用。CI・platform-smoke・publish は `cargo test --lib` で unit test だけを回し、hosted runner では Electron を起動しない。cargo-mutants は mutant ごとに `cargo test` 全体を回すので、lib.rs を対象にしない実行では `--cargo-test-arg=--lib` を付けると Electron を起動しない分だけ速い
     - 結果は `mutants.out/`（`missed.txt` が生き残り）。生き残りは cargo test で潰す。等価なものは `.cargo/mutants.toml` の `exclude_re` に理由のコメント付きで足す
     - mac / win のランナーは高いので CI では回さない。Linux ではこの crate が型検査を通らないので、ローカルで回す
 

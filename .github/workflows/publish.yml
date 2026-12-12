@@ -117,7 +117,9 @@ jobs:
 
       - name: Native cargo tests
         if: matrix.target != 'x86_64-apple-darwin'
-        run: cargo test --manifest-path packages/native/Cargo.toml
+        # --lib: the unit tests only. tests/addon.rs starts Electron and is
+        # local-only (CLAUDE.md, #318).
+        run: cargo test --lib --manifest-path packages/native/Cargo.toml
         env:
           CARGO_BUILD_TARGET: ${{ matrix.target }}
 
