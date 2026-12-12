@@ -15,11 +15,11 @@ crate-type = ["cdylib"]
 bench = false
 
 [dependencies]
-# `compat-mode` is on by default in both crates, but it is listed explicitly:
-# the `#[napi_derive::module_exports]` hook in src/lib.rs (which puts
-# `[Symbol.dispose]` on the class prototypes) only exists with it. With
-# `default-features = false` and no `compat-mode`, the hook would vanish
-# without a build error (#309).
+# `compat-mode` is on by default in both crates. It is listed explicitly
+# because the `#[napi_derive::module_exports]` hook in src/lib.rs (which puts
+# `[Symbol.dispose]` on the class prototypes) and its CallContext / JsFunction
+# helpers need it: with `default-features = false`, dropping it breaks the
+# build (#309).
 napi = { version = "2", features = ["napi8", "compat-mode"] }
 napi-derive = { version = "2", features = ["type-def", "compat-mode"] }
 serde_json = "1"
