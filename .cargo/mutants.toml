@@ -59,13 +59,7 @@ exclude_re = [
   # `spout_bridge_resize` returns 0 for every non-null handle (Spout resizes
   # on the next send), and a `Sender` never holds a null one.
   'src/win/mod\.rs:\d+:\d+: replace Sender::resize -> Result<\(\), String> with Ok\(\(\)\)',
-  # `true` needs a preview readback still in flight at poll time: a GPU
-  # timing race that an in-process test cannot force. `false` is pinned.
-  'src/win/mod\.rs:\d+:\d+: replace Sender::poll_preview -> bool with false',
   # The `1 | 2` arms return `Ok(None)`, as the `_` fallback does.
   'src/win/receiver\.rs:\d+:\d+: delete match arm 1 \| 2 in decode_rgba_return',
   'src/win/receiver\.rs:\d+:\d+: delete match arm 1 \| 2 in decode_shared_texture_return',
-  # Skipping `destroy` in `Drop` only leaks the native receiver and its push
-  # worker; nothing in-process observes it (the mac twin is #322).
-  'src/win/receiver\.rs:\d+:\d+: replace <impl Drop for Receiver>::drop with \(\)',
 ]
