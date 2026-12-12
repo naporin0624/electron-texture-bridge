@@ -117,6 +117,8 @@ const registration = receiver.consume({
 
 `receiver.dispose()` はすべてのコンシューマーを破棄し、同じ `sharedTexture` を再びバインドできる状態に戻します。その後に `receiver.consume()` を呼ぶと `SharedTextureReceiverDisposedError` が投げられます。Electron にはレシーバースロットを解除する手段がないため、設置済みのコールバックはその後に届いたフレームも引き続き受け取って release します。詳しくは [API リファレンス](API.md#bindsharedtexturereceiversharedtexturerendererclient-から) を参照してください。
 
+**落とし穴: プレビューウィンドウの中で動く default session の preload。** ライブラリのプレビューウィンドウ（`preview: { enabled: true }` を指定した `TextureBridge`、または `bridge.openPreview()` の後）は、自分の preload の中で専用の registry を使って `sharedTexture` をバインドします。アプリが default session に preload を登録していて（`session.defaultSession.registerPreloadScript(...)`）、その preload が `bindSharedTextureReceiver` を呼ぶと、その preload はプレビューウィンドウの中でも動きます。2 つのバインドは別々の registry を使うので、何も throw されません。Electron のスロットは後勝ちなので、どちらか一方が黙ってフレームを受け取らなくなります。バインドは必要なウィンドウだけで行ってください。たとえば preload を session ではなくウィンドウごと（`webPreferences.preload`）に登録します。
+
 ## オプション: `TextureReceiver.receiveSharedTexture()` を直接ポーリングする
 
 自前のスケジューラと統合するなど、ポーリングループ自体を自分で駆動したい場合は、低レベルのプリミティブを使い、ハンドルを手動で `sharedTexture.importSharedTexture` に渡してください。

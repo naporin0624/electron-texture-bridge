@@ -708,8 +708,9 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
   }
 
   /**
-   * The `route-frame` effect for a pushed or held frame — the single
-   * consumer of `_route`'s `Result`.
+   * The `route-frame` effect for a pushed or held frame: consumes
+   * `_route`'s `Result` with `match` (`_poll` consumes it through
+   * `andThen` instead).
    *
    * `async` only so an `"error"` emit with no listener becomes a rejected
    * promise instead of a throw into the caller.

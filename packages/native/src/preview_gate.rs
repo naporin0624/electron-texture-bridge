@@ -40,12 +40,59 @@ impl PreviewGate {
             .pending
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
     }
+
+    /// Hand one frame to `queue` if a slot is free. `queue` returns whether
+    /// the frame was queued; a frame it could not queue gives its slot back so
+    /// the count stays honest. A full gate drops the frame without calling
+    /// `queue` (nothing is copied or allocated).
+    pub fn send(&self, queue: impl FnOnce() -> bool) {
+        if !self.try_acquire() {
+            return;
+        }
+        if !queue() {
+            self.release();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn send_queues_while_a_slot_is_free_and_keeps_it() {
+        let gate = PreviewGate::new(1);
+        let mut calls = 0;
+        gate.send(|| {
+            calls += 1;
+            true
+        });
+        assert_eq!(calls, 1);
+        assert!(!gate.try_acquire(), "a queued frame holds its slot");
+    }
+
+    #[test]
+    fn send_on_a_full_gate_drops_the_frame_without_queueing() {
+        let gate = PreviewGate::new(1);
+        assert!(gate.try_acquire());
+        let mut calls = 0;
+        gate.send(|| {
+            calls += 1;
+            true
+        });
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn send_gives_the_slot_back_when_queueing_fails() {
+        let gate = PreviewGate::new(1);
+        gate.send(|| false);
+        assert!(
+            gate.try_acquire(),
+            "a frame that was not queued frees its slot"
+        );
+    }
 
     #[test]
     fn admits_up_to_cap_then_refuses() {

@@ -47,7 +47,7 @@ Quint と mutator を使った spec 駆動で開発を進めること。
     - 手順は `mutator` / `mutation-test-loop` skill に従う。これらの skill は `mutator init-skill` のコピーなので直接編集しない。mutator を更新したら root の `.claude/skills` に取り直す（`pnpm --filter ./packages/core exec mutator init-skill --force --dir ../../.claude/skills`）
 - Rust（`packages/native`）の網羅性は cargo-mutants で見ること（mutator は TypeScript だけが対象）
     - `cargo install --locked cargo-mutants` で入れ、repo の root で `cargo mutants -j 4` を実行する。config は `.cargo/mutants.toml`
-    - 既定の対象は OS に依存しないモジュール（`pixel_format` / `preview_gate` / `push_rejection` / `receiver_phase` / `receiver_slot` / `rgba_layout` / `sender_phase` / `types`）。`src/mac/` と `src/win/` は、その OS で `-f` を付けて実行する（`-f` は既定の対象に足される。コマンドは config のコメント）。別の OS で実行すると、コンパイルされないコードの mutant が missed として出る
+    - 既定の対象は OS に依存しないモジュール（`js_args` / `js_dispatch` / `pixel_format` / `preview_gate` / `push_delivery` / `push_rejection` / `receiver_phase` / `receiver_slot` / `rgba_layout` / `sender_phase` / `types`）。`src/mac/` と `src/win/` は、その OS で `-f` を付けて実行する（`-f` は既定の対象に足される。コマンドは config のコメント）。別の OS で実行すると、コンパイルされないコードの mutant が missed として出る
     - 結果は `mutants.out/`（`missed.txt` が生き残り）。生き残りは cargo test で潰す。等価なものは `.cargo/mutants.toml` の `exclude_re` に理由のコメント付きで足す
     - mac / win のランナーは高いので CI では回さない。Linux ではこの crate が型検査を通らないので、ローカルで回す
 
@@ -130,6 +130,14 @@ JavaScript API (packages/native/src/lib.rs via napi-rs)
 - Config: `release-please-config.json`, manifest: `.release-please-manifest.json`
 - **Path-based detection:** release-please only creates a release PR when Conventional Commits (`fix:`, `feat:`, etc.) touch files **inside** a configured package path (`packages/native/`, `packages/core/`, `packages/renderer/`). Changes to root-level files (`.github/workflows/ci.yml`, root `package.json`, etc.) are **ignored** and will not trigger a release PR.
 - To trigger a release for CI-only or root-level fixes, make a change (e.g. bump comment or changelog entry) inside one of the package directories, or create the release PR manually.
+- **Commit types decide the release notes.** Dev-only tooling (benches, CI, test helpers) is `bench:` / `chore:` / `test:` / `ci:`, never `feat(bench)`: `changelog-sections` hides those types. A change that adds public API is `feat:`, even when it also fixes something.
+- **Clean the release PR body right before merging it.** PRs are merged with merge commits, so a single-commit PR appears twice (branch commit + merge commit), and `BEGIN_COMMIT_OVERRIDE` does not work with plain merges. release-please builds each GitHub Release from the merged release PR's body and rewrites that body on every push to main, so run this as the last step before the merge (`CHANGELOG.md` files on the release branch stay as generated):
+  ```bash
+  gh pr view <n> --json body -q .body > /tmp/release-body.md \
+    && pnpm exec tsx scripts/release/clean-release-notes.mts --to-features "report natively dropped push frames" < /tmp/release-body.md > /tmp/release-clean.md \
+    && gh pr edit <n> --body-file /tmp/release-clean.md
+  ```
+  Keep the steps joined with `&&` through files, not a pipe: in a pipe `gh pr edit` still runs when the cleaner refuses (exit 1) and would replace the body with empty input.
 
 ## Workflow: Before Starting Implementation
 
