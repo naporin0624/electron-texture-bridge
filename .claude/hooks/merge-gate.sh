@@ -29,6 +29,19 @@ input="$(cat)"
 command="$(jq -r '.tool_input.command // ""' <<<"$input")"
 [[ "$command" == *"gh pr merge"* ]] || exit 0
 
+# Plain fail-closed denies for spellings the parser does not model. The gate stops
+# accidental merges of unreviewed PRs; it is not a defence against deliberate evasion.
+# Checked on the raw JSON: $(...) would strip a trailing newline.
+[[ "$(jq -r '.tool_input.command // "" | test("[\\n\\r]")' <<<"$input")" == "false" ]] \
+  || deny "merge gate: the command spans several lines. Run \`gh pr merge <n>\` on one line, on its own."
+if grep -qE 'GH_REPO|GH_HOST|GH_CONFIG_DIR|export' <<<"$command"; then
+  deny "merge gate: the command mentions GH_REPO / GH_HOST / GH_CONFIG_DIR / export, which can change what gh acts on. Run plain \`gh pr merge <n>\`."
+fi
+merge_args="${command#*gh pr merge}"
+if grep -qE '(^|[[:space:]])-[^-[:space:]][^[:space:]]+' <<<"$merge_args"; then
+  deny "merge gate: grouped short flags (e.g. -sb, -Rowner/repo) are not accepted. Use long options (--squash, --delete-branch, --repo ...)."
+fi
+
 raw_count="$(grep -o 'gh pr merge' <<<"$command" | wc -l | tr -d ' ')"
 (( raw_count < 2 )) || deny "merge gate: the command runs \`gh pr merge\` more than once. Merge one PR per command."
 
@@ -65,8 +78,11 @@ if [[ "$has_label" == "0" ]]; then
 fi
 
 # The files field of `gh pr view` stops at 100 entries; the REST API paginates.
-files="$(gh api --paginate "repos/$owner_repo/pulls/$pr/files" --jq '.[].filename' 2>/dev/null || true)"
-[[ -n "$files" ]] || deny "merge gate: could not list the files of PR #$pr."
+# A failure on any page fails the whole listing (no `|| true`).
+if ! files="$(gh api --paginate "repos/$owner_repo/pulls/$pr/files" --jq '.[].filename' 2>/dev/null)"; then
+  deny "merge gate: listing the files of PR #$pr failed."
+fi
+[[ -n "$files" ]] || deny "merge gate: PR #$pr has no files listed."
 
 if grep -qE '^packages/native/(cpp|src)/win/' <<<"$files"; then
   sha="$(jq -r .headRefOid <<<"$info")"
