@@ -263,7 +263,7 @@ registry 引数が必須になりました（破壊的変更）。以前は有�
 +const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
 ```
 
-registry は preload のトップレベルで bind と並べて作り、同じプロセスで後から bind し直すときもそれを使い回してください。TypeScript では、省略すると型エラーになります。素の JS（CJS）で省略すると、呼び出した時点で `TypeError`（`undefined` から `registry` を分割代入できない）が発生します。
+registry は preload のトップレベルで bind と並べて作り、同じプロセスで後から bind し直すときもそれを使い回してください。TypeScript では、省略すると型エラーになります。素の JS（CJS）で省略したり `{}` を渡したりすると、呼び出した時点で `TypeError`（"options.registry is required"）が発生し、ターゲットには何も登録されません。
 
 ### `createMultiDispatcher(options)`（`renderer/client` から）
 
@@ -301,7 +301,7 @@ interface SharedTextureReceiverBridge {
 }
 ```
 
-`dispose()` は終端かつ冪等です。`"error"` イベントが 10 回連続すると、ブリッジは自動的に停止し（サーキットブレーカー）、シャットダウン理由を説明する最終エラーを 1 回発火します。
+`dispose()` は終端かつ冪等です。`"error"` イベントが 10 回連続すると、ブリッジは自動的に停止し（サーキットブレーカー）、シャットダウン理由を説明する最終エラーを 1 回発火します。サーキットブレーカーが数えるのは、ブリッジが動いている間だけです。止まった時点（`stop()` でもブレーカーでも）で primary の `target` への送信がまだ終わっておらず、あとで失敗した場合、その失敗は `"error"` には届きますが数えません。そのため、止まっているブリッジが最終エラーを（もう一度）発火することはありません。
 
 push モードでは、native の receiver が届けずに捨てたフレームも `"error"` に `FrameReceiveError` として届き、サーキットブレーカーにも数えます。poll モードで `receiveSharedTexture()` が失敗したときと同じ扱いです。捨てる理由は、sender のピクセルフォーマットを Electron が import できない、Spout の multisample テクスチャを GPU が resolve できない、GPU でのコピーが失敗した、のいずれかです。通知はフレームごとではなく状態が変わったときだけです。最初に捨てたとき、理由が変わったとき、フレームがまた届いたあとで最初に捨てたときに 1 回ずつ届きます。native のエラーは `cause` に入り、その `code` は `"UNSUPPORTED_PIXEL_FORMAT"`、`"UNRESOLVABLE_MULTISAMPLE"`、`"COPY_FAILED"` のどれかです。フレーム（と `"fps"`）がまた届けば回復です。同じ理由でフレームを捨て続ける sender は 1 回だけ通知され、サーキットブレーカーは作動しません。native のレベルでは `TextureReceiver.onSharedTexture(callback, onError)` です。
 
@@ -419,6 +419,7 @@ router.dispose(); // 全 plugin を登録と逆の順で dispose する
 - `list()` が throw した plugin は `onListError` に渡され、0 件として扱われます。他の plugin の結果は返ります。
 - `router.dispose()` は全 plugin を登録と逆の順で dispose します。`dispose()` が throw した plugin があっても残りの plugin は dispose され、全部を試した後で最初のエラーを投げ直します。2 回目以降の呼び出しは何もしません。
 - `router.dispose()` の後の `connect` は `FrameSourceRouterDisposedError` を投げ（`ref` に断られた ref が入ります）、どの plugin にも届きません。
+- 登録中の plugin を router を通さずに直接 dispose しても（`plugin.dispose()`）、登録は外れません。`router.connect` はその plugin へ振り分けられ、plugin 自身のエラーを投げます。`createSenderFrameSource` の場合は `FrameSourceDisposedError` です。ある種類の source を完全にやめるつもりがない限り、plugin は `router.dispose()` で dispose してください。
 
 | Plugin | prefix / group | 説明 |
 | --- | --- | --- |
@@ -611,7 +612,7 @@ try {
 // native アドオンが読み込まれるときに、TextureSender と TextureReceiver に
 // [Symbol.dispose]()（stop() と同じ）を定義します。そのため
 // @napolab/texture-bridge と @napolab/texture-bridge-core のどちらから import しても使えます。
-// Symbol.dispose のあるランタイム（Node.js 20+ / Electron 29+）が必要です。無いランタイムでは定義されません。
+// Symbol.dispose のあるランタイム（Node.js 18.18+ / 20.4+、Electron 29+）が必要です。無いランタイムでは定義されません。
 // 型定義が Symbol.dispose を参照するので、skipLibCheck を使わない場合は
 // tsconfig.json に `"lib": ["ESNext.Disposable"]`（または Symbol.dispose を宣言する @types/node）が必要です。
 using sender = new TextureSender("MyApp", 1920, 1080);
