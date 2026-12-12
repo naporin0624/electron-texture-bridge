@@ -5,6 +5,8 @@ mod js_dispatch;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod preview_gate;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod push_delivery;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod push_rejection;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod receiver_phase;
@@ -853,8 +855,8 @@ fn close_pending_handle(handle: u64) {
 /// that finds the cell closed releases its own handle.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use receiver_phase::{
-    admit_pending, close_pending, open_pending, reduce, retire, shut_down_receiver, take_pending,
-    PushSource, ReceiverEffect, ReceiverEvent, ReceiverPhase, Retirable, SharedPending,
+    close_pending, open_pending, reduce, retire, shut_down_receiver, take_pending, PushSource,
+    ReceiverEffect, ReceiverEvent, ReceiverPhase, Retirable, SharedPending,
 };
 
 /// What the push TSFN carries to the JS thread. Frames and rejections share
@@ -1011,44 +1013,50 @@ struct PushSink {
 impl PushSink {
     /// Queue a staged frame to JS, or release its handle if it cannot be
     /// described (an unsupported pixel format, reported as a rejection) or
-    /// queued. A frame described for JS re-arms the rejection gate.
+    /// queued (`push_delivery::deliver`).
     fn deliver(&self, info: NativeFrameInfo) {
-        let frame = match push_frame_from_native(info) {
-            Ok(frame) => frame,
-            Err(handle) => {
-                close_pending_handle(handle);
-                self.reject(PushRejection::UnsupportedPixelFormat);
-                return;
-            }
-        };
-        self.gate.delivered();
-        let handle = frame.handle;
-        if !admit_pending(&self.pending, handle) {
-            // The subscription was retired while this frame was staged.
-            close_pending_handle(handle);
-            return;
-        }
-        let status = self.tsfn.call(
-            PushDelivery::Frame(frame),
-            napi::threadsafe_function::ThreadsafeFunctionCallMode::NonBlocking,
+        push_delivery::deliver(
+            push_frame_from_native(info),
+            &self.pending,
+            &self.gate,
+            self,
         );
-        if status != Status::Ok && take_pending(&self.pending, handle) {
-            close_pending_handle(handle);
-        }
     }
 
     /// Log a dropped frame and queue it to `onError`, once per state change
     /// (`RejectionGate`): the first one, a change of reason, and the first
     /// one after frames flowed again (#220).
     fn reject(&self, rejection: PushRejection) {
-        if !self.gate.should_report(rejection) {
-            return;
-        }
+        push_delivery::reject(rejection, &self.gate, self);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl push_delivery::PushedFrame for PushFrame {
+    fn handle(&self) -> u64 {
+        self.handle
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl push_delivery::PushOutlet<PushFrame> for PushSink {
+    fn queue_frame(&self, frame: PushFrame) -> bool {
+        self.tsfn.call(
+            PushDelivery::Frame(frame),
+            napi::threadsafe_function::ThreadsafeFunctionCallMode::NonBlocking,
+        ) == Status::Ok
+    }
+
+    fn report_rejection(&self, rejection: PushRejection) {
         eprintln!("[texture-bridge] {}", rejection.message());
         let _ = self.tsfn.call(
             PushDelivery::Rejected(rejection),
             napi::threadsafe_function::ThreadsafeFunctionCallMode::NonBlocking,
         );
+    }
+
+    fn close_handle(&self, handle: u64) {
+        close_pending_handle(handle);
     }
 }
 
@@ -1496,6 +1504,19 @@ mod tests {
     // (src/sender_phase.rs): `stop()` and `Drop` dispatch `Stop`, whose
     // `Shutdown` effect destroys the native sender and then detaches the tap
     // (`sender_phase::shut_down_sender`).
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn a_push_frame_hands_push_delivery_its_native_handle() {
+        use push_delivery::PushedFrame;
+        let frame = PushFrame {
+            handle: 0x1234_5678,
+            width: 1,
+            height: 1,
+            pixel_format: "bgra".to_string(),
+        };
+        assert_eq!(frame.handle(), 0x1234_5678);
+    }
 
     // ---- parse_senders_json tests ----
 
