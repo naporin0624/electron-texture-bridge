@@ -6,11 +6,11 @@ paths:
 
 # `#[napi]` exports are never cfg-gated
 
-Every `#[napi]` export in `packages/native/src` must exist on every platform. That covers fns, structs, impls, methods, `#[napi(object)]` fields, `pub` fields of `#[napi]` classes and `#[napi]` enum variants.
+Every `#[napi]` export in `packages/native/src` must exist on every platform. That covers fns, structs, impls, methods, `#[napi(object)]` fields, `pub` fields of `#[napi]` classes (named or tuple fields) and `#[napi]` enum variants.
 
 So none of these may sit behind **any non-test cfg** — not only `target_os`, but also `debug_assertions`, `feature = "…"`, `unix` / `windows` and the like:
-- an `#[cfg(…)]` on the item itself;
-- an enclosing `#[cfg(…)]` / `#![cfg(…)]` `mod` or `impl`;
+- an `#[cfg(…)]` on the item itself, or a `#[cfg_attr(…, cfg(…))]` (it gates just like `cfg`);
+- an enclosing `#[cfg(…)]` / `#![cfg(…)]` (or `cfg_attr(…, cfg(…))`) `mod` or `impl`;
 - `#[cfg_attr(…, napi)]`;
 - a `mod x;` with `#[cfg_attr(…, path = "…")]`: both that file and the fallback (`x.rs`, `x/mod.rs` or `#[path]`) are only used on some cfgs.
 
@@ -46,7 +46,7 @@ The following are fine:
 - cfg on non-`#[napi]` items (type aliases, helpers, platform modules without `#[napi]` items);
 - `cfg_attr(…, allow(…))`.
 
-Test-only cfgs (`test`, `not(test)`, `all(test, …)`) are allowed too, because test builds never produce the typings.
+Test-only cfgs (`test`, `not(test)`, `all(test, …)`) are allowed too, because test builds never produce the typings. A `cfg_attr(pred, cfg(c))` is allowed only when both `pred` and `c` are test-only.
 
 ## Enforcement
 
@@ -54,7 +54,9 @@ Test-only cfgs (`test`, `not(test)`, `all(test, …)`) are allowed too, because 
 
 It fails closed when it cannot see the code:
 - a `mod x;` whose file it cannot resolve;
-- a file it cannot lex (unterminated string, char or comment) or whose `(` / `[` / `{` do not balance;
+- a file it cannot lex (unterminated string, raw string, char or block comment) or whose `(` / `[` / `{` do not balance;
+- an item it cannot classify: no known keyword (`fn`, `mod`, `impl`, `struct`, `const`, …) and not a macro, such as `foo { x }`;
+- a `const` / `static` initialiser that mentions `napi` (`const _: () = { #[napi] fn f() {} };`). It does not walk initialisers;
 - a macro invocation or definition at item level whose tokens mention `napi`, in any delimiter form (`cfg_if! { … #[napi] … }`, `my_macro!(#[napi] pub fn f() {});`, `my_macro![…];`, `macro_rules! gen { … }`). The checker does not expand macros, so it cannot tell whether what they generate is cfg-gated. Write `#[napi]` items directly instead.
 
 It does not look inside function bodies, so a macro there that defines a `#[napi]` item is not seen; don't do that.

@@ -264,7 +264,6 @@ describe("checkNapiCfg", () => {
       p.endsWith(".rs"),
     );
     expect([...reached].toSorted()).toEqual(onDisk.toSorted());
-    expect(reached.size).toBe(20);
   });
 });
 
@@ -412,6 +411,124 @@ describe("checkNapiCfg fails closed", () => {
     });
     expect(lines(violations)).toEqual(["src/lib.rs:2", "src/lib.rs:5"]);
     expect(violations[0]?.message).toContain("Any non-test cfg");
+  });
+});
+
+describe("checkNapiCfg closes the #278 bypasses", () => {
+  const gatedFn = ['#[cfg(target_os = "macos")]', "#[napi]", "pub fn f() {}"];
+
+  it.each([
+    ["an impl with a const-generic argument", "impl Foo<{ N }> for Bar {}"],
+    ["a fn returning a const-generic type", "fn g<const N: usize>() -> A<{ N }> { A }"],
+    ["a where clause with a closure bound", "fn h<F>(f: F) where F: Fn() -> u8 { f(); }"],
+  ])("keeps item boundaries after %s", (_what, item) => {
+    const violations = check({ "src/lib.rs": [item, ...gatedFn].join("\n") });
+    expect(lines(violations)).toEqual(["src/lib.rs:3"]);
+  });
+
+  it("reports an item it cannot classify instead of swallowing what follows", () => {
+    const violations = check({ "src/lib.rs": ["foo { x }", ...gatedFn].join("\n") });
+    expect(lines(violations)).toEqual(["src/lib.rs:1", "src/lib.rs:3"]);
+    expect(violations[0]?.message).toContain("could not classify");
+  });
+
+  it("treats cfg_attr(pred, cfg(…)) on an item as a gate", () => {
+    const violations = check({
+      "src/lib.rs": "#[cfg_attr(windows, cfg(any()))]\n#[napi]\npub fn f() {}",
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:2"]);
+    expect(violations[0]?.message).toContain("#[cfg_attr(windows, cfg(any()))]");
+  });
+
+  it("treats cfg_attr(pred, cfg(…)) on a mod as a gate", () => {
+    const violations = check({
+      "src/lib.rs": "#[cfg_attr(windows, cfg(any()))]\nmod a {\n  #[napi]\n  pub fn f() {}\n}",
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:3"]);
+  });
+
+  it("treats an inner #![cfg_attr(pred, cfg(…))] as a gate on the file", () => {
+    const violations = check({
+      "src/lib.rs": "mod a;",
+      "src/a.rs": "#![cfg_attr(windows, cfg(any()))]\n#[napi]\npub fn f() {}",
+    });
+    expect(lines(violations)).toEqual(["src/a.rs:2"]);
+  });
+
+  it("allows cfg_attr(test, cfg(test))", () => {
+    expect(check({ "src/lib.rs": "#[cfg_attr(test, cfg(test))]\n#[napi]\npub fn f() {}" })).toEqual(
+      [],
+    );
+  });
+
+  it("flags a cfg on an exported tuple-struct field, not on a private one", () => {
+    const violations = check({
+      "src/lib.rs": [
+        "#[napi]",
+        "pub struct T(",
+        '  #[cfg(target_os = "macos")] pub u32,',
+        '  #[cfg(target_os = "macos")] u8,',
+        ");",
+      ].join("\n"),
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:3"]);
+    expect(violations[0]?.message).toContain("`T.0`");
+  });
+
+  it("passes a #[napi] unit struct, which has no fields to inspect", () => {
+    expect(check({ "src/lib.rs": "#[napi]\npub struct Unit;" })).toEqual([]);
+  });
+
+  it.each([
+    ["const", "const _: () = { #[napi] fn inner() {} };"],
+    ["static", "static S: () = { #[napi] fn inner() {} };"],
+  ])("reports a %s initialiser that mentions napi", (_kind, item) => {
+    const violations = check({ "src/lib.rs": item });
+    expect(lines(violations)).toEqual(["src/lib.rs:1"]);
+    expect(violations[0]?.message).toContain("initialiser");
+  });
+
+  it("does not report a const whose initialiser only has napi in a string", () => {
+    expect(check({ "src/lib.rs": 'const NAME: &str = "napi";' })).toEqual([]);
+  });
+
+  it("says the fallback file of a cfg_attr(pred, path) module is used when pred is false", () => {
+    const violations = check({
+      "src/lib.rs": '#[cfg_attr(target_os = "macos", path = "mac_impl.rs")]\nmod imp;',
+      "src/mac_impl.rs": "pub fn plain() {}",
+      "src/imp.rs": "#[napi]\npub fn f() {}",
+    });
+    expect(violations[0]?.message).toContain('#[cfg(not(target_os = "macos"))]');
+  });
+
+  it("quotes the macro path, not a truncated header, for `name!(…)`", () => {
+    const violations = check({ "src/lib.rs": "my_macro!(#[napi] pub fn f() {});" });
+    expect(violations[0]?.message).toContain("macro `my_macro!`");
+  });
+
+  it.each([
+    ["raw string", 'const S: &str = r#"open;'],
+    ["char literal", "const C: char = '\\n;"],
+    ["block comment", "/* open\nfn a() {}"],
+  ])("reports an unterminated %s", (what, source) => {
+    const violations = check({ "src/lib.rs": source });
+    expect(lines(violations)).toEqual(["src/lib.rs:1"]);
+    expect(violations[0]?.message).toContain(`unterminated ${what}`);
+  });
+
+  it("reports a stray closing delimiter", () => {
+    const violations = check({ "src/lib.rs": "fn a() {}\n}" });
+    expect(lines(violations)).toEqual(["src/lib.rs:2"]);
+    expect(violations[0]?.message).toContain("unexpected `}`");
+  });
+
+  it("reports a missing cfg_attr path target", () => {
+    const violations = check({
+      "src/lib.rs": '#[cfg_attr(target_os = "macos", path = "gone.rs")]\nmod imp;',
+      "src/imp.rs": "pub fn plain() {}",
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:2"]);
+    expect(violations[0]?.message).toContain("could not resolve `mod imp;` (tried src/gone.rs)");
   });
 });
 

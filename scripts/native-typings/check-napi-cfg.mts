@@ -25,7 +25,12 @@ export type Violation = { readonly file: string; readonly line: number; readonly
 type Problem = { readonly line: number; readonly message: string };
 
 /** Where a cfg that gates an item or a whole scope was written. */
-type Gate = { readonly file: string; readonly line: number; readonly predicate: string };
+type Gate = {
+  readonly file: string;
+  readonly line: number;
+  /** The gating attribute as quoted in messages, e.g. `cfg(unix)` or `cfg_attr(windows, cfg(any()))`. */
+  readonly attribute: string;
+};
 
 type Attribute = { readonly tokens: readonly Token[]; readonly line: number };
 
@@ -308,36 +313,51 @@ const headerOf = (tokens: readonly Token[]): readonly Token[] => {
   return end < 0 ? tokens : tokens.slice(0, end);
 };
 
+/**
+ * `<…>` depth after `token`: generics in a header (`impl Foo<{ N }>`, `-> A<{ N }>`) may hold a `{ … }` that is
+ * not the item's body. `->` is not a closer.
+ */
+const angleDepth = (depth: number, token: Token, previous: Token | undefined): number => {
+  if (token.text === "<") return depth + 1;
+  if (token.text === ">" && previous?.text !== "-") return Math.max(0, depth - 1);
+  return depth;
+};
+
 /** Scans the item that starts at `start` from token `i` to its terminating `;` or (for `braceEnded` items) `}`. */
 const scanItem = (
   tokens: readonly Token[],
   start: number,
   i: number,
   braceEnded: boolean,
+  angles = 0,
 ): Parsed<Omit<Item, "attributes">> => {
   const token = tokens[i];
   if (token === undefined)
     return { value: { tokens: tokens.slice(start), body: undefined }, next: i };
   if (token.text === ";")
     return { value: { tokens: tokens.slice(start, i + 1), body: undefined }, next: i + 1 };
-  if (!OPENERS.has(token.text)) return scanItem(tokens, start, i + 1, braceEnded);
+  if (!OPENERS.has(token.text))
+    return scanItem(tokens, start, i + 1, braceEnded, angleDepth(angles, token, tokens[i - 1]));
   const close = closingIndex(tokens, i);
-  if (token.text === "{" && braceEnded) {
+  if (token.text === "{" && braceEnded && angles === 0) {
     return {
       value: { tokens: tokens.slice(start, close + 1), body: tokens.slice(i + 1, close) },
       next: close + 1,
     };
   }
-  return scanItem(tokens, start, close + 1, braceEnded);
+  return scanItem(tokens, start, close + 1, braceEnded, angles);
 };
 
-/** The tokens of one item starting at `index` (after its attributes). */
+/**
+ * The tokens of one item starting at `index` (after its attributes). An item with no known keyword is cut at its
+ * first `{ … }` too, so it is reported on its own instead of swallowing the items after it up to a `;`.
+ */
 const parseItemTokens = (
   tokens: readonly Token[],
   index: number,
 ): Parsed<Omit<Item, "attributes">> => {
   const keyword = itemKeyword(headerOf(tokens.slice(index)));
-  return scanItem(tokens, index, index, keyword !== undefined && BRACE_ENDED.has(keyword));
+  return scanItem(tokens, index, index, keyword === undefined || BRACE_ENDED.has(keyword));
 };
 
 /** Splits a scope (a file, or the inside of `mod` / `impl` / `trait`) into its items. */
@@ -408,17 +428,35 @@ const isTestOnly = (predicate: readonly Token[]): boolean => {
   return args.some((arg) => arg.map((t) => t.text).join("") === "test");
 };
 
-/** A non-test `#[cfg(…)]` among the attributes, as a gate. */
+/** `cfg(…)` among the attributes a `cfg_attr(pred, …)` applies: its predicate, or undefined. */
+const appliedCfg = (applied: readonly (readonly Token[])[]): readonly Token[] | undefined => {
+  const cfg = applied.find((tokens) => tokens[0]?.text === "cfg" && tokens[1]?.text === "(");
+  return cfg?.slice(2, -1);
+};
+
+/**
+ * Whether an attribute gates what it is on: a non-test `cfg(…)`, or a `cfg_attr(pred, cfg(c))` (present only when
+ * `pred` is false or `c` holds) unless both `pred` and `c` are test-only.
+ */
+const isGatingCfg = (attribute: Attribute): boolean => {
+  const path = attributePath(attribute);
+  if (path === "cfg") return !isTestOnly(attributeArguments(attribute));
+  if (path !== "cfg_attr") return false;
+  const [predicate = [], ...applied] = splitMembers(attributeArguments(attribute));
+  const cfg = appliedCfg(applied);
+  if (cfg === undefined) return false;
+  return !(isTestOnly(predicate) && isTestOnly(cfg));
+};
+
+/** A gating `#[cfg(…)]` or `#[cfg_attr(…, cfg(…))]` among the attributes, as a gate. */
 const cfgGate = (
   attributes: readonly Attribute[],
   file: string,
   source: string,
 ): Gate | undefined => {
-  const cfg = attributes.find(
-    (a) => attributePath(a) === "cfg" && !isTestOnly(attributeArguments(a)),
-  );
+  const cfg = attributes.find(isGatingCfg);
   if (cfg === undefined) return undefined;
-  return { file, line: cfg.line, predicate: sourceText(source, attributeArguments(cfg)) };
+  return { file, line: cfg.line, attribute: sourceText(source, cfg.tokens) };
 };
 
 /** `#[cfg_attr(pred, …napi…)]` with a non-test predicate: #[napi] applied on some platforms only. */
@@ -435,8 +473,7 @@ const conditionalNapi = (
     );
   });
   if (attribute === undefined) return undefined;
-  const [predicate = []] = splitMembers(attributeArguments(attribute));
-  return { file, line: attribute.line, predicate: sourceText(source, predicate) };
+  return { file, line: attribute.line, attribute: sourceText(source, attribute.tokens) };
 };
 
 const itemName = (item: Item): string => {
@@ -449,7 +486,7 @@ const itemName = (item: Item): string => {
 const violation = (file: string, line: number, what: string, gate: Gate): Violation => ({
   file,
   line,
-  message: `${what} is gated by #[cfg(${gate.predicate})] (${gate.file}:${gate.line}). ${WHY} See ${RULE}.`,
+  message: `${what} is gated by #[${gate.attribute}] (${gate.file}:${gate.line}). ${WHY} See ${RULE}.`,
 });
 
 type Scope = {
@@ -463,20 +500,34 @@ type Scope = {
   readonly pathBase: string;
 };
 
+/** The fields of a tuple struct (`struct T(…);`): the tokens inside its first top-level `( … )`. */
+const tupleFields = (item: Item): readonly Token[] | undefined => {
+  const open = item.tokens.findIndex((t) => t.text === "(");
+  if (open < 0) return undefined;
+  return item.tokens.slice(open + 1, closingIndex(item.tokens, open));
+};
+
+/** The name a member is reported under: the field or variant name, or the index of a tuple field. */
+const memberName = (rest: readonly Token[], index: number, tuple: boolean): string => {
+  if (tuple) return `${index}`;
+  return rest.find((t) => t.text !== "pub" && isIdentStart(t.text[0] ?? ""))?.text ?? "<member>";
+};
+
 /** Fields of a `#[napi]` struct (exported ones: all for `napi(object)`, `pub` ones for classes) or enum variants. */
 const memberViolations = (item: Item, napi: Attribute, scope: Scope): readonly Violation[] => {
-  if (item.body === undefined) return [];
   const keyword = itemKeyword(headerOf(item.tokens));
   if (keyword !== "struct" && keyword !== "enum") return [];
+  const tuple = item.body === undefined && keyword === "struct";
+  const members = tuple ? tupleFields(item) : item.body;
+  if (members === undefined) return [];
   const isObject = napi.tokens.some((t) => t.text === "object");
-  return splitMembers(item.body).flatMap((member) => {
+  return splitMembers(members).flatMap((member, index) => {
     const attributes = parseAttributes(member, 0, false);
     const rest = member.slice(attributes.next);
     const exported = keyword === "enum" || isObject || rest[0]?.text === "pub";
     const gate = cfgGate(attributes.value, scope.file, scope.source);
     if (!exported || gate === undefined) return [];
-    const name =
-      rest.find((t) => t.text !== "pub" && isIdentStart(t.text[0] ?? ""))?.text ?? "<member>";
+    const name = memberName(rest, index, tuple);
     return [
       violation(
         scope.file,
@@ -503,6 +554,8 @@ const pathValue = (tokens: readonly Token[]): string | undefined => {
 type ModuleSource = {
   readonly path: string;
   readonly gate: Gate | undefined;
+  /** For a `cfg_attr(pred, path)` source: the cfg under which the fallback file is used instead (`not(pred)`). */
+  readonly fallbackGate?: Gate | undefined;
   /** Whether the file owns its directory (lib.rs, mod.rs, or loaded through `#[path]`). */
   readonly ownsDir: boolean;
 };
@@ -515,13 +568,20 @@ const conditionalSources = (
   attributes.flatMap((attribute) => {
     if (attributePath(attribute) !== "cfg_attr") return [];
     const [predicate = [], ...applied] = splitMembers(attributeArguments(attribute));
-    const gate: Gate | undefined = isTestOnly(predicate)
-      ? undefined
-      : { file: scope.file, line: attribute.line, predicate: sourceText(scope.source, predicate) };
+    const text = sourceText(scope.source, predicate);
+    const gated = !isTestOnly(predicate);
     return applied.flatMap((tokens) => {
       const path = pathValue(tokens);
       if (path === undefined) return [];
-      return [{ path: join(scope.pathBase, path), gate, ownsDir: true }];
+      const at = { file: scope.file, line: attribute.line };
+      return [
+        {
+          path: join(scope.pathBase, path),
+          gate: gated ? { ...at, attribute: `cfg(${text})` } : undefined,
+          fallbackGate: gated ? { ...at, attribute: `cfg(not(${text}))` } : undefined,
+          ownsDir: true,
+        },
+      ];
     });
   });
 
@@ -553,7 +613,7 @@ const unresolved = (
 
 /**
  * Every file a `mod name;` declaration can load: `cfg_attr` paths, then `#[path]` or `name.rs` / `name/mod.rs`.
- * With a `cfg_attr(pred, path)`, the fallback file is only used when `pred` fails, so it is gated too.
+ * With a `cfg_attr(pred, path)`, the fallback file is only used when `pred` fails, so it is gated by `not(pred)`.
  */
 const fileModuleViolations = (item: Item, scope: Scope): readonly Violation[] => {
   const name = itemName(item);
@@ -576,7 +636,9 @@ const fileModuleViolations = (item: Item, scope: Scope): readonly Violation[] =>
         ]
       : []),
   ];
-  const fallbackGate = conditional.find((source) => source.gate !== undefined)?.gate;
+  const fallbackGate = conditional.find(
+    (source) => source.fallbackGate !== undefined,
+  )?.fallbackGate;
   const sources = [
     ...conditional,
     ...(found === undefined ? [] : [{ ...found, gate: fallbackGate }]),
@@ -598,12 +660,47 @@ const macroViolations = (
 ): readonly Violation[] => {
   if (keyword !== "macro_rules") return [];
   if (!item.tokens.some((t) => t.text === "napi")) return [];
-  const header = headerOf(item.tokens);
+  const bang = item.tokens.findIndex((t) => t.text === "!");
+  const header = item.tokens.slice(0, bang < 0 ? item.tokens.length : bang + 1);
   return [
     {
       file: scope.file,
       line: item.tokens[0]?.line ?? 0,
       message: `macro \`${sourceText(scope.source, header)}\` mentions \`napi\`. check-napi-cfg does not expand macros, so it cannot tell whether the #[napi] exports it generates are cfg-gated. ${FAIL_CLOSED} Write #[napi] items directly, outside macros. See ${RULE}.`,
+    },
+  ];
+};
+
+/** An item with no keyword the walker knows that is not a macro: it cannot tell where the item ends. */
+const unclassifiedViolations = (
+  item: Item,
+  keyword: string | undefined,
+  scope: Scope,
+): readonly Violation[] => {
+  if (keyword !== undefined || item.tokens.length === 0) return [];
+  return [
+    {
+      file: scope.file,
+      line: item.tokens[0]?.line ?? 0,
+      message: `check-napi-cfg could not classify the item \`${sourceText(scope.source, headerOf(item.tokens))}\`. ${FAIL_CLOSED} See ${RULE}.`,
+    },
+  ];
+};
+
+/** A `const` / `static` initialiser mentioning `napi`: the walker does not look inside initialisers. */
+const initialiserViolations = (
+  item: Item,
+  keyword: string | undefined,
+  scope: Scope,
+): readonly Violation[] => {
+  if (keyword !== "const" && keyword !== "static") return [];
+  const equals = item.tokens.findIndex((t) => t.text === "=");
+  if (equals < 0 || !item.tokens.slice(equals).some((t) => t.text === "napi")) return [];
+  return [
+    {
+      file: scope.file,
+      line: item.tokens[0]?.line ?? 0,
+      message: `\`${keyword} ${itemName(item)}\` has an initialiser that mentions \`napi\`. check-napi-cfg does not walk const / static initialisers, so it cannot tell whether a #[napi] item inside is cfg-gated. ${FAIL_CLOSED} Write #[napi] items at module level. See ${RULE}.`,
     },
   ];
 };
@@ -631,6 +728,8 @@ const itemViolations = (item: Item, scope: Scope): readonly Violation[] => {
       : []),
     ...(napi !== undefined && gate === undefined ? memberViolations(item, napi, scope) : []),
     ...macroViolations(item, keyword, scope),
+    ...unclassifiedViolations(item, keyword, scope),
+    ...initialiserViolations(item, keyword, scope),
   ];
   return [...direct, ...nestedViolations(item, keyword, { ...scope, gate })];
 };
