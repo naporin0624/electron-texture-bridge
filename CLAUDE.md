@@ -28,6 +28,9 @@
 - session 中に見つけた、今のタスクの範囲外の問題や本題から逸れた話題は、その場で手を付けずまず issue にすること。大きいものは親 issue を作って sub-issue でまとめること。issue に着手するときは確認せずに fork session を起動して進めること（手順は `filing-issues` skill）
     - fork は subagent を起動できないので review agent を回せない。fork には「PR を作って CI を通すところまで。merge も auto-merge もしない」と指示する
     - fork が PR を作ったら、親 session が review agent に review させ、ready なら親 session が merge と後片付け（worktree・branch の削除）をする
+    - review agent が ready と判定したら、親 session が PR に `review: ready` ラベルを付けてから merge する（`gh pr edit <n> --add-label "review: ready"`）。fork はこのラベルを付けない。ラベルの後に中身を変える push をしたら、ラベルを外して review をやり直す
+    - `.claude/hooks/merge-gate.sh`（PreToolUse）が `gh pr merge` を見て、`review: ready` ラベルのない PR の merge を止める。merge は script に包まず、前に `VAR=` や `cd` を付けず、PR の番号か URL を付けて `gh pr merge <n>` で打つ（branch 名や引数なしは止められる）。hook が見るのは Bash に直接書いた `gh pr merge` だけで、hook 自体が失敗しても merge は止まる（`onFailure: block`、Claude Code v2.1.295 以降）
+    - Windows の native（`packages/native/cpp/win/**`、`packages/native/src/win/**`）を変える PR は、head の commit で platform-smoke が green になっていることも merge の条件にする（同じ hook が確かめる）。platform-smoke は手動でだけ起動する（`gh workflow run platform-smoke.yml --ref <branch>`）
 
 ## spec-driven development (Quint + mutator)
 
