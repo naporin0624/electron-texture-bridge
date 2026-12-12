@@ -7,11 +7,11 @@
     "build:renderer": "pnpm --filter @napolab/texture-bridge-renderer run build",
     "build": "pnpm run build:native && pnpm run build:core && pnpm run build:renderer",
     "dev:example": "pnpm --filter @napolab/texture-bridge-example run dev",
-    "lint": "oxfmt --check --ignore-path .gitignore packages/*/src scripts/bench scripts/native-typings vitest.config.ts && oxlint packages/*/src scripts/bench scripts/native-typings vitest.config.ts && tsx scripts/native-typings/check-napi-cfg.mts",
-    "fmt": "oxfmt --write --ignore-path .gitignore packages/*/src scripts/bench scripts/native-typings vitest.config.ts && oxlint --fix packages/*/src scripts/bench scripts/native-typings vitest.config.ts",
+    "lint": "oxfmt --check --ignore-path .gitignore packages/*/src scripts/bench scripts/native-typings packages/native/index.d.ts packages/native/__test__ vitest.config.ts && oxlint packages/*/src scripts/bench scripts/native-typings packages/native/index.d.ts packages/native/__test__ vitest.config.ts && tsx scripts/native-typings/check-napi-cfg.mts",
+    "fmt": "oxfmt --write --ignore-path .gitignore packages/*/src scripts/bench scripts/native-typings packages/native/index.d.ts packages/native/__test__ vitest.config.ts && oxlint --fix packages/*/src scripts/bench scripts/native-typings packages/native/index.d.ts packages/native/__test__ vitest.config.ts",
     "test": "vitest run",
     "mutation": "pnpm -r --filter '!@napolab/texture-bridge' --filter '!@napolab/texture-bridge-example' run mutation",
-    "typecheck": "pnpm -r --filter '!@napolab/texture-bridge' run typecheck && tsgo --noEmit -p scripts/bench/tsconfig.json",
+    "typecheck": "pnpm -r --filter '!@napolab/texture-bridge' run typecheck && tsgo --noEmit -p scripts/bench/tsconfig.json && tsgo --noEmit -p packages/native/tsconfig.json",
     "prepare": "husky",
     "spec:typecheck": "for f in specs/*.qnt; do quint typecheck \"$f\" || exit 1; done",
     "bench": "vitest bench --project 'unit (bench)'",
@@ -20,6 +20,10 @@
   },
   "lint-staged": {
     "{packages/*/src,scripts/bench}/**/*.{ts,tsx,mts}": [
+      "oxfmt --check",
+      "oxlint"
+    ],
+    "packages/native/{index.d.ts,__test__/**/*.ts}": [
       "oxfmt --check",
       "oxlint"
     ],
