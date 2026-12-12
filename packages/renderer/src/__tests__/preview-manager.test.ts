@@ -953,6 +953,7 @@ describe("PreviewManager reloads outside Electron's navigation events (#291)", (
     expect(onError).toHaveBeenCalledTimes(1);
     const [error] = onError.mock.calls[0] ?? [];
     expect(error).toBeInstanceOf(PreviewLoadError);
+    expect(error.name).toBe("PreviewLoadError");
     expect(error.message).toBe("preview page could not load: boom");
     await vi.advanceTimersByTimeAsync(250);
     expect(win.loadFile).toHaveBeenCalledTimes(3);
