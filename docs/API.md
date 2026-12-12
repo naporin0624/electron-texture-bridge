@@ -375,7 +375,7 @@ The registry argument is now required (breaking). Earlier versions tracked live 
 +const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
 ```
 
-Create the registry at the top level of the preload, next to the bind, and reuse it for any later re-bind in the same process. TypeScript callers get a type error if they omit it. Plain JS (CJS) callers that omit it fail at the call with a `TypeError` (cannot destructure `registry` from `undefined`).
+Create the registry at the top level of the preload, next to the bind, and reuse it for any later re-bind in the same process. TypeScript callers get a type error if they omit it. Plain JS (CJS) callers that omit it, or pass `{}`, get a `TypeError` ("options.registry is required") at the call, and nothing is installed on the target.
 
 ### `createMultiDispatcher(options)` (from `renderer/client`)
 
@@ -531,6 +531,7 @@ router.dispose(); // disposes every plugin, in reverse registration order
 - A plugin whose `list()` throws is reported to `onListError` and counts as empty; the other plugins' entries are still returned.
 - `router.dispose()` disposes every plugin in reverse registration order. A plugin whose `dispose()` throws does not stop the rest; after all were attempted, the first error is rethrown. A second call does nothing.
 - `connect` after `router.dispose()` throws `FrameSourceRouterDisposedError` (its `ref` is the refused ref) and reaches no plugin.
+- Disposing a registered plugin directly (`plugin.dispose()`) while the router is still open does not unregister it: `router.connect` still routes to that plugin and throws the plugin's own error. For `createSenderFrameSource` that is `FrameSourceDisposedError`. Dispose plugins through `router.dispose()` unless you mean to retire one kind of source for good.
 
 | Plugin | Prefix / group | Notes |
 | --- | --- | --- |

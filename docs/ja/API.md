@@ -263,7 +263,7 @@ registry 引数が必須になりました（破壊的変更）。以前は有�
 +const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
 ```
 
-registry は preload のトップレベルで bind と並べて作り、同じプロセスで後から bind し直すときもそれを使い回してください。TypeScript では、省略すると型エラーになります。素の JS（CJS）で省略すると、呼び出した時点で `TypeError`（`undefined` から `registry` を分割代入できない）が発生します。
+registry は preload のトップレベルで bind と並べて作り、同じプロセスで後から bind し直すときもそれを使い回してください。TypeScript では、省略すると型エラーになります。素の JS（CJS）で省略したり `{}` を渡したりすると、呼び出した時点で `TypeError`（"options.registry is required"）が発生し、ターゲットには何も登録されません。
 
 ### `createMultiDispatcher(options)`（`renderer/client` から）
 
@@ -419,6 +419,7 @@ router.dispose(); // 全 plugin を登録と逆の順で dispose する
 - `list()` が throw した plugin は `onListError` に渡され、0 件として扱われます。他の plugin の結果は返ります。
 - `router.dispose()` は全 plugin を登録と逆の順で dispose します。`dispose()` が throw した plugin があっても残りの plugin は dispose され、全部を試した後で最初のエラーを投げ直します。2 回目以降の呼び出しは何もしません。
 - `router.dispose()` の後の `connect` は `FrameSourceRouterDisposedError` を投げ（`ref` に断られた ref が入ります）、どの plugin にも届きません。
+- 登録中の plugin を router を通さずに直接 dispose しても（`plugin.dispose()`）、登録は外れません。`router.connect` はその plugin へ振り分けられ、plugin 自身のエラーを投げます。`createSenderFrameSource` の場合は `FrameSourceDisposedError` です。ある種類の source を完全にやめるつもりがない限り、plugin は `router.dispose()` で dispose してください。
 
 | Plugin | prefix / group | 説明 |
 | --- | --- | --- |
