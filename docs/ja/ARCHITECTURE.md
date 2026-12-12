@@ -140,10 +140,10 @@ flowchart LR
     POLL["poll: receiveSharedTexture()<br/>stages into one staging texture"]
   end
   subgraph mainp["Main process: createSharedTextureReceiver"]
-    ONF["_onPushedFrame<br/>latest-wins via _pending"]
-    TICK["_tick every pollIntervalMs<br/>skipped while _inFlight"]
-    PREP["_prepare: importSharedTexture,<br/>then closeNativeHandle on both outcomes"]
-    DEL["_deliver: sendImportedTexture<br/>sendSharedTexture, then imported.release()"]
+    ONF["frame-pushed event<br/>reduceReceiver: Pushing{held} keeps the newest unrouted frame"]
+    TICK["poll effect every pollIntervalMs<br/>_poll: no receive while every live slot is busy"]
+    PREP["_routeFrame / _route → _prepare: importSharedTexture,<br/>then closeNativeHandle on both outcomes"]
+    DEL["_fanOut: one SharedImport per frame<br/>reduceSlot per target: Idle | Sending{queued?}<br/>_deliverTo: sendRetainedTexture"]
   end
   subgraph rendp["Renderer process"]
     BIND["bindSharedTextureReceiver(sharedTexture, { registry })<br/>one setSharedTextureReceiver callback"]
@@ -165,12 +165,12 @@ flowchart LR
   MD --> C2
 ```
 
-`createSharedTextureReceiver` は macOS と Windows では push モードがデフォルトで、ネイティブ側が GPU 上でフレームのステージングを終えた時点でコールバックします。購読に失敗した場合はエラーを emit したうえで poll モードにフォールバックし、`setInterval` で `receiveSharedTexture()` を呼びます。どちらのモードも同じ `_deliverFrame` → `_prepare` → `_deliver` のパイプラインに合流します。同時に進む配信は常に 1 つだけです。poll モードでは `_inFlight` が立っている間の tick を捨て、push モードでは最新のフレームだけを `_pending` として保持します。レンダラー側では 1 つのバインディングが Electron の唯一のレシーバースロットを占有し、各フレームを登録済みのすべての `consume` ハンドラーへ配ります。
+`createSharedTextureReceiver` は macOS と Windows では push モードがデフォルトで、ネイティブ側が GPU 上でフレームのステージングを終えた時点でコールバックします。購読に失敗した場合はエラーを emit したうえで poll モードにフォールバックし、`setInterval` で `receiveSharedTexture()` を呼びます。レシーバーの状態は `shared-texture-receiver-phase.ts` の reducer `reduceReceiver`（`Idle` / `Polling` / `Pushing{held}` / `Tripped` / `Disposed`）が決めます。phase を書き換えるのは `_dispatch` だけで、reducer が返した effect もそこで実行します。どちらのモードも同じ `_route` → `_prepare` → `_fanOut` → `_deliverTo` のパイプラインに合流します。配信は**ターゲットごと**の latest-wins です。ターゲットのスロットはそれぞれ `reduceSlot` の phase（`Idle | Sending{queued?}`）を持ちます。あるターゲットへの送信が進行中の間に新しいフレームが届くと、キューにあるフレームと置き換わります。そのため、遅いターゲットは自分のフレームだけを落とし、他のターゲットを待たせません。生きているターゲットがすべて送信中のとき、poll モードはネイティブの受信自体を行わず（`_poll`）、push モードはまだ振り分けていない最新のフレームだけを `Pushing{held}` として保持します。レンダラー側では 1 つのバインディングが Electron の唯一のレシーバースロットを占有し、各フレームを登録済みのすべての `consume` ハンドラーへ配ります。
 
 ソースファイル:
-- `packages/renderer/src/shared-texture-receiver.ts`
+- `packages/renderer/src/shared-texture-receiver.ts`（`_dispatch`, `_poll`, `_routeFrame`, `_route`, `_fanOut`, `_deliverTo`, `SharedImport`）
+- `packages/renderer/src/shared-texture-receiver-phase.ts`（`reduceReceiver`, `reduceSlot`）
 - `packages/renderer/src/client/shared-texture-consumer.ts`, `packages/renderer/src/client/multi-dispatcher.ts`
-- `packages/core/src/electron.ts`（`sendImportedTexture`）
 - `packages/native/src/lib.rs`（`TextureReceiver.onSharedTexture`, `receiveSharedTexture`）
 
 ### 3.2 1 フレームのライフタイムとハンドルの所有権（push モード）
@@ -190,15 +190,20 @@ sequenceDiagram
   NT->>Q: record handle in PendingHandles, tsfn.call NonBlocking
   Note over NT,Q: enqueue failed: close_pending_handle immediately
   Q->>JS: JS thread: take_pending, SharedTextureFrame (8-byte LE handle)
-  alt stopped or disposed
+  JS->>JS: _dispatch frame-pushed → reduceReceiver
+  alt stopped, tripped or disposed
     JS->>JS: closeNativeHandle(handle), frame dropped
-  else a delivery is in flight
-    JS->>JS: release the older _pending unimported, keep this frame as _pending
-  else idle
+  else no live target
+    JS->>JS: closeNativeHandle(handle) unimported
+  else every live target is Sending
+    JS->>JS: keep it as Pushing{held}, releasing the older held frame unimported
+  else at least one live target is Idle
     JS->>EM: importSharedTexture(textureInfo)
     Note over JS,EM: Electron duplicates the NT handle / retains the IOSurface
     JS->>JS: closeNativeHandle(handle) on success and on failure
-    JS->>EM: sendSharedTexture(frame, imported, ...extraArgs)
+    JS->>JS: _fanOut: new SharedImport, one reference per live target
+    Note over JS: Idle slot → Sending, sends now. Sending slot → replaces its queued reference
+    JS->>EM: _deliverTo: sendRetainedTexture → sendSharedTexture(frame, imported, ...extraArgs)
     EM-)ER: shared texture + extraArgs over Electron IPC
     ER->>BR: callback(data, ...args)
     BR->>D: dispatcher.handler(data, ...args)
@@ -209,17 +214,18 @@ sequenceDiagram
     D-->>BR: Promise.all of consumers settles
     BR->>ER: setTimeout 0, then imported.release() once (renderer copy)
     EM-->>JS: sendSharedTexture promise settles
-    JS->>EM: imported.release() in finally (main copy)
-    JS->>JS: clear _inFlight, deliver _pending if any
+    JS->>JS: SharedImport.release(), send-settled → reduceSlot advance
+    Note over JS,EM: the last SharedImport reference calls imported.release() (main copy)
+    JS->>JS: slot sends its queued frame if any, else Idle. Then a held frame is routed
   end
 ```
 
-3 種類の参照が、それぞれ別の経路で所有・解放されます。(1) フレームごとに発行される**ネイティブハンドル**（NT ハンドル / retain 済みの `IOSurfaceRef`）は `closeNativeHandle` でちょうど 1 回閉じます。import を試みた直後に結果を問わず閉じるか（`_prepare` の `andTee` / `orTee`）、後続フレームに置き換えられたとき、`stop()` 後に届いたとき、ターゲットが破棄済みのときは import せずに閉じます。購読を解除した時点で TSFN に残っているフレームはネイティブ側で閉じます。(2) **メイン側の imported テクスチャ**は、`sendSharedTexture` が settle した後に `sendImportedTexture` の `finally` で解放します。この promise がレンダラー側の処理に対していつ settle するかは Electron の実装次第です。(3) **レンダラー側の imported テクスチャ**は、すべてのコンシューマーの `onFrame` が settle した次のタスクで、インストール済みのコールバックが 1 回だけ解放します。コンシューマーはそれぞれ専用の `VideoFrame` を受け取り、ハンドラーが settle した後に close されます。コンシューマーが 1 つも登録されていない場合やバインディングが dispose 済みの場合も、コールバックはフレームを受け取って解放し続けます。
+3 種類の参照が、それぞれ別の経路で所有・解放されます。(1) フレームごとに発行される**ネイティブハンドル**（NT ハンドル / retain 済みの `IOSurfaceRef`）は `closeNativeHandle` でちょうど 1 回閉じます。import を試みた直後に結果を問わず閉じるか（`_prepare` の `andTee` / `orTee`）、後続フレームに置き換えられたとき、`stop()` 後に届いたとき、ターゲットが破棄済みのときは import せずに閉じます。購読を解除した時点で TSFN に残っているフレームはネイティブ側で閉じます。(2) **メイン側の imported テクスチャ**は、参照カウント付きの `SharedImport` を通して 1 フレームのすべての送信で共有します。fan-out のループがフレームを配る間に 1 つ、各ターゲットの送信またはキュー中のフレームが 1 つずつ参照を持ち、それぞれどの結果でも解放します（`sendRetainedTexture` 自体は解放しません）。`imported.release()` は最後の参照がなくなったときに 1 回だけ呼ばれます。つまり、すべての送信が settle し、キュー中の参照が送信されるか捨てられた（stop、trip、登録解除、より新しいフレーム）後です。送信の promise がレンダラー側の処理に対していつ settle するかは Electron の実装次第です。(3) **レンダラー側の imported テクスチャ**は、すべてのコンシューマーの `onFrame` が settle した次のタスクで、インストール済みのコールバックが 1 回だけ解放します。コンシューマーはそれぞれ専用の `VideoFrame` を受け取り、ハンドラーが settle した後に close されます。コンシューマーが 1 つも登録されていない場合やバインディングが dispose 済みの場合も、コールバックはフレームを受け取って解放し続けます。
 
 ソースファイル:
 - `packages/native/src/lib.rs`（`PushSubscription`, `PendingHandles`, `detach_push`, `close_native_handle`）
-- `packages/renderer/src/shared-texture-receiver.ts`（`_onPushedFrame`, `_deliverFrame`, `_prepare`, `_deliver`, `releaseNativeHandle`）
-- `packages/core/src/electron.ts`（`sendImportedTexture`）
+- `packages/renderer/src/shared-texture-receiver.ts`（`_routeFrame`, `_route`, `_prepare`, `_fanOut`, `_deliverTo`, `sendRetainedTexture`, `SharedImport`, `releaseNativeHandle`）
+- `packages/renderer/src/shared-texture-receiver-phase.ts`（`reduceReceiver`, `reduceSlot`）
 - `packages/renderer/src/client/shared-texture-consumer.ts`（`installReceiver`, `registerConsumer`）
 - `packages/renderer/src/client/multi-dispatcher.ts`
 

@@ -241,8 +241,9 @@ export interface TextureBridge {
    * `"error"` event and never stop the stream — they are reported as state
    * transitions through the `forwardStatus` event and
    * {@link FrameForwardOptions.onStatus} — the receiving end is
-   * `bindSharedTextureReceiver(sharedTexture).consume()` on
-   * `@napolab/texture-bridge-renderer/client`. Call `dispose()` on the
+   * `bindSharedTextureReceiver(sharedTexture, { registry }).consume()` on
+   * `@napolab/texture-bridge-renderer/client`, with `registry` from
+   * `createSharedTextureBindingRegistry()`. Call `dispose()` on the
    * returned {@link FrameForward} to stop forwarding to that target
    * (idempotent).
    *

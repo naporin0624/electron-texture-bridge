@@ -358,8 +358,8 @@ describe("createSharedTextureReceiver", () => {
 
   it("drops overlapping ticks while a send is in flight (drop-latest)", async () => {
     mockReceiver.receiveSharedTexture.mockReturnValue(makeFrame());
-    // Never-resolving send keeps _inFlight true forever until we resolve it
-    // explicitly via the ref below.
+    // A never-resolving send keeps the primary slot Sending until we resolve
+    // it explicitly via the ref below.
     const pendingResolve: { current: (() => void) | null } = { current: null };
     mockSendSharedTexture.mockImplementation(
       () =>
@@ -378,7 +378,7 @@ describe("createSharedTextureReceiver", () => {
     await vi.advanceTimersByTimeAsync(100);
 
     // Even with 10+ ticks in the window, only one import/send pair should be
-    // dispatched because subsequent ticks hit the _inFlight guard.
+    // dispatched because subsequent ticks skip while every target is Sending.
     expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
     expect(mockSendSharedTexture).toHaveBeenCalledTimes(1);
     expect(mockImported.release).not.toHaveBeenCalled();
@@ -626,8 +626,8 @@ describe("createSharedTextureReceiver", () => {
     bridge.start();
 
     // 10 consecutive import failures must emit 10 per-tick errors + 1
-    // circuit-breaker error. In the buggy version `_tick` unconditionally
-    // resets `_consecutiveErrors` when `_send` returns, so this would fail.
+    // circuit-breaker error. A version that reset the count whenever a send
+    // returned (instead of on a delivered send) would fail this.
     await vi.advanceTimersByTimeAsync(120);
 
     const circuitBreakerErrs = errorHandler.mock.calls.filter((c) =>

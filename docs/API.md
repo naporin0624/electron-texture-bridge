@@ -375,7 +375,7 @@ The registry argument is now required (breaking). Earlier versions tracked live 
 +const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
 ```
 
-Create the registry at the top level of the preload, next to the bind, and reuse it for any later re-bind in the same process. TypeScript callers get a type error if they omit it. Plain JS (CJS) callers that omit it fail at the call with a `TypeError` (cannot destructure `registry` from `undefined`).
+Create the registry at the top level of the preload, next to the bind, and reuse it for any later re-bind in the same process. TypeScript callers get a type error if they omit it. Plain JS (CJS) callers that omit it, or pass `{}`, get a `TypeError` ("options.registry is required") at the call, and nothing is installed on the target.
 
 ### `createMultiDispatcher(options)` (from `renderer/client`)
 
@@ -413,7 +413,7 @@ interface SharedTextureReceiverBridge {
 }
 ```
 
-`dispose()` is terminal and idempotent. After 10 consecutive `"error"` events the bridge stops itself automatically (circuit breaker) and emits one final error describing the shutdown.
+`dispose()` is terminal and idempotent. After 10 consecutive `"error"` events the bridge stops itself automatically (circuit breaker) and emits one final error describing the shutdown. The breaker only counts while the bridge runs: a send to the primary `target` that was still in flight when the bridge stopped (by `stop()` or by the breaker) and then fails is still emitted on `"error"`, but it is not counted, so a stopped bridge never emits that final error (again).
 
 In push mode, frames the native receiver drops instead of delivering — the sender's pixel format cannot be imported by Electron, a multisampled Spout texture the GPU cannot resolve, or a failed GPU copy — arrive on `"error"` as a `FrameReceiveError`, like a failed `receiveSharedTexture()` in poll mode, and count toward the circuit breaker. They are reported once per state change, not once per frame: the first dropped frame, a change of reason, and the first dropped frame after frames flowed again. The native error is the `cause`; its `code` is `"UNSUPPORTED_PIXEL_FORMAT"`, `"UNRESOLVABLE_MULTISAMPLE"` or `"COPY_FAILED"`. Frames arriving again (and `"fps"`) is the recovery. A sender that keeps dropping frames for the same reason is reported once and does not trip the breaker. At the native level this is `TextureReceiver.onSharedTexture(callback, onError)`.
 
@@ -531,6 +531,7 @@ router.dispose(); // disposes every plugin, in reverse registration order
 - A plugin whose `list()` throws is reported to `onListError` and counts as empty; the other plugins' entries are still returned.
 - `router.dispose()` disposes every plugin in reverse registration order. A plugin whose `dispose()` throws does not stop the rest; after all were attempted, the first error is rethrown. A second call does nothing.
 - `connect` after `router.dispose()` throws `FrameSourceRouterDisposedError` (its `ref` is the refused ref) and reaches no plugin.
+- Disposing a registered plugin directly (`plugin.dispose()`) while the router is still open does not unregister it: `router.connect` still routes to that plugin and throws the plugin's own error. For `createSenderFrameSource` that is `FrameSourceDisposedError`. Dispose plugins through `router.dispose()` unless you mean to retire one kind of source for good.
 
 | Plugin | Prefix / group | Notes |
 | --- | --- | --- |
@@ -736,7 +737,7 @@ try {
 // The native addon defines [Symbol.dispose]() (same as stop()) on
 // TextureSender and TextureReceiver when it loads, so this works whether you
 // import @napolab/texture-bridge or @napolab/texture-bridge-core.
-// Requires a runtime with Symbol.dispose (Node.js 20+ / Electron 29+); on one
+// Requires a runtime with Symbol.dispose (Node.js 18.18+ / 20.4+, Electron 29+); on one
 // without it, the method is not defined. The typings name Symbol.dispose, so
 // TypeScript needs `"lib": ["ESNext.Disposable"]` (or @types/node, which
 // declares it) unless you use `skipLibCheck`.
