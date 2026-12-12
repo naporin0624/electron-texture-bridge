@@ -37,3 +37,24 @@ exclude_globs = [
   "packages/native/src/*/ffi.rs",
   "packages/native/src/*/test_support.rs",
 ]
+
+# Equivalent mutants in src/lib.rs (#318). lib.rs is covered on macOS by
+# tests/addon.rs, which loads the built addon in Electron (needs `pnpm
+# install`); run it with `-f 'packages/native/src/lib.rs'` as above.
+exclude_re = [
+  # `NativeSender::destroy(self)` is `drop(self)` on macOS and Windows, and the
+  # mutant drops `self` at the end of its body too.
+  'replace <impl sender_phase::Destroyable for NativeSender>::destroy with \(\)',
+  # The only caller is `receiver_phase::shut_down_receiver`, which owns the
+  # receiver and drops it on return; `Drop` for the macOS and Windows
+  # `Receiver` calls `destroy()`, so the native receiver is destroyed anyway.
+  'replace <impl PushSource for NativeReceiver>::destroy with \(\)',
+  # These two cover for each other, and cargo-mutants removes one at a time.
+  # Without `TextureReceiver::drop`, dropping the fields destroys the native
+  # receiver (its `Drop`) and then shuts the subscription down
+  # (`PushSubscription::drop`). Without `PushSubscription::drop`, every
+  # subscription is shut down by the Retire / Discard / Shutdown effect, or by
+  # `TextureReceiver::drop` dispatching `Stop`, before it is dropped.
+  'replace <impl Drop for TextureReceiver>::drop with \(\)',
+  'replace <impl Drop for PushSubscription>::drop with \(\)',
+]
