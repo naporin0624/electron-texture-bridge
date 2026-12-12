@@ -119,7 +119,7 @@ consecutive failures. A run ends when the page loads and acks, or on
 holds that `PreviewLoadError` — the preview opens before
 `createTextureBridge()` resolves, so this is how to read a load failure
 reported before your listener was attached — and it returns to `null` once
-the page loads. The preview also reloads itself with a new page
+the page acks (or on `updateSize()`). The preview also reloads itself with a new page
 token when its page reloads (Ctrl+R) or navigates away, and stops receiving
 frames after a renderer crash until the page is reloaded.
 

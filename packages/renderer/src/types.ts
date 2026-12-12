@@ -115,6 +115,11 @@ export interface BridgeEvents {
    * surfaces as an `"error"` event. The error is a `TextureImportError` (the
    * shared texture could not be imported) or a `TextureDeliveryError` (it
    * could not be sent to the preview page), with the original as `cause`.
+   * It is a `PreviewLoadError` when the preview page itself could not load
+   * (`loadFile` failed, or `did-fail-load` for its main frame); the load is
+   * retried with backoff (250 ms doubling to 5 s), and this fires once per
+   * run of consecutive load failures, which ends when the page acks or on
+   * `updateSize()`.
    *
    * Fires once per failure streak: on the first failure, and again only
    * when the failure changes (import ↔ send) or recurs after a successful
@@ -315,7 +320,9 @@ export interface TextureBridge {
    * preview again, before any failure, and while no preview window is open
    * (never opened, closed, re-opened, or the bridge disposed). Lets callers
    * observe a failure that latched before their `previewError` listener was
-   * attached (e.g. while the renderer page was still loading).
+   * attached (e.g. while the renderer page was still loading). While the
+   * preview page keeps failing to load it holds that run's
+   * `PreviewLoadError`, cleared when the page acks or on `updateSize()`.
    */
   readonly previewFailure: Error | null;
 

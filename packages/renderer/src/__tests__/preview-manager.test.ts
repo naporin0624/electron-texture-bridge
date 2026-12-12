@@ -954,7 +954,8 @@ describe("PreviewManager reloads outside Electron's navigation events (#291)", (
     const [error] = onError.mock.calls[0] ?? [];
     expect(error).toBeInstanceOf(PreviewLoadError);
     expect(error.name).toBe("PreviewLoadError");
-    expect(error.message).toBe("preview page could not load: boom");
+    expect(error.message).toBe("boom"); // the original message, kept (errors.ts)
+    expect(error.cause).toEqual(new Error("boom"));
     await vi.advanceTimersByTimeAsync(250);
     expect(win.loadFile).toHaveBeenCalledTimes(3);
     manager.dispose();
@@ -987,8 +988,9 @@ describe("PreviewManager reloads outside Electron's navigation events (#291)", (
     expect(onError).toHaveBeenCalledTimes(1);
     const [error] = onError.mock.calls[0] ?? [];
     expect(error).toBeInstanceOf(PreviewLoadError);
-    expect(error.message).toMatch(/^preview page could not load: ERR_FILE_NOT_FOUND \(-6\)/);
+    expect(error.message).toMatch(/^preview page could not load: ERR_FILE_NOT_FOUND \(-6\) file:/);
     expect(error.cause).toBeInstanceOf(Error);
+    expect(error.cause.message).toBe(error.message);
     // Readable later too: the preview opens before a bridge listener can attach.
     expect(manager.failure).toBe(error);
     manager.dispose();

@@ -48,9 +48,12 @@ type Phase = PreviewPhase<BrowserWindow, PreviewReadyListener>;
 type Event = PreviewEvent<BrowserWindow, PreviewReadyListener, Frame>;
 type Effect = PreviewEffect<BrowserWindow, PreviewReadyListener, Frame>;
 
-/** A failed page load, with the cause, as reported through `onError` (#291). */
+/**
+ * A failed page load as reported through `onError` (#291): the original
+ * message (errors.ts convention), the original failure as `cause`.
+ */
 const loadFailure = (cause: unknown): PreviewLoadError =>
-  new PreviewLoadError(`preview page could not load: ${toError(cause).message}`, { cause });
+  new PreviewLoadError(toError(cause).message, { cause });
 
 const startLoad = (win: BrowserWindow, size: PreviewSize, token: number): Promise<void> =>
   win.loadFile(assetPath("preview.html"), {
@@ -283,7 +286,9 @@ export class PreviewManager {
     });
     win.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
       if (!isMainFrame) return;
-      const error = loadFailure(new Error(`${description} (${code}) ${url}`));
+      const error = loadFailure(
+        new Error(`preview page could not load: ${description} (${code}) ${url}`),
+      );
       this.#dispatch({ kind: "load-failed", win, token: tokenOfURL(url), error });
     });
     this.#loadPage(win, size, FIRST_PAGE_TOKEN);
