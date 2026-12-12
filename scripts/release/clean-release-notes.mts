@@ -3,9 +3,13 @@
 // release-please builds each GitHub Release's notes from the merged release PR's body, and it
 // rewrites that body on every push to main. Run this right before merging the release PR:
 //
-//   gh pr view <n> --json body -q .body \
-//     | pnpm exec tsx scripts/release/clean-release-notes.mts --to-features "<message part>" \
-//     | gh pr edit <n> --body-file -
+//   gh pr view <n> --json body -q .body > /tmp/release-body.md \
+//     && pnpm exec tsx scripts/release/clean-release-notes.mts --to-features "<message part>" \
+//       < /tmp/release-body.md > /tmp/release-clean.md \
+//     && gh pr edit <n> --body-file /tmp/release-clean.md
+//
+// Join the steps with `&&` through files, not a pipe: in a pipe `gh pr edit` still runs when
+// this script refuses (exit 1) and would replace the body with empty input.
 //
 // It removes dev-only `bench` entries, removes the duplicates that plain merges create (the
 // branch commit and the merge commit both carry the same message), and moves the entries

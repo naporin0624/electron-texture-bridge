@@ -133,10 +133,11 @@ JavaScript API (packages/native/src/lib.rs via napi-rs)
 - **Commit types decide the release notes.** Dev-only tooling (benches, CI, test helpers) is `bench:` / `chore:` / `test:` / `ci:`, never `feat(bench)`: `changelog-sections` hides those types. A change that adds public API is `feat:`, even when it also fixes something.
 - **Clean the release PR body right before merging it.** PRs are merged with merge commits, so a single-commit PR appears twice (branch commit + merge commit), and `BEGIN_COMMIT_OVERRIDE` does not work with plain merges. release-please builds each GitHub Release from the merged release PR's body and rewrites that body on every push to main, so run this as the last step before the merge (`CHANGELOG.md` files on the release branch stay as generated):
   ```bash
-  gh pr view <n> --json body -q .body \
-    | pnpm exec tsx scripts/release/clean-release-notes.mts --to-features "report natively dropped push frames" \
-    | gh pr edit <n> --body-file -
+  gh pr view <n> --json body -q .body > /tmp/release-body.md \
+    && pnpm exec tsx scripts/release/clean-release-notes.mts --to-features "report natively dropped push frames" < /tmp/release-body.md > /tmp/release-clean.md \
+    && gh pr edit <n> --body-file /tmp/release-clean.md
   ```
+  Keep the steps joined with `&&` through files, not a pipe: in a pipe `gh pr edit` still runs when the cleaner refuses (exit 1) and would replace the body with empty input.
 
 ## Workflow: Before Starting Implementation
 
