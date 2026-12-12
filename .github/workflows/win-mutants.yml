@@ -1,0 +1,66 @@
+name: Windows cargo-mutants
+
+# One-off measurement of the Spout code (#243). cargo-mutants on macOS cannot
+# measure packages/native/src/win/ (it is not compiled there), and Windows
+# runners are expensive, so this runs only when dispatched by hand.
+on:
+  workflow_dispatch:
+
+# Read-only: the job builds, tests and uploads an artifact; it never writes back.
+permissions:
+  contents: read
+
+jobs:
+  win-mutants:
+    runs-on: windows-latest
+    name: Windows cargo-mutants (src/win)
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Installs the toolchain pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # Same SDK commit and layout as platform-smoke.yml; build.rs includes
+      # vendor/Spout2 by relative path.
+      - name: Fetch Spout2 SDK
+        shell: pwsh
+        env:
+          SPOUT2_SHA: 6b68a5b4fdeca6130b851e5f9366467a844860e5 # 2.007.018
+        run: |
+          git init _spout2_tmp
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          git -C _spout2_tmp remote add origin https://github.com/leadedge/Spout2.git
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          git -C _spout2_tmp fetch --depth 1 origin $env:SPOUT2_SHA
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          git -C _spout2_tmp checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory -Force vendor/Spout2
+          Copy-Item -Recurse _spout2_tmp/SPOUTSDK/SpoutDirectX vendor/Spout2/SpoutDirectX
+          Copy-Item -Recurse _spout2_tmp/SPOUTSDK/SpoutGL vendor/Spout2/SpoutGL
+          Remove-Item -Recurse -Force _spout2_tmp
+
+      - name: Install cargo-mutants
+        run: cargo install --locked cargo-mutants
+
+      # -f adds src/win/ to the config's default (platform-independent) scope.
+      # lib.rs is left out on purpose: its napi surface is tracked by #240 / #318.
+      # The MSAA resolve tests skip on a device without multisampled sharing;
+      # require them so their mutants are not reported as missed by a skip.
+      - name: Run cargo-mutants on src/win
+        env:
+          ETB_REQUIRE_MSAA_TESTS: "1"
+        run: cargo mutants -j 2 -f "packages/native/src/win/*.rs"
+
+      - name: Upload mutants.out
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: win-mutants-out
+          path: mutants.out/
+          if-no-files-found: warn
