@@ -130,6 +130,13 @@ JavaScript API (packages/native/src/lib.rs via napi-rs)
 - Config: `release-please-config.json`, manifest: `.release-please-manifest.json`
 - **Path-based detection:** release-please only creates a release PR when Conventional Commits (`fix:`, `feat:`, etc.) touch files **inside** a configured package path (`packages/native/`, `packages/core/`, `packages/renderer/`). Changes to root-level files (`.github/workflows/ci.yml`, root `package.json`, etc.) are **ignored** and will not trigger a release PR.
 - To trigger a release for CI-only or root-level fixes, make a change (e.g. bump comment or changelog entry) inside one of the package directories, or create the release PR manually.
+- **Commit types decide the release notes.** Dev-only tooling (benches, CI, test helpers) is `bench:` / `chore:` / `test:` / `ci:`, never `feat(bench)`: `changelog-sections` hides those types. A change that adds public API is `feat:`, even when it also fixes something.
+- **Clean the release PR body right before merging it.** PRs are merged with merge commits, so every change appears twice (branch commit + merge commit), and `BEGIN_COMMIT_OVERRIDE` does not work with plain merges. release-please builds each GitHub Release from the merged release PR's body and rewrites that body on every push to main, so run this as the last step before the merge (`CHANGELOG.md` files on the release branch stay as generated):
+  ```bash
+  gh pr view <n> --json body -q .body \
+    | pnpm exec tsx scripts/release/clean-release-notes.mts --to-features "<message of a fix: that added API>" \
+    | gh pr edit <n> --body-file -
+  ```
 
 ## Workflow: Before Starting Implementation
 
