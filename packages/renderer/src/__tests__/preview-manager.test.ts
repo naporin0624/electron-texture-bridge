@@ -989,6 +989,8 @@ describe("PreviewManager reloads outside Electron's navigation events (#291)", (
     expect(error).toBeInstanceOf(PreviewLoadError);
     expect(error.message).toMatch(/^preview page could not load: ERR_FILE_NOT_FOUND \(-6\)/);
     expect(error.cause).toBeInstanceOf(Error);
+    // Readable later too: the preview opens before a bridge listener can attach.
+    expect(manager.failure).toBe(error);
     manager.dispose();
   });
 
@@ -1000,7 +1002,9 @@ describe("PreviewManager reloads outside Electron's navigation events (#291)", (
     win.webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", loadedURL(win), true);
     await vi.advanceTimersByTimeAsync(250);
     startNavigation(win, loadedURL(win));
+    expect(manager.failure).toBeInstanceOf(PreviewLoadError);
     ackFrom(win); // the retry loaded
+    expect(manager.failure).toBeNull();
 
     startNavigation(win, loadedURL(win)); // a self reload, scheduled at 0 ms
     await vi.advanceTimersByTimeAsync(0);

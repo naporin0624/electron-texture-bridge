@@ -33,9 +33,10 @@
  * page only if the window is still tracked and the token is still the one
  * it waits for. A failed load of the current token (`load-failed`) is
  * retried the same way, so `loading` always has a way out. Retries back off
- * (250 ms, doubling, capped at 5 s) while `page.failures` counts the
- * consecutive failures; the first failure of a run is reported once
- * (`report-error`), and an ack or updateSize() ends the run.
+ * (250 ms, doubling, capped at 5 s) while `page.loadFailure` counts the
+ * consecutive failures and keeps the first one's error; that error is
+ * reported once (`report-error`) and read through `reportedFailure` until an
+ * ack or updateSize() ends the run.
  *
  * `failure` is the last delivery failure reported for the tracked window
  * (#253): a failure is reported through the bridge only when its stage
@@ -65,8 +66,31 @@ export type PreviewPage = {
   readonly token: number;
   /** The token of the last of the manager's own loads that started navigating (0: none yet). */
   readonly started: number;
-  /** Consecutive failed loads since the last ack or updateSize() (#291). */
-  readonly failures: number;
+  /** The run of consecutive failed loads since the last ack or updateSize() (#291). */
+  readonly loadFailure: PreviewLoadFailure;
+};
+
+/** A run of consecutive failed page loads, with the error of its first failure (the one reported). */
+export type PreviewLoadFailure =
+  | { readonly kind: "none" }
+  | { readonly kind: "failing"; readonly count: number; readonly error: Error };
+
+const NOT_FAILING: PreviewLoadFailure = { kind: "none" };
+
+/** The run after one more failed load: the first failure starts it and supplies its error. */
+type FailingLoad = Extract<PreviewLoadFailure, { kind: "failing" }>;
+
+const nextLoadFailure = (current: PreviewLoadFailure, error: Error): FailingLoad => {
+  switch (current.kind) {
+    case "none":
+      return { kind: "failing", count: 1, error };
+    case "failing":
+      return { ...current, count: current.count + 1 };
+    default: {
+      const _exhaustive: never = current;
+      throw new Error(`unhandled load failure: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
 };
 
 /** The first retry delay after a failed page load. */
@@ -81,7 +105,7 @@ export const loadRetryDelay = (failures: number): number =>
 /** The token of a new window's first page load. */
 export const FIRST_PAGE_TOKEN = 1;
 
-const FIRST_PAGE: PreviewPage = { token: FIRST_PAGE_TOKEN, started: 0, failures: 0 };
+const FIRST_PAGE: PreviewPage = { token: FIRST_PAGE_TOKEN, started: 0, loadFailure: NOT_FAILING };
 
 export type PreviewPhase<W extends PreviewWindow, L> =
   | { readonly kind: "closed"; readonly size: PreviewSize }
@@ -243,7 +267,7 @@ const readyOnAck = <W extends PreviewWindow, L, F>(
 ): PreviewPhase<W, L> => {
   if (!event.alive || event.senderId !== phase.win.webContents.id) return phase;
   if (event.token !== phase.page.token) return phase;
-  return { ...phase, kind: "ready", page: { ...phase.page, failures: 0 } };
+  return { ...phase, kind: "ready", page: { ...phase.page, loadFailure: NOT_FAILING } };
 };
 
 /** Reload the tracked window's page with the next token; it is not ready until that page acks. */
@@ -253,7 +277,12 @@ const reloadPage = <W extends PreviewWindow, L, F>(
 ): PreviewStep<W, L, F> => {
   const token = phase.page.token + 1;
   return {
-    next: { ...phase, kind: "loading", size, page: { ...phase.page, token, failures: 0 } },
+    next: {
+      ...phase,
+      kind: "loading",
+      size,
+      page: { ...phase.page, token, loadFailure: NOT_FAILING },
+    },
     effects: [{ kind: "load-page", win: phase.win, size, token }],
   };
 };
@@ -264,12 +293,12 @@ const reloadPage = <W extends PreviewWindow, L, F>(
  */
 const scheduleReload = <W extends PreviewWindow, L, F>(
   phase: OpenPhase<W, L>,
-  failures: number,
+  loadFailure: PreviewLoadFailure,
   delayMs: number,
 ): PreviewStep<W, L, F> => {
   const token = phase.page.token + 1;
   return {
-    next: { ...phase, kind: "loading", page: { ...phase.page, token, failures } },
+    next: { ...phase, kind: "loading", page: { ...phase.page, token, loadFailure } },
     effects: [{ kind: "schedule-reload", win: phase.win, token, delayMs }],
   };
 };
@@ -291,7 +320,7 @@ const onNavigation = <W extends PreviewWindow, L, F>(
   if (isOwnLoad(phase.page, event.token)) {
     return unchanged({ ...phase, page: { ...phase.page, started: event.token } });
   }
-  return scheduleReload(phase, phase.page.failures, 0);
+  return scheduleReload(phase, phase.page.loadFailure, 0);
 };
 
 /** A scheduled reload is due: load the page only if it is still the one waited for. */
@@ -317,9 +346,9 @@ const onLoadFailed = <W extends PreviewWindow, L, F>(
   event: Extract<PreviewEvent<W, L, F>, { kind: "load-failed" }>,
 ): PreviewStep<W, L, F> => {
   if (event.win !== phase.win || event.token !== phase.page.token) return unchanged(phase);
-  const failures = phase.page.failures + 1;
-  const retry = scheduleReload<W, L, F>(phase, failures, loadRetryDelay(failures));
-  if (failures > 1) return retry;
+  const loadFailure = nextLoadFailure(phase.page.loadFailure, event.error);
+  const retry = scheduleReload<W, L, F>(phase, loadFailure, loadRetryDelay(loadFailure.count));
+  if (phase.page.loadFailure.kind === "failing") return retry;
   return {
     next: retry.next,
     effects: [{ kind: "report-error", error: event.error }, ...retry.effects],
@@ -525,9 +554,23 @@ const failureError = (failure: PreviewFailure): Error | null => {
   }
 };
 
+const loadFailureError = (loadFailure: PreviewLoadFailure): Error | null => {
+  switch (loadFailure.kind) {
+    case "none":
+      return null;
+    case "failing":
+      return loadFailure.error;
+    default: {
+      const _exhaustive: never = loadFailure;
+      throw new Error(`unhandled load failure: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
 /**
  * The error last reported for the tracked window, or `null` when its last
- * delivery succeeded, nothing failed yet, or no window is tracked.
+ * delivery succeeded, nothing failed yet, or no window is tracked. While its
+ * page keeps failing to load, that run's reported load error (#291).
  */
 export const reportedFailure = <W extends PreviewWindow, L>(
   phase: PreviewPhase<W, L>,
@@ -535,7 +578,7 @@ export const reportedFailure = <W extends PreviewWindow, L>(
   switch (phase.kind) {
     case "loading":
     case "ready":
-      return failureError(phase.failure);
+      return loadFailureError(phase.page.loadFailure) ?? failureError(phase.failure);
     case "closed":
     case "closing":
       return null;
