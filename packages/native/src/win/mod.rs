@@ -985,4 +985,100 @@ mod tests {
         assert_eq!(size, (WIDTH, HEIGHT));
         receiver.set_frame_callback(None);
     }
+
+    // ---- #331: `Drop for Receiver` must destroy the native receiver. Skipping
+    // it would leave the push worker calling into a freed callback box.
+
+    #[test]
+    fn dropping_a_receiver_destroys_the_native_receiver() {
+        let receiver =
+            receiver::Receiver::new("etb-receiver-drop-test").expect("create Spout receiver");
+        let handle = receiver.native_handle().expect("live receiver handle");
+        let id = unsafe { ffi::spout_debug_receiver_id(handle) };
+        assert_ne!(id, 0);
+        assert_eq!(unsafe { ffi::spout_debug_receiver_id_is_live(id) }, 1);
+
+        drop(receiver);
+
+        assert_eq!(
+            unsafe { ffi::spout_debug_receiver_id_is_live(id) },
+            0,
+            "drop destroys the native receiver"
+        );
+    }
+
+    #[test]
+    fn destroy_unregisters_the_native_receiver_once() {
+        let mut receiver =
+            receiver::Receiver::new("etb-receiver-destroy-test").expect("create Spout receiver");
+        let id = unsafe { ffi::spout_debug_receiver_id(receiver.native_handle().expect("live")) };
+
+        receiver.destroy();
+        assert_eq!(unsafe { ffi::spout_debug_receiver_id_is_live(id) }, 0);
+        receiver.destroy(); // no-op, no double destroy
+        assert!(receiver.native_handle().is_none());
+        assert_eq!(
+            unsafe { ffi::spout_debug_receiver_id(std::ptr::null_mut()) },
+            0
+        );
+    }
+
+    // ---- #332: `poll_preview` reports a readback that is still pending, so
+    // the JS bridge keeps polling and the last preview frame of a sender that
+    // stops sending is still delivered. The debug hold stands in for a GPU
+    // copy that has not finished yet.
+    #[test]
+    fn poll_preview_reports_a_pending_readback_until_it_is_delivered() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        const WIDTH: u32 = 16;
+        const HEIGHT: u32 = 16;
+        let frame = split_frame(WIDTH, HEIGHT, [10, 20, 30, 255], [40, 50, 60, 255]);
+        let source = SharedSourceTexture::bgra(&frame, WIDTH, HEIGHT);
+        let mut sender =
+            Sender::new("etb-poll-preview-pending-test", WIDTH, HEIGHT).expect("create sender");
+        let delivered = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&delivered);
+        sender
+            .set_preview(
+                WIDTH / 2,
+                HEIGHT / 2,
+                Some(Box::new(move |_rgba, _w, _h| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })),
+            )
+            .expect("set preview tap");
+
+        assert_eq!(
+            unsafe { ffi::spout_debug_hold_preview(sender.handle, 1) },
+            0
+        );
+        // The send queues one readback into the staging ring.
+        sender
+            .send(source.raw_handle())
+            .expect("send shared texture via Spout");
+        assert!(sender.poll_preview(), "a held readback is still pending");
+        assert_eq!(delivered.load(Ordering::SeqCst), 0);
+
+        assert_eq!(
+            unsafe { ffi::spout_debug_hold_preview(sender.handle, 0) },
+            0
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while sender.poll_preview() {
+            assert!(Instant::now() < deadline, "readback never completed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            delivered.load(Ordering::SeqCst),
+            1,
+            "the pending readback is delivered once polling reports nothing pending"
+        );
+        assert_eq!(
+            unsafe { ffi::spout_debug_hold_preview(std::ptr::null_mut(), 1) },
+            -1
+        );
+    }
 }
