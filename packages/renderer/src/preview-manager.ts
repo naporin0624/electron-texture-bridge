@@ -48,11 +48,27 @@ type Phase = PreviewPhase<BrowserWindow, PreviewReadyListener>;
 type Event = PreviewEvent<BrowserWindow, PreviewReadyListener, Frame>;
 type Effect = PreviewEffect<BrowserWindow, PreviewReadyListener, Frame>;
 
-/** `t` carries the page token the page echoes in its "preview-ready" ack (#291). */
-const loadPreviewPage = (win: BrowserWindow, size: PreviewSize, token: number): void => {
-  win.loadFile(assetPath("preview.html"), {
+/** How long a failed page load waits before it is retried (#291). */
+const LOAD_RETRY_DELAY_MS = 250;
+
+/**
+ * `t` carries the page token the page echoes in its "preview-ready" ack
+ * (#291). A rejected load goes to `onFailure` instead of becoming an
+ * unhandled rejection; the reducer decides whether to retry.
+ */
+const loadPreviewPage = (
+  win: BrowserWindow,
+  size: PreviewSize,
+  token: number,
+  onFailure: () => void,
+): void => {
+  const load = win.loadFile(assetPath("preview.html"), {
     query: { w: `${size.width}`, h: `${size.height}`, t: `${token}` },
   });
+  void ResultAsync.fromPromise(Promise.resolve(load), toError).match(
+    () => {},
+    () => onFailure(),
+  );
 };
 
 /**
@@ -182,8 +198,16 @@ export class PreviewManager {
         this.#createWindow(effect.size);
         return;
       case "load-page":
-        loadPreviewPage(effect.win, effect.size, effect.token);
+        this.#loadPage(effect.win, effect.size, effect.token);
         return;
+      case "schedule-reload": {
+        const { win, token } = effect;
+        const delay = effect.after === "failure" ? LOAD_RETRY_DELAY_MS : 0;
+        setTimeout(() => {
+          this.#dispatch({ kind: "reload-due", win, token });
+        }, delay);
+        return;
+      }
       case "send-frame":
         sendPreviewFrame(effect.win, effect.frame, (event) => {
           this.#dispatch(event);
@@ -205,13 +229,20 @@ export class PreviewManager {
     }
   }
 
+  #loadPage(win: BrowserWindow, size: PreviewSize, token: number): void {
+    loadPreviewPage(win, size, token, () => {
+      this.#dispatch({ kind: "load-failed", win, token });
+    });
+  }
+
   /**
    * Creates the window, registers its own "preview-ready" listener, loads the
    * page, and hands the window and listener back as a follow-up event. The
    * "closed" handler is bound to this window and listener: it arrives on a
    * later tick, possibly after open() already replaced the window (#114).
-   * Main-frame, cross-document navigations and renderer crashes of the
-   * window go to the reducer too: readiness belongs to one page (#291).
+   * Main-frame, cross-document navigations, failed main-frame loads and
+   * renderer crashes of the window go to the reducer too: readiness belongs
+   * to one page (#291).
    */
   #createWindow(size: PreviewSize): void {
     const win = new BrowserWindow({
@@ -242,7 +273,11 @@ export class PreviewManager {
     win.webContents.on("render-process-gone", () => {
       this.#dispatch({ kind: "render-process-gone", win });
     });
-    loadPreviewPage(win, size, FIRST_PAGE_TOKEN);
+    win.webContents.on("did-fail-load", (_event, _code, _description, url, isMainFrame) => {
+      if (!isMainFrame) return;
+      this.#dispatch({ kind: "load-failed", win, token: tokenOfURL(url) });
+    });
+    this.#loadPage(win, size, FIRST_PAGE_TOKEN);
     win.on("closed", () => {
       this.#dispatch({ kind: "window-closed", win, listener });
     });

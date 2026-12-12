@@ -22,8 +22,17 @@
  * (the page reloading itself, or navigating away) puts the window back into
  * `loading` and reloads it with a new token, so an ack the replaced page
  * still has in flight no longer matches. A renderer crash goes back to
- * `loading` and invalidates the token the same way; the page stays down
- * until something reloads it.
+ * `loading` and invalidates the token the same way (and moves `started` up
+ * to the old token, so a load issued before the crash no longer counts as
+ * the manager's own); the page stays down until something reloads it.
+ *
+ * A reload decided inside a navigation event is not started there:
+ * Electron fails a load started inside "did-start-navigation" with
+ * ERR_FAILED (electron/electron#48004). The reducer schedules it
+ * (`schedule-reload`), and when the timer fires (`reload-due`) it loads the
+ * page only if the window is still tracked and the token is still the one
+ * it waits for. A failed load of the current token (`load-failed`) is
+ * retried the same way after a delay, so `loading` always has a way out.
  *
  * `failure` is the last delivery failure reported for the tracked window
  * (#253): a failure is reported through the bridge only when its stage
@@ -90,7 +99,9 @@ export type PreviewPhase<W extends PreviewWindow, L> =
  * the page echoed (`null`: none, or not a number), `navigation-started` the
  * token in the URL a main-frame, cross-document navigation of `win` is
  * loading (`null`: none), and `render-process-gone` the window whose
- * renderer died.
+ * renderer died. `reload-due` is a scheduled reload's timer firing, and
+ * `load-failed` a page load of `win` that failed (its URL token, `null`:
+ * none).
  */
 export type PreviewEvent<W extends PreviewWindow, L, F> =
   | { readonly kind: "open"; readonly alive: boolean }
@@ -103,6 +114,8 @@ export type PreviewEvent<W extends PreviewWindow, L, F> =
     }
   | { readonly kind: "navigation-started"; readonly win: W; readonly token: number | null }
   | { readonly kind: "render-process-gone"; readonly win: W }
+  | { readonly kind: "reload-due"; readonly win: W; readonly token: number }
+  | { readonly kind: "load-failed"; readonly win: W; readonly token: number | null }
   | { readonly kind: "send"; readonly frame: F; readonly alive: boolean }
   | { readonly kind: "update-size"; readonly size: PreviewSize; readonly alive: boolean }
   | { readonly kind: "close"; readonly alive: boolean }
@@ -123,6 +136,13 @@ export type PreviewEffect<W extends PreviewWindow, L, F> =
       readonly win: W;
       readonly size: PreviewSize;
       readonly token: number;
+    }
+  | {
+      readonly kind: "schedule-reload";
+      readonly win: W;
+      readonly token: number;
+      /** "navigation": as soon as the navigation event returns; "failure": after a retry delay. */
+      readonly after: "navigation" | "failure";
     }
   | { readonly kind: "send-frame"; readonly win: W; readonly frame: F }
   | { readonly kind: "close-window"; readonly win: W }
@@ -177,6 +197,8 @@ const reduceClosed = <W extends PreviewWindow, L, F>(
     case "preview-ready":
     case "navigation-started":
     case "render-process-gone":
+    case "reload-due":
+    case "load-failed":
     case "send":
     case "close":
     case "dispose":
@@ -212,6 +234,21 @@ const reloadPage = <W extends PreviewWindow, L, F>(
   };
 };
 
+/**
+ * Like `reloadPage`, but the load waits for `reload-due`: it is decided
+ * inside an Electron event, where a new load would fail (#291).
+ */
+const scheduleReload = <W extends PreviewWindow, L, F>(
+  phase: OpenPhase<W, L>,
+  after: "navigation" | "failure",
+): PreviewStep<W, L, F> => {
+  const token = phase.page.token + 1;
+  return {
+    next: { ...phase, kind: "loading", page: { ...phase.page, token } },
+    effects: [{ kind: "schedule-reload", win: phase.win, token, after }],
+  };
+};
+
 /** One of the manager's own loads, newer than the last one that started. */
 const isOwnLoad = (page: PreviewPage, token: number | null): token is number =>
   token !== null && token > page.started && token <= page.token;
@@ -229,7 +266,28 @@ const onNavigation = <W extends PreviewWindow, L, F>(
   if (isOwnLoad(phase.page, event.token)) {
     return unchanged({ ...phase, page: { ...phase.page, started: event.token } });
   }
-  return reloadPage(phase, phase.size);
+  return scheduleReload(phase, "navigation");
+};
+
+/** A scheduled reload is due: load the page only if it is still the one waited for. */
+const onReloadDue = <W extends PreviewWindow, L, F>(
+  phase: OpenPhase<W, L>,
+  event: Extract<PreviewEvent<W, L, F>, { kind: "reload-due" }>,
+): PreviewStep<W, L, F> => {
+  if (event.win !== phase.win || event.token !== phase.page.token) return unchanged(phase);
+  return {
+    next: phase,
+    effects: [{ kind: "load-page", win: phase.win, size: phase.size, token: event.token }],
+  };
+};
+
+/** The load of the current token failed: retry it with a new token after a delay. */
+const onLoadFailed = <W extends PreviewWindow, L, F>(
+  phase: OpenPhase<W, L>,
+  event: Extract<PreviewEvent<W, L, F>, { kind: "load-failed" }>,
+): PreviewStep<W, L, F> => {
+  if (event.win !== phase.win || event.token !== phase.page.token) return unchanged(phase);
+  return scheduleReload(phase, "failure");
 };
 
 /**
@@ -245,7 +303,7 @@ const onRendererGone = <W extends PreviewWindow, L, F>(
   return unchanged({
     ...phase,
     kind: "loading",
-    page: { ...phase.page, token: phase.page.token + 1 },
+    page: { token: phase.page.token + 1, started: phase.page.token },
   });
 };
 
@@ -291,6 +349,10 @@ const reduceOpen = <W extends PreviewWindow, L, F>(
       return onNavigation(phase, event);
     case "render-process-gone":
       return onRendererGone(phase, event.win);
+    case "reload-due":
+      return onReloadDue(phase, event);
+    case "load-failed":
+      return onLoadFailed(phase, event);
     case "send":
       if (phase.kind !== "ready" || !event.alive) return unchanged(phase);
       return { next: phase, effects: [{ kind: "send-frame", win: phase.win, frame: event.frame }] };
@@ -363,6 +425,8 @@ const reduceClosing = <W extends PreviewWindow, L, F>(
     case "preview-ready":
     case "navigation-started":
     case "render-process-gone":
+    case "reload-due":
+    case "load-failed":
     case "send":
     case "close":
     case "preview-sent":

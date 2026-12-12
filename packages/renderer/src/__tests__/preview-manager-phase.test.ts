@@ -55,6 +55,8 @@ const ev = {
     token,
   }),
   gone: (w: Win): Event => ({ kind: "render-process-gone", win: w }),
+  due: (w: Win, token: number): Event => ({ kind: "reload-due", win: w, token }),
+  loadFailed: (w: Win, token: number | null): Event => ({ kind: "load-failed", win: w, token }),
   send: (alive: boolean): Event => ({ kind: "send", frame, alive }),
   resize: (alive: boolean): Event => ({ kind: "update-size", size: nextSize, alive }),
   close: (alive: boolean): Event => ({ kind: "close", alive }),
@@ -298,7 +300,7 @@ const rows: readonly Row[] = [
     ev.navigated(win, 1),
     {
       next: { ...loading, page: reloading },
-      effects: [{ kind: "load-page", win, size, token: 2 }],
+      effects: [{ kind: "schedule-reload", win, token: 2, after: "navigation" }],
     },
   ],
   [
@@ -307,7 +309,7 @@ const rows: readonly Row[] = [
     ev.navigated(win, null),
     {
       next: { ...loading, page: reloading },
-      effects: [{ kind: "load-page", win, size, token: 2 }],
+      effects: [{ kind: "schedule-reload", win, token: 2, after: "navigation" }],
     },
   ],
   [
@@ -316,7 +318,7 @@ const rows: readonly Row[] = [
     ev.navigated(win, 9),
     {
       next: { ...loading, page: reloading },
-      effects: [{ kind: "load-page", win, size, token: 2 }],
+      effects: [{ kind: "schedule-reload", win, token: 2, after: "navigation" }],
     },
   ],
   ["ready + another window's navigation is ignored", ready, ev.navigated(otherWin, 1), stay(ready)],
@@ -333,6 +335,65 @@ const rows: readonly Row[] = [
     stay({ ...loading, page: reloading }),
   ],
   ["ready + another window's renderer crashing is ignored", ready, ev.gone(otherWin), stay(ready)],
+  [
+    "loading + a crash before its own load started stops counting that load as its own",
+    { ...loading, page: firstPage },
+    ev.gone(win),
+    stay({ ...loading, page: { token: 2, started: 1 } }),
+  ],
+  [
+    "loading + its scheduled reload is due loads the page",
+    { ...loading, page: reloading },
+    ev.due(win, 2),
+    {
+      next: { ...loading, page: reloading },
+      effects: [{ kind: "load-page", win, size, token: 2 }],
+    },
+  ],
+  [
+    "loading + a superseded reload is due does nothing",
+    { ...loading, page: { token: 3, started: 1 } },
+    ev.due(win, 2),
+    stay({ ...loading, page: { token: 3, started: 1 } }),
+  ],
+  [
+    "loading + another window's reload is due does nothing",
+    { ...loading, page: reloading },
+    ev.due(otherWin, 2),
+    stay({ ...loading, page: reloading }),
+  ],
+  ["ready + a reload due for an old token does nothing", ready, ev.due(win, 0), stay(ready)],
+  [
+    "loading + its current load failing schedules a retry with a new token",
+    { ...loading, page: reloading },
+    ev.loadFailed(win, 2),
+    {
+      next: { ...loading, page: { token: 3, started: 1 } },
+      effects: [{ kind: "schedule-reload", win, token: 3, after: "failure" }],
+    },
+  ],
+  [
+    "loading + an old load failing (aborted by a newer one) is ignored",
+    { ...loading, page: reloading },
+    ev.loadFailed(win, 1),
+    stay({ ...loading, page: reloading }),
+  ],
+  [
+    "loading + a failed load without a token is ignored",
+    loading,
+    ev.loadFailed(win, null),
+    stay(loading),
+  ],
+  [
+    "ready + another window's failed load is ignored",
+    ready,
+    ev.loadFailed(otherWin, 1),
+    stay(ready),
+  ],
+  ["closed + a due reload is ignored", closed, ev.due(win, 2), stay(closed)],
+  ["closed + a failed load is ignored", closed, ev.loadFailed(win, 1), stay(closed)],
+  ["closing + a due reload is ignored", closing, ev.due(win, 2), stay(closing)],
+  ["closing + a failed load is ignored", closing, ev.loadFailed(win, 1), stay(closing)],
   ["closed + a navigation is ignored", closed, ev.navigated(win, 1), stay(closed)],
   ["closed + a crash is ignored", closed, ev.gone(win), stay(closed)],
   ["closing + a navigation is ignored", closing, ev.navigated(win, 1), stay(closing)],
@@ -472,7 +533,7 @@ describe("reducePreview", () => {
 
   it("covers every (phase, event) pair", () => {
     const pairs = new Set(rows.map(([, phase, event]) => `${phase.kind}:${event.kind}`));
-    expect(pairs.size).toBe(4 * 12);
+    expect(pairs.size).toBe(4 * 14);
   });
 
   it("keeps the same phase object when a send succeeds with no failure recorded", () => {

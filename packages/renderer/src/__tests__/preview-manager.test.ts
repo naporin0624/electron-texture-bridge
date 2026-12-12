@@ -25,7 +25,7 @@ vi.mock("electron", () => {
       on: (event: string, listener: WebContentsListener) => void;
       emit: (event: string, ...args: unknown[]) => void;
     };
-    loadFile = vi.fn();
+    loadFile = vi.fn(async () => undefined);
     close = vi.fn(() => {
       this._destroyed = true;
     });
@@ -684,8 +684,13 @@ describe("PreviewManager preview failure reporting (#253)", () => {
 describe("PreviewManager readiness follows the page, not the window (#291)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.useFakeTimers();
     mockImportSharedTexture.mockReturnValue({ release: vi.fn() });
     mockSendSharedTexture.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   const sendOne = (manager: PreviewManager): void => {
@@ -748,6 +753,9 @@ describe("PreviewManager readiness follows the page, not the window (#291)", () 
     sendOne(manager);
 
     expect(mockImportSharedTexture).not.toHaveBeenCalled();
+    // Not inside the navigation event: Electron fails such a load (#48004).
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+    vi.runAllTimers();
     expect(loadedToken(win)).toBe(token + 1);
 
     ackFrom(win, token); // the replaced page's ack, still in flight
@@ -786,6 +794,7 @@ describe("PreviewManager readiness follows the page, not the window (#291)", () 
     manager.updateSize(1280, 720); // token 2 is pending
 
     startNavigation(win, toURL(loadedURL(win)));
+    vi.runAllTimers();
 
     expect(loadedToken(win)).toBe(3);
     manager.dispose();
@@ -842,6 +851,7 @@ describe("PreviewManager readiness follows the page, not the window (#291)", () 
 
     win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 1 });
     startNavigation(win, loadedURL(win)); // the user reloads the crashed page
+    vi.runAllTimers();
     startNavigation(win, loadedURL(win)); // the manager's reload starts
     ackFrom(win);
     sendOne(manager);
@@ -866,6 +876,120 @@ describe("PreviewManager readiness follows the page, not the window (#291)", () 
 
     expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
     expect(second.loadFile).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+});
+
+describe("PreviewManager reloads outside Electron's navigation events (#291)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    mockImportSharedTexture.mockReturnValue({ release: vi.fn() });
+    mockSendSharedTexture.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A ready manager whose page just reloaded itself; the reload is scheduled, not started. */
+  const selfReloaded = () => {
+    const manager = openReadyManager();
+    const win = openWindowOf(manager);
+    startNavigation(win, loadedURL(win));
+    return { manager, win };
+  };
+
+  it("drops the scheduled reload when the window was closed before it ran", () => {
+    const { manager, win } = selfReloaded();
+    manager.close();
+    vi.runAllTimers();
+
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("drops the scheduled reload after dispose()", () => {
+    const { manager, win } = selfReloaded();
+    manager.dispose();
+    vi.runAllTimers();
+
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the scheduled reload when updateSize() reloaded first", () => {
+    const { manager, win } = selfReloaded();
+    manager.updateSize(1280, 720);
+    vi.runAllTimers();
+
+    expect(win.loadFile).toHaveBeenCalledTimes(2);
+    expect(loadedToken(win)).toBe(3);
+    manager.dispose();
+  });
+
+  it("drops the scheduled reload when the window was replaced", () => {
+    const { manager, win } = selfReloaded();
+    win.close();
+    manager.open();
+    vi.runAllTimers();
+
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("retries a rejected load with a new token after a delay, without an unhandled rejection", async () => {
+    const { manager, win } = selfReloaded();
+    vi.mocked(win.loadFile).mockRejectedValueOnce(new Error("ERR_FAILED (-2)"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loadedToken(win)).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(249);
+    expect(win.loadFile).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(loadedToken(win)).toBe(3);
+    startNavigation(win, loadedURL(win));
+    ackFrom(win);
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("retries when did-fail-load reports the current page, and ignores other failures", async () => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+    const url = loadedURL(win);
+
+    win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", url, false); // a subframe
+    win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", "about:blank", true); // no token
+    await vi.runAllTimersAsync();
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+
+    win.webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", url, true);
+    win.webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", url, true); // reported twice
+    await vi.runAllTimersAsync();
+
+    expect(win.loadFile).toHaveBeenCalledTimes(2);
+    expect(loadedToken(win)).toBe(2);
+    manager.dispose();
+  });
+
+  it("does not count a load issued before a crash as its own once it starts (#291 review)", () => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+    const firstURL = loadedURL(win); // token 1, not started yet
+
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 1 });
+    startNavigation(win, firstURL); // the pre-crash load starts in a new renderer
+    vi.runAllTimers();
+
+    expect(loadedToken(win)).toBe(3);
+    startNavigation(win, loadedURL(win));
+    ackFrom(win);
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
     manager.dispose();
   });
 });
