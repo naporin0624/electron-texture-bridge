@@ -35,6 +35,33 @@ unsafe extern "C" fn preview_callback_trampoline(
     }));
 }
 
+/// Decide which preview callback stays owned after `syphon_bridge_set_preview`
+/// returned `ret`, and what `set_preview` reports. Generic so it can be unit
+/// tested without a Metal device.
+///
+/// - `0`: the C setter swapped the callback under the mutex the completion
+///   handler holds while invoking it, so the previous one is no longer
+///   running and is freed; `next` is installed.
+/// - `-2`: the preview pipeline failed to build; the tap was left disabled
+///   and the old callback is detached too.
+/// - anything else: refused before touching the shared state, so `current`
+///   is still installed (and still owned here). Callers that want it gone
+///   detach with `set_preview(0, 0, None)`.
+fn apply_set_preview_return<T>(
+    ret: i32,
+    current: Option<T>,
+    next: Option<T>,
+) -> (Option<T>, Result<(), String>) {
+    match ret {
+        0 => (next, Ok(())),
+        -2 => (
+            None,
+            Err("Failed to build the Metal preview pipeline".into()),
+        ),
+        _ => (current, Err("Invalid preview size".into())),
+    }
+}
+
 unsafe impl Send for Sender {}
 
 impl Sender {
@@ -74,24 +101,9 @@ impl Sender {
                 ffi::syphon_bridge_set_preview(self.handle, 0, 0, None, std::ptr::null_mut())
             },
         };
-        match ret {
-            0 => {
-                // The C setter swapped the callback under the mutex the
-                // completion handler holds while invoking it: the previous
-                // one is no longer running and can be freed.
-                self.preview_callback = next;
-                Ok(())
-            }
-            -2 => {
-                // The tap was left disabled; the old callback is detached too.
-                self.preview_callback = None;
-                Err("Failed to build the Metal preview pipeline".into())
-            }
-            // Refused before touching the shared state: the previous
-            // callback is still installed (and still owned here). Callers
-            // that want it gone detach with `set_preview(0, 0, None)`.
-            _ => Err("Invalid preview size".into()),
-        }
+        let (installed, result) = apply_set_preview_return(ret, self.preview_callback.take(), next);
+        self.preview_callback = installed;
+        result
     }
 
     /// No-op: Metal completion handlers deliver every preview on their own.
@@ -613,6 +625,31 @@ mod tests {
         let mut dst = [0u8; 8];
         convert_bgra_to_rgba(&src, &mut dst);
         assert_eq!(dst, [200, 100, 50, 255, 10, 150, 240, 128]);
+    }
+
+    #[test]
+    fn set_preview_return_0_installs_the_next_callback() {
+        assert_eq!(
+            apply_set_preview_return(0, Some(1), Some(2)),
+            (Some(2), Ok(()))
+        );
+        assert_eq!(apply_set_preview_return(0, Some(1), None), (None, Ok(())));
+    }
+
+    #[test]
+    fn set_preview_return_minus_2_detaches_every_callback() {
+        let (installed, result) = apply_set_preview_return(-2, Some(1), Some(2));
+        assert_eq!(installed, None);
+        let err = result.expect_err("-2 must be Err");
+        assert!(err.contains("pipeline"), "got: {err}");
+    }
+
+    #[test]
+    fn set_preview_refusal_keeps_the_current_callback() {
+        let (installed, result) = apply_set_preview_return(-1, Some(1), Some(2));
+        assert_eq!(installed, Some(1));
+        let err = result.expect_err("-1 must be Err");
+        assert!(err.contains("Invalid preview size"), "got: {err}");
     }
 
     // ---- #242: Sender::send and close_shared_iosurface error checks ----

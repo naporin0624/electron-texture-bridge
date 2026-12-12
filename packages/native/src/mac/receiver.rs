@@ -106,6 +106,36 @@ fn decode_iosurface_return(
     }
 }
 
+/// Decode a return value from `syphon_receiver_receive_rgba` into a
+/// Rust-shaped `Result`, truncating `buffer` to the frame on success. Kept as
+/// a free function so it can be unit tested without a Syphon server.
+///
+/// Return codes:
+/// - `0`  — frame received into `buffer` (`width x height`, RGBA)
+/// - `1`  — no new frame (caller polls again)
+/// - `2`  — buffer too small; the cached size is updated, so the next poll
+///          allocates enough
+/// - `-1` — receiver is not connected (sender disconnected or never appeared)
+fn decode_rgba_return(
+    ret: i32,
+    mut buffer: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Result<Option<(Vec<u8>, u32, u32)>, String> {
+    match ret {
+        0 => {
+            buffer.truncate((width as usize) * (height as usize) * 4);
+            Ok(Some((buffer, width, height)))
+        }
+        1 | 2 => Ok(None),
+        -1 => Err(
+            "Shared texture receiver is not connected (sender disconnected or never appeared)"
+                .into(),
+        ),
+        _ => Ok(None),
+    }
+}
+
 unsafe impl Send for Receiver {}
 
 impl Receiver {
@@ -217,24 +247,7 @@ impl Receiver {
             )
         };
 
-        // C API return codes:
-        //  0 = frame received
-        //  1 = no new frame (poll again)
-        //  2 = buffer too small — dimensions updated, next poll will allocate correctly
-        // -1 = not connected (sender disconnected or never appeared)
-        match ret {
-            0 => {
-                let actual_size = (width as usize) * (height as usize) * 4;
-                buffer.truncate(actual_size);
-                Ok(Some((buffer, width, height)))
-            }
-            1 | 2 => Ok(None), // No new frame or buffer too small — next poll uses updated dimensions
-            -1 => Err(
-                "Shared texture receiver is not connected (sender disconnected or never appeared)"
-                    .into(),
-            ),
-            _ => Ok(None),
-        }
+        decode_rgba_return(ret, buffer, width, height)
     }
 
     /// Receive the current frame as an IOSurfaceRef (zero-copy for GPU consumers).
@@ -434,6 +447,35 @@ mod tests {
         // wired through yet.
         let result = decode_iosurface_return(99, 0, 0, 0, 0);
         assert!(result.expect("unknown code must not error").is_none());
+    }
+
+    // ---- decode_rgba_return: the syphon_receiver_receive_rgba code table.
+
+    #[test]
+    fn decode_rgba_return_code_0_truncates_to_the_frame() {
+        let buffer = vec![7u8; 1000];
+        let (pixels, w, h) = decode_rgba_return(0, buffer, 6, 5)
+            .expect("ret=0 must not error")
+            .expect("ret=0 must yield Some");
+        assert_eq!((w, h), (6, 5));
+        assert_eq!(pixels.len(), 6 * 5 * 4);
+    }
+
+    #[test]
+    fn decode_rgba_return_codes_1_and_2_return_none() {
+        assert!(decode_rgba_return(1, vec![0; 4], 1, 1).unwrap().is_none());
+        assert!(decode_rgba_return(2, vec![0; 4], 9, 9).unwrap().is_none());
+    }
+
+    #[test]
+    fn decode_rgba_return_code_minus_1_returns_err_not_connected() {
+        let err = decode_rgba_return(-1, vec![0; 4], 1, 1).expect_err("ret=-1 must be Err");
+        assert!(err.contains("not connected"), "got: {err}");
+    }
+
+    #[test]
+    fn decode_rgba_return_code_unknown_returns_none_safely() {
+        assert!(decode_rgba_return(99, vec![0; 4], 1, 1).unwrap().is_none());
     }
 
     // ---- syphon_ring_pick_slot: pure slot picker for the push staging ring.
