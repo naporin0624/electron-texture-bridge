@@ -15,6 +15,15 @@ fn main() {
     // as `CARGO_CFG_TARGET_OS`; branch on it so a cross build (for example
     // `cargo check --target x86_64-pc-windows-msvc` from macOS) picks the
     // target's bridge and link args (#308).
+    //
+    // `ETB_SKIP_NATIVE_BRIDGE` (any non-empty value) skips the bridge build and
+    // its link args. CI's rust-version job sets it to `cargo check` the
+    // macOS / Windows targets from Linux, where neither SDK nor a target C++
+    // toolchain exists; `cargo check` never links, so nothing else is needed.
+    println!("cargo:rerun-if-env-changed=ETB_SKIP_NATIVE_BRIDGE");
+    if std::env::var_os("ETB_SKIP_NATIVE_BRIDGE").is_some_and(|v| !v.is_empty()) {
+        return;
+    }
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("windows") => build_windows(&vendor_dir),
         Ok("macos") => build_macos(&vendor_dir),
