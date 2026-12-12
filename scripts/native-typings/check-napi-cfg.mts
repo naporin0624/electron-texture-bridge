@@ -303,8 +303,20 @@ const itemKeyword = (header: readonly Token[]): string | undefined => {
   const macro = words.findIndex((w, i) => isIdentStart(w[0] ?? "") && words[i + 1] === "!");
   const keywordIndex = words.findIndex((w) => KEYWORDS.has(w));
   if (macro >= 0 && (keywordIndex < 0 || keywordIndex > macro)) return "macro_rules";
+  if (isTypedBinding(words, keywordIndex)) return words[keywordIndex];
   if (words.includes("fn")) return "fn";
   return words[keywordIndex];
+};
+
+/**
+ * `const F: fn() -> u8 = …` / `static mut G: fn() = …`: a `:` follows the `const` / `static` before any `fn`, so the
+ * `fn` is part of the type. `const fn f()` / `const unsafe fn f()` have no `:` before their `fn`.
+ */
+const isTypedBinding = (words: readonly string[], keywordIndex: number): boolean => {
+  const keyword = words[keywordIndex];
+  if (keyword !== "const" && keyword !== "static") return false;
+  const fnIndex = words.indexOf("fn", keywordIndex);
+  return words.slice(keywordIndex, fnIndex < 0 ? undefined : fnIndex).includes(":");
 };
 
 /** The tokens before an item's body (`{`), its terminator (`;`) or its initializer (`=`). */
@@ -434,17 +446,23 @@ const appliedCfg = (applied: readonly (readonly Token[])[]): readonly Token[] | 
   return cfg?.slice(2, -1);
 };
 
+/** Whether `cfg(` appears anywhere in the tokens, nested `cfg_attr(…, cfg(…))` included. */
+const mentionsCfg = (tokens: readonly Token[]): boolean =>
+  tokens.some((t, i) => t.text === "cfg" && tokens[i + 1]?.text === "(");
+
 /**
- * Whether an attribute gates what it is on: a non-test `cfg(…)`, or a `cfg_attr(pred, cfg(c))` (present only when
- * `pred` is false or `c` holds) unless both `pred` and `c` are test-only.
+ * Whether an attribute gates what it is on: a non-test `cfg(…)`, or a `cfg_attr` that applies a `cfg(…)` at any
+ * depth (fails closed on nesting). Only the plain `cfg_attr(pred, cfg(c))` with both `pred` and `c` test-only passes.
  */
 const isGatingCfg = (attribute: Attribute): boolean => {
   const path = attributePath(attribute);
   if (path === "cfg") return !isTestOnly(attributeArguments(attribute));
   if (path !== "cfg_attr") return false;
   const [predicate = [], ...applied] = splitMembers(attributeArguments(attribute));
+  if (!applied.some(mentionsCfg)) return false;
   const cfg = appliedCfg(applied);
-  if (cfg === undefined) return false;
+  const flat = applied.every((tokens) => !mentionsCfg(tokens) || tokens[0]?.text === "cfg");
+  if (cfg === undefined || !flat) return true;
   return !(isTestOnly(predicate) && isTestOnly(cfg));
 };
 
@@ -500,9 +518,23 @@ type Scope = {
   readonly pathBase: string;
 };
 
-/** The fields of a tuple struct (`struct T(…);`): the tokens inside its first top-level `( … )`. */
+/** Index of the first `(` after `from` outside `<…>`, skipping over other groups, or -1. */
+const parenOutsideAngles = (tokens: readonly Token[], from: number, angles = 0): number => {
+  const token = tokens[from];
+  if (token === undefined) return -1;
+  if (token.text === "(" && angles === 0) return from;
+  if (OPENERS.has(token.text))
+    return parenOutsideAngles(tokens, closingIndex(tokens, from) + 1, angles);
+  return parenOutsideAngles(tokens, from + 1, angleDepth(angles, token, tokens[from - 1]));
+};
+
+/**
+ * The fields of a tuple struct (`struct T(…);`): the tokens inside the first `( … )` after `struct` outside its
+ * generics, so the `(` of `pub(crate)` / `pub(in crate)` is not taken for it.
+ */
 const tupleFields = (item: Item): readonly Token[] | undefined => {
-  const open = item.tokens.findIndex((t) => t.text === "(");
+  const keyword = item.tokens.findIndex((t) => t.text === "struct");
+  const open = keyword < 0 ? -1 : parenOutsideAngles(item.tokens, keyword + 1);
   if (open < 0) return undefined;
   return item.tokens.slice(open + 1, closingIndex(item.tokens, open));
 };

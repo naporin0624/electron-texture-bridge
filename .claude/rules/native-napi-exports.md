@@ -1,7 +1,7 @@
 ---
 paths:
-  - 'packages/native/src/**'
-  - 'scripts/native-typings/**'
+  - "packages/native/src/**"
+  - "scripts/native-typings/**"
 ---
 
 # `#[napi]` exports are never cfg-gated
@@ -9,7 +9,8 @@ paths:
 Every `#[napi]` export in `packages/native/src` must exist on every platform. That covers fns, structs, impls, methods, `#[napi(object)]` fields, `pub` fields of `#[napi]` classes (named or tuple fields) and `#[napi]` enum variants.
 
 So none of these may sit behind **any non-test cfg** — not only `target_os`, but also `debug_assertions`, `feature = "…"`, `unix` / `windows` and the like:
-- an `#[cfg(…)]` on the item itself, or a `#[cfg_attr(…, cfg(…))]` (it gates just like `cfg`);
+
+- an `#[cfg(…)]` on the item itself, or a `#[cfg_attr(…, cfg(…))]` at any nesting depth (it gates just like `cfg`);
 - an enclosing `#[cfg(…)]` / `#![cfg(…)]` (or `cfg_attr(…, cfg(…))`) `mod` or `impl`;
 - `#[cfg_attr(…, napi)]`;
 - a `mod x;` with `#[cfg_attr(…, path = "…")]`: both that file and the fallback (`x.rs`, `x/mod.rs` or `#[path]`) are only used on some cfgs.
@@ -41,6 +42,7 @@ pub fn syphon_only() {}
 ```
 
 The following are fine:
+
 - cfg inside function bodies;
 - cfg on private fields of a `#[napi]` class;
 - cfg on non-`#[napi]` items (type aliases, helpers, platform modules without `#[napi]` items);
@@ -53,6 +55,7 @@ Test-only cfgs (`test`, `not(test)`, `all(test, …)`) are allowed too, because 
 `pnpm lint` (so the Lint & Typecheck CI job) and the Native Typings CI job run `scripts/native-typings/check-napi-cfg.mts`. The pre-commit hook does not. It tokenizes `packages/native/src`, following `mod` declarations from `lib.rs` (`x.rs`, `x/mod.rs`, `#[path]`, `cfg_attr(…, path)`, and `mod b;` inside an inline `mod a { … }` under `a/`), and fails with `file:line` for every gated export.
 
 It fails closed when it cannot see the code:
+
 - a `mod x;` whose file it cannot resolve;
 - a file it cannot lex (unterminated string, raw string, char or block comment) or whose `(` / `[` / `{` do not balance;
 - an item it cannot classify: no known keyword (`fn`, `mod`, `impl`, `struct`, `const`, …) and not a macro, such as `foo { x }`;

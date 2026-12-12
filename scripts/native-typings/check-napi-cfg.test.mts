@@ -475,6 +475,39 @@ describe("checkNapiCfg closes the #278 bypasses", () => {
     expect(violations[0]?.message).toContain("`T.0`");
   });
 
+  it.each([["pub(crate)"], ["pub(in crate)"], ["pub(crate) struct T<U: Into<u8>>"]])(
+    "finds the tuple fields after `struct`, not the `(` of %s",
+    (vis) => {
+      const head = vis.includes("struct") ? vis : `${vis} struct T`;
+      const violations = check({
+        "src/lib.rs": ["#[napi]", `${head}(`, "  #[cfg(unix)] pub u32,", ");"].join("\n"),
+      });
+      expect(lines(violations)).toEqual(["src/lib.rs:3"]);
+      expect(violations[0]?.message).toContain("`T.0`");
+    },
+  );
+
+  it("treats a cfg nested in cfg_attr(…, cfg_attr(…, cfg(…))) as a gate", () => {
+    const violations = check({
+      "src/lib.rs": "#[cfg_attr(all(), cfg_attr(windows, cfg(any())))]\n#[napi]\npub fn f() {}",
+    });
+    expect(lines(violations)).toEqual(["src/lib.rs:2"]);
+  });
+
+  it.each([
+    ["const", "const F: fn() -> u8 = || { 1 };"],
+    ["static", "static F: fn(u8) -> bool = |x| { x > 0 };"],
+    ["static mut", "static mut G: fn() = || {};"],
+  ])("reads a %s with a fn-pointer type as that item, not as a fn", (_kind, item) => {
+    expect(check({ "src/lib.rs": [item, "#[napi]", "pub fn ok() {}"].join("\n") })).toEqual([]);
+  });
+
+  it("reports a fn-pointer const whose initialiser hides a #[napi] fn", () => {
+    const violations = check({ "src/lib.rs": "const _: fn() = { #[napi] fn inner() {} inner };" });
+    expect(lines(violations)).toEqual(["src/lib.rs:1"]);
+    expect(violations[0]?.message).toContain("initialiser");
+  });
+
   it("passes a #[napi] unit struct, which has no fields to inspect", () => {
     expect(check({ "src/lib.rs": "#[napi]\npub struct Unit;" })).toEqual([]);
   });
