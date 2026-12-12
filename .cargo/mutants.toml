@@ -37,3 +37,20 @@ exclude_globs = [
   "packages/native/src/*/ffi.rs",
   "packages/native/src/*/test_support.rs",
 ]
+
+# Equivalent mutants: each produces the same observable behaviour as the
+# original code (#241 / #242). Each pattern names its file, so the
+# same-named functions in `src/win/` stay in scope.
+exclude_re = [
+  # `destroy(self)` drops `self` at the end of its body either way.
+  'src/mac/mod\.rs:\d+:\d+: replace Sender::destroy with \(\)',
+  # The `1 | 2` arms return `Ok(None)`, which is what the `_` fallback
+  # returns too.
+  'src/mac/receiver\.rs:\d+:\d+: delete match arm 1 \| 2 in decode_iosurface_return',
+  'src/mac/receiver\.rs:\d+:\d+: delete match arm 1 \| 2 in decode_rgba_return',
+  # The cached width and height are both 0 (no frame yet) or both non-zero
+  # (`lastWidth` / `lastHeight` are set together), so `||` for `&&` and `>=`
+  # for one of the two `>` pick the same branch.
+  'src/mac/receiver\.rs:\d+:\d+: replace && with \|\| in Receiver::receive_rgba',
+  'src/mac/receiver\.rs:\d+:\d+: replace > with >= in Receiver::receive_rgba',
+]
