@@ -57,6 +57,89 @@ pub struct SharedTextureHandleInfo {
     pub format: u32,
 }
 
+/// Decode a return value of `spout_receiver_receive_rgba` into a Rust-shaped
+/// `Result`, copying the frame out of `buffer` on success. A free function so
+/// the code table is unit tested without a Spout sender (#327).
+///
+/// Return codes:
+/// - `0`  — frame received into `buffer` (`width x height`, RGBA)
+/// - `1`  — no new frame (poll again)
+/// - `2`  — dimensions changed (the next poll uses the updated size)
+/// - `-1` — not connected (sender disconnected or never appeared)
+/// - `-2` — the sender's texture is not 4 bytes per pixel RGBA / BGRA
+/// - `-3` — the sender's multisampled texture cannot be resolved
+/// - `-4` — a GPU resource the copy needs could not be created
+fn decode_rgba_return(
+    ret: i32,
+    buffer: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Option<(Vec<u8>, u32, u32)>, String> {
+    match ret {
+        0 => {
+            let actual_size = (width as usize) * (height as usize) * 4;
+            Ok(Some((buffer[..actual_size].to_vec(), width, height)))
+        }
+        1 | 2 => Ok(None),
+        -1 => Err(
+            "Shared texture receiver is not connected (sender disconnected or never appeared)"
+                .into(),
+        ),
+        -2 => Err(
+            "Spout sender's texture format cannot be read back as RGBA (only 8-bit RGBA / BGRA formats are supported)"
+                .into(),
+        ),
+        -3 => Err(
+            "Spout sender's texture is multisampled in a format that cannot be resolved for RGBA readback"
+                .into(),
+        ),
+        -4 => Err("Staging the Spout sender's texture for RGBA readback failed on the GPU".into()),
+        _ => Ok(None),
+    }
+}
+
+/// Decode a return value of `spout_receiver_receive_shared_texture` (#327).
+///
+/// Return codes mirror `receive_rgba`:
+/// - `0`  — frame received (`nt_handle` populated; null is an error)
+/// - `1`  — no new frame
+/// - `2`  — dimensions changed, poll again
+/// - `-1` — not connected (sender disconnected or never appeared)
+/// - `-2` — GPU op failed
+/// - `-3` — the sender's multisampled texture cannot be resolved
+fn decode_shared_texture_return(
+    ret: i32,
+    nt_handle: u64,
+    width: u32,
+    height: u32,
+    format: u32,
+) -> Result<Option<SharedTextureHandleInfo>, String> {
+    match ret {
+        0 => {
+            if nt_handle == 0 {
+                return Err("Spout returned success but shared NT handle is null".into());
+            }
+            Ok(Some(SharedTextureHandleInfo {
+                nt_handle,
+                width,
+                height,
+                format,
+            }))
+        }
+        1 | 2 => Ok(None),
+        -1 => Err(
+            "Shared texture receiver is not connected (sender disconnected or never appeared)"
+                .into(),
+        ),
+        -2 => Err("Spout shared-texture GPU operation failed".into()),
+        -3 => Err(
+            "Spout sender's texture is multisampled in a format that cannot be resolved into a shared texture"
+                .into(),
+        ),
+        _ => Ok(None),
+    }
+}
+
 unsafe impl Send for Receiver {}
 
 impl Receiver {
@@ -137,36 +220,7 @@ impl Receiver {
             )
         };
 
-        // C API return codes:
-        //  0 = frame received
-        //  1 = no new frame (poll again)
-        //  2 = dimensions changed (next poll will use updated size)
-        // -1 = not connected (sender disconnected or never appeared)
-        // -2 = the sender's texture is not 4 bytes per pixel RGBA / BGRA
-        // -3 = the sender's multisampled texture cannot be resolved
-        // -4 = a GPU resource the copy needs could not be created
-        match ret {
-            0 => {
-                let actual_size = (width as usize) * (height as usize) * 4;
-                let frame = self.buffer[..actual_size].to_vec();
-                Ok(Some((frame, width, height)))
-            }
-            1 | 2 => Ok(None),
-            -1 => Err(
-                "Shared texture receiver is not connected (sender disconnected or never appeared)"
-                    .into(),
-            ),
-            -2 => Err(
-                "Spout sender's texture format cannot be read back as RGBA (only 8-bit RGBA / BGRA formats are supported)"
-                    .into(),
-            ),
-            -3 => Err(
-                "Spout sender's texture is multisampled in a format that cannot be resolved for RGBA readback"
-                    .into(),
-            ),
-            -4 => Err("Staging the Spout sender's texture for RGBA readback failed on the GPU".into()),
-            _ => Ok(None),
-        }
+        decode_rgba_return(ret, &self.buffer, width, height)
     }
 
     /// Receive a frame as a GPU-shared NT-handle texture (zero CPU readback).
@@ -196,37 +250,7 @@ impl Receiver {
             )
         };
 
-        // Return codes mirror receive_rgba:
-        //  0 = frame received (nt_handle populated)
-        //  1 = no new frame
-        //  2 = dimensions changed, poll again
-        // -1 = not connected (sender disconnected or never appeared)
-        // -2 = GPU op failed
-        // -3 = the sender's multisampled texture cannot be resolved
-        match ret {
-            0 => {
-                if nt_handle.is_null() {
-                    return Err("Spout returned success but shared NT handle is null".into());
-                }
-                Ok(Some(SharedTextureHandleInfo {
-                    nt_handle: nt_handle as u64,
-                    width,
-                    height,
-                    format,
-                }))
-            }
-            1 | 2 => Ok(None),
-            -1 => Err(
-                "Shared texture receiver is not connected (sender disconnected or never appeared)"
-                    .into(),
-            ),
-            -2 => Err("Spout shared-texture GPU operation failed".into()),
-            -3 => Err(
-                "Spout sender's texture is multisampled in a format that cannot be resolved into a shared texture"
-                    .into(),
-            ),
-            _ => Ok(None),
-        }
+        decode_shared_texture_return(ret, nt_handle as u64, width, height, format)
     }
 
     pub fn is_connected(&self) -> bool {
@@ -277,6 +301,92 @@ pub fn list_senders_json() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- decode_rgba_return / decode_shared_texture_return: the code tables
+    // of spout_receiver_receive_rgba and spout_receiver_receive_shared_texture
+    // (#327). The negative codes need a sender that fails on the GPU, so they
+    // are pinned here rather than end to end.
+
+    #[test]
+    fn decode_rgba_return_code_0_copies_the_frame_out_of_the_buffer() {
+        let buffer: Vec<u8> = (0..200).collect();
+        let (pixels, w, h) = decode_rgba_return(0, &buffer, 3, 2)
+            .expect("ret=0 must not error")
+            .expect("ret=0 must yield Some");
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(pixels, buffer[..3 * 2 * 4].to_vec());
+    }
+
+    #[test]
+    fn decode_rgba_return_codes_1_2_and_unknown_return_none() {
+        for code in [1, 2, 99] {
+            assert!(
+                decode_rgba_return(code, &[0; 4], 1, 1).unwrap().is_none(),
+                "ret={code}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_rgba_return_negative_codes_name_their_failure() {
+        let cases = [
+            (-1, "not connected"),
+            (-2, "cannot be read back as RGBA"),
+            (-3, "cannot be resolved for RGBA readback"),
+            (-4, "failed on the GPU"),
+        ];
+        for (code, needle) in cases {
+            let err =
+                decode_rgba_return(code, &[0; 4], 1, 1).expect_err("negative code must be Err");
+            assert!(err.contains(needle), "ret={code}: {err}");
+        }
+    }
+
+    #[test]
+    fn decode_shared_texture_return_code_0_carries_the_handle_and_size() {
+        let info = decode_shared_texture_return(0, 0x1234, 64, 32, 87)
+            .expect("ret=0 must not error")
+            .expect("ret=0 must yield Some");
+        assert_eq!(
+            (info.nt_handle, info.width, info.height, info.format),
+            (0x1234, 64, 32, 87)
+        );
+    }
+
+    #[test]
+    fn decode_shared_texture_return_code_0_with_a_null_handle_is_an_error() {
+        let err = decode_shared_texture_return(0, 0, 64, 32, 87)
+            .err()
+            .expect("null handle must be Err");
+        assert!(err.contains("null"), "got: {err}");
+    }
+
+    #[test]
+    fn decode_shared_texture_return_codes_1_2_and_unknown_return_none() {
+        for code in [1, 2, 99] {
+            assert!(
+                decode_shared_texture_return(code, 0x1, 1, 1, 87)
+                    .unwrap()
+                    .is_none(),
+                "ret={code}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_shared_texture_return_negative_codes_name_their_failure() {
+        let cases = [
+            (-1, "not connected"),
+            (-2, "GPU operation failed"),
+            (-3, "cannot be resolved into a shared texture"),
+        ];
+        for (code, needle) in cases {
+            let err = decode_shared_texture_return(code, 0x1, 1, 1, 87)
+                .err()
+                .expect("negative code must be Err");
+            assert!(err.contains(needle), "ret={code}: {err}");
+        }
+    }
 
     // ---- spout_ring_pick_slot: pure slot picker for the push staging ring.
     // A slot is free when the last NT handle handed out for it no longer

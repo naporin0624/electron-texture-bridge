@@ -583,6 +583,41 @@ mod tests {
     }
 
     #[test]
+    fn dropping_a_receiver_destroys_the_native_receiver() {
+        // #322: `Drop for Receiver` must release the native receiver, not just
+        // the boxed callback the slot frees on its own.
+        let sender = Sender::new("etb-receiver-drop-test").expect("create Syphon sender");
+        let receiver = receiver_for(&sender);
+        let handle = receiver.native_handle().expect("live receiver handle");
+        let id = unsafe { ffi::syphon_debug_receiver_id(handle) };
+        assert_ne!(id, 0);
+        assert_eq!(unsafe { ffi::syphon_debug_receiver_id_is_live(id) }, 1);
+
+        drop(receiver);
+
+        assert_eq!(
+            unsafe { ffi::syphon_debug_receiver_id_is_live(id) },
+            0,
+            "drop destroys the native receiver"
+        );
+    }
+
+    #[test]
+    fn destroy_unregisters_the_native_receiver_once() {
+        let sender = Sender::new("etb-receiver-destroy-test").expect("create Syphon sender");
+        let mut receiver = receiver_for(&sender);
+        let id = unsafe { ffi::syphon_debug_receiver_id(receiver.native_handle().expect("live")) };
+
+        receiver.destroy();
+        assert_eq!(unsafe { ffi::syphon_debug_receiver_id_is_live(id) }, 0);
+        receiver.destroy(); // no-op, no double destroy
+        assert_eq!(
+            unsafe { ffi::syphon_debug_receiver_id(std::ptr::null_mut()) },
+            0
+        );
+    }
+
+    #[test]
     fn receiver_frees_its_callback_on_replace_and_destroy() {
         let sender = Sender::new("etb-receiver-slot-test").expect("create Syphon sender");
         let mut receiver = receiver_for(&sender);

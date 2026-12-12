@@ -135,8 +135,9 @@ jobs:
   # than the declared minimum would pass CI and make the field wrong (#294).
   # The crate does not type-check for Linux (its platform modules are macOS /
   # Windows only), so the library is cross-checked for those targets from
-  # ubuntu: build.rs only builds the Syphon/Spout bridges when the *host* is
-  # macOS/Windows, and `cargo check` never links, so neither SDK is needed.
+  # ubuntu. build.rs picks the bridge by the *target* OS (#308), so these steps
+  # set ETB_SKIP_NATIVE_BRIDGE to skip the Syphon/Spout build: `cargo check`
+  # never links, so neither SDK nor a target C++ toolchain is needed.
   # Only `--lib`: the dev-dependency criterion pulls in `alloca`, whose build
   # script compiles C for the target and cannot cross-compile from Linux. Tests
   # and benches are checked with rust-version natively in platform-smoke.
@@ -198,12 +199,14 @@ jobs:
         if: steps.paths.outputs.changed == 'true'
         env:
           MSRV: ${{ steps.msrv.outputs.version }}
+          ETB_SKIP_NATIVE_BRIDGE: "1"
         run: cargo "+$MSRV" check --locked --lib --manifest-path packages/native/Cargo.toml --target aarch64-apple-darwin
 
       - name: Check with rust-version (Windows target)
         if: steps.paths.outputs.changed == 'true'
         env:
           MSRV: ${{ steps.msrv.outputs.version }}
+          ETB_SKIP_NATIVE_BRIDGE: "1"
         run: cargo "+$MSRV" check --locked --lib --manifest-path packages/native/Cargo.toml --target x86_64-pc-windows-msvc
 
   check:

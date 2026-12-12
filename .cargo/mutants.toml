@@ -39,8 +39,9 @@ exclude_globs = [
 ]
 
 # Equivalent mutants: each produces the same observable behaviour as the
-# original code (#241 / #242). Each pattern names its file, so the
-# same-named functions in `src/win/` stay in scope.
+# original code (mac: #241 / #242, lib.rs: #318, win: #326 / #327). Each
+# pattern names its file, so a same-named function on the other platform
+# stays in scope.
 exclude_re = [
   # `destroy(self)` drops `self` at the end of its body either way.
   'src/mac/mod\.rs:\d+:\d+: replace Sender::destroy with \(\)',
@@ -53,4 +54,31 @@ exclude_re = [
   # for one of the two `>` pick the same branch.
   'src/mac/receiver\.rs:\d+:\d+: replace && with \|\| in Receiver::receive_rgba',
   'src/mac/receiver\.rs:\d+:\d+: replace > with >= in Receiver::receive_rgba',
+  # src/lib.rs is covered on macOS by tests/addon.rs, which loads the built
+  # addon in Electron (needs `pnpm install`); run it with
+  # `-f 'packages/native/src/lib.rs'` as above.
+  # `NativeSender::destroy(self)` is `drop(self)` on macOS and Windows, and the
+  # mutant drops `self` at the end of its body too.
+  'src/lib\.rs:\d+:\d+: replace <impl sender_phase::Destroyable for NativeSender>::destroy with \(\)',
+  # The only caller is `receiver_phase::shut_down_receiver`, which owns the
+  # receiver and drops it on return; `Drop` for the macOS and Windows
+  # `Receiver` calls `destroy()`, so the native receiver is destroyed anyway.
+  'src/lib\.rs:\d+:\d+: replace <impl PushSource for NativeReceiver>::destroy with \(\)',
+  # These two cover for each other, and cargo-mutants removes one at a time.
+  # Without `TextureReceiver::drop`, dropping the fields destroys the native
+  # receiver (its `Drop`) and then shuts the subscription down
+  # (`PushSubscription::drop`). Without `PushSubscription::drop`, every
+  # subscription is shut down by the Retire / Discard / Shutdown effect, or by
+  # `TextureReceiver::drop` dispatching `Stop`, before it is dropped.
+  'src/lib\.rs:\d+:\d+: replace <impl Drop for TextureReceiver>::drop with \(\)',
+  'src/lib\.rs:\d+:\d+: replace <impl Drop for PushSubscription>::drop with \(\)',
+  # ---- src/win/
+  # `destroy(self)` drops `self` at the end of its body either way.
+  'src/win/mod\.rs:\d+:\d+: replace Sender::destroy with \(\)',
+  # `spout_bridge_resize` returns 0 for every non-null handle (Spout resizes
+  # on the next send), and a `Sender` never holds a null one.
+  'src/win/mod\.rs:\d+:\d+: replace Sender::resize -> Result<\(\), String> with Ok\(\(\)\)',
+  # The `1 | 2` arms return `Ok(None)`, as the `_` fallback does.
+  'src/win/receiver\.rs:\d+:\d+: delete match arm 1 \| 2 in decode_rgba_return',
+  'src/win/receiver\.rs:\d+:\d+: delete match arm 1 \| 2 in decode_shared_texture_return',
 ]

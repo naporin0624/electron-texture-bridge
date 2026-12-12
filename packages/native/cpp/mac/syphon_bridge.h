@@ -125,6 +125,11 @@ void     syphon_receiver_destroy(SyphonReceiverHandle handle);
 // run loop, which cargo test does not run).
 SyphonReceiverHandle syphon_debug_receiver_create_for_server(SyphonBridgeHandle sender);
 
+// Test support (#322): a never-reused id for a live receiver (0 for null),
+// and whether the receiver with that id has not been destroyed yet (1 / 0).
+uint64_t syphon_debug_receiver_id(SyphonReceiverHandle handle);
+int syphon_debug_receiver_id_is_live(uint64_t id);
+
 // Returns 1 if the server has output a new frame, 0 otherwise.
 int      syphon_receiver_has_new_frame(SyphonReceiverHandle handle);
 

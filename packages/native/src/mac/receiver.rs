@@ -183,6 +183,12 @@ impl Receiver {
         })
     }
 
+    /// The native handle while live (tests only).
+    #[cfg(test)]
+    pub(super) fn native_handle(&self) -> Option<ffi::SyphonReceiverHandle> {
+        self.slot.handle()
+    }
+
     pub fn destroy(&mut self) {
         // Destroy flips the bridge into shutdown under its callback mutex
         // and waits for in-flight staging, so once it returns no
