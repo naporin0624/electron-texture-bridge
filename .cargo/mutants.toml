@@ -38,23 +38,37 @@ exclude_globs = [
   "packages/native/src/*/test_support.rs",
 ]
 
-# Equivalent mutants in src/lib.rs (#318). lib.rs is covered on macOS by
-# tests/addon.rs, which loads the built addon in Electron (needs `pnpm
-# install`); run it with `-f 'packages/native/src/lib.rs'` as above.
+# Equivalent mutants: each produces the same observable behaviour as the
+# original code (#241 / #242 / #318). Each pattern names its file, so the
+# same-named functions in `src/win/` stay in scope.
 exclude_re = [
+  # `destroy(self)` drops `self` at the end of its body either way.
+  'src/mac/mod\.rs:\d+:\d+: replace Sender::destroy with \(\)',
+  # The `1 | 2` arms return `Ok(None)`, which is what the `_` fallback
+  # returns too.
+  'src/mac/receiver\.rs:\d+:\d+: delete match arm 1 \| 2 in decode_iosurface_return',
+  'src/mac/receiver\.rs:\d+:\d+: delete match arm 1 \| 2 in decode_rgba_return',
+  # The cached width and height are both 0 (no frame yet) or both non-zero
+  # (`lastWidth` / `lastHeight` are set together), so `||` for `&&` and `>=`
+  # for one of the two `>` pick the same branch.
+  'src/mac/receiver\.rs:\d+:\d+: replace && with \|\| in Receiver::receive_rgba',
+  'src/mac/receiver\.rs:\d+:\d+: replace > with >= in Receiver::receive_rgba',
+  # src/lib.rs is covered on macOS by tests/addon.rs, which loads the built
+  # addon in Electron (needs `pnpm install`); run it with
+  # `-f 'packages/native/src/lib.rs'` as above.
   # `NativeSender::destroy(self)` is `drop(self)` on macOS and Windows, and the
   # mutant drops `self` at the end of its body too.
-  'replace <impl sender_phase::Destroyable for NativeSender>::destroy with \(\)',
+  'src/lib\.rs:\d+:\d+: replace <impl sender_phase::Destroyable for NativeSender>::destroy with \(\)',
   # The only caller is `receiver_phase::shut_down_receiver`, which owns the
   # receiver and drops it on return; `Drop` for the macOS and Windows
   # `Receiver` calls `destroy()`, so the native receiver is destroyed anyway.
-  'replace <impl PushSource for NativeReceiver>::destroy with \(\)',
+  'src/lib\.rs:\d+:\d+: replace <impl PushSource for NativeReceiver>::destroy with \(\)',
   # These two cover for each other, and cargo-mutants removes one at a time.
   # Without `TextureReceiver::drop`, dropping the fields destroys the native
   # receiver (its `Drop`) and then shuts the subscription down
   # (`PushSubscription::drop`). Without `PushSubscription::drop`, every
   # subscription is shut down by the Retire / Discard / Shutdown effect, or by
   # `TextureReceiver::drop` dispatching `Stop`, before it is dropped.
-  'replace <impl Drop for TextureReceiver>::drop with \(\)',
-  'replace <impl Drop for PushSubscription>::drop with \(\)',
+  'src/lib\.rs:\d+:\d+: replace <impl Drop for TextureReceiver>::drop with \(\)',
+  'src/lib\.rs:\d+:\d+: replace <impl Drop for PushSubscription>::drop with \(\)',
 ]
