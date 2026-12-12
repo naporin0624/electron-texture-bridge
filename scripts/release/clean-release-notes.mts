@@ -12,6 +12,9 @@
 // matched by --to-features from "Bug Fixes" to "Features". The CHANGELOG.md files on the
 // release branch are not touched.
 
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
 export type CleanOptions = {
   /** Substrings of entry messages to move from "Bug Fixes" to "Features". */
   readonly toFeatures: readonly string[];
@@ -180,11 +183,48 @@ const readStdin = async (): Promise<string> => {
   return Buffer.concat(parts).toString("utf8");
 };
 
-const main = async (): Promise<void> => {
-  const input = await readStdin();
-  process.stdout.write(cleanReleaseNotes(input, parseArgs(process.argv.slice(2))));
+/**
+ * Why the output must not reach `gh pr edit --body-file -`, or undefined when it may.
+ * An empty or component-less body would wipe the release PR's description.
+ */
+export const refusalOf = (input: string, output: string): string | undefined => {
+  if (input.trim() === "") return "the input is empty; refusing to print an empty body";
+  if (!output.includes("<details")) {
+    return "the output has no <details> component section; refusing to print it";
+  }
+  return undefined;
 };
 
-if (import.meta.url === `file://${process.argv[1] ?? ""}`) {
+const realPathOr = (path: string, resolve: (path: string) => string): string => {
+  try {
+    return resolve(path);
+  } catch {
+    return path;
+  }
+};
+
+/**
+ * True when `argvPath` is the script whose module URL is `moduleURL`. The module URL is the
+ * real path (macOS `/var` is `/private/var`), so the argv path is resolved before comparing.
+ */
+export const isEntryPoint = (
+  moduleURL: string,
+  argvPath: string | undefined,
+  resolve: (path: string) => string = realpathSync,
+): boolean =>
+  argvPath !== undefined && moduleURL === pathToFileURL(realPathOr(argvPath, resolve)).href;
+
+const main = async (): Promise<void> => {
+  const input = await readStdin();
+  const output = cleanReleaseNotes(input, parseArgs(process.argv.slice(2)));
+  const refusal = refusalOf(input, output);
+  if (refusal !== undefined) {
+    process.stderr.write(`clean-release-notes: ${refusal}\n`);
+    process.exit(1);
+  }
+  process.stdout.write(output);
+};
+
+if (isEntryPoint(import.meta.url, process.argv[1])) {
   await main();
 }

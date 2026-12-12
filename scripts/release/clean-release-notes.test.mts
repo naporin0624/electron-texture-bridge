@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { cleanReleaseNotes } from "./clean-release-notes.mts";
+import { pathToFileURL } from "node:url";
+
+import { cleanReleaseNotes, isEntryPoint, refusalOf } from "./clean-release-notes.mts";
 
 const entry = (text: string, sha: string, closes = ""): string =>
   `* ${text} ([${sha}](https://example.test/commit/${sha}))${closes}`;
@@ -109,5 +111,51 @@ describe("cleanReleaseNotes", () => {
     const once = cleanReleaseNotes(body, { toFeatures: ["report dropped push frames"] });
 
     expect(cleanReleaseNotes(once, { toFeatures: ["report dropped push frames"] })).toBe(once);
+  });
+});
+
+describe("refusalOf", () => {
+  it("refuses an empty input", () => {
+    expect(refusalOf("", "")).toMatch(/empty/);
+    expect(refusalOf(" \n", "<details>")).toMatch(/empty/);
+  });
+
+  it("refuses an output without a <details> component section", () => {
+    expect(refusalOf("some text", "some text")).toMatch(/<details>/);
+  });
+
+  it("accepts a cleaned release body", () => {
+    expect(refusalOf(body, cleanReleaseNotes(body, { toFeatures: [] }))).toBeUndefined();
+  });
+});
+
+describe("isEntryPoint", () => {
+  it.each(["/repo/scripts/clean.mts", "/My Repo/スクリプト/clean.mts"])(
+    "matches the module URL of %s, spaces and non-ASCII included",
+    (path) => {
+      expect(isEntryPoint(pathToFileURL(path).href, path, (p) => p)).toBe(true);
+    },
+  );
+
+  it("resolves a symlinked argv path before comparing", () => {
+    const real = "/private/var/T/sp ace/clean.mts";
+
+    expect(isEntryPoint(pathToFileURL(real).href, "/var/T/sp ace/clean.mts", () => real)).toBe(
+      true,
+    );
+  });
+
+  it("falls back to the argv path when it cannot be resolved", () => {
+    const path = "/missing/clean.mts";
+    const fail = (): string => {
+      throw new Error("ENOENT");
+    };
+
+    expect(isEntryPoint(pathToFileURL(path).href, path, fail)).toBe(true);
+  });
+
+  it("does not match another file or a missing argv path", () => {
+    expect(isEntryPoint(pathToFileURL("/a/clean.mts").href, "/a/other.mts", (p) => p)).toBe(false);
+    expect(isEntryPoint(pathToFileURL("/a/clean.mts").href, undefined)).toBe(false);
   });
 });
