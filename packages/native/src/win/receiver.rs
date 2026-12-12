@@ -161,6 +161,12 @@ impl Receiver {
         &self.sender_name
     }
 
+    /// The native handle while live (tests only).
+    #[cfg(test)]
+    pub(super) fn native_handle(&self) -> Option<ffi::SpoutReceiverHandle> {
+        self.slot.handle()
+    }
+
     pub fn destroy(&mut self) {
         // Destroy signals the push worker and joins it before releasing
         // anything, so once it returns no trampoline call can be running
