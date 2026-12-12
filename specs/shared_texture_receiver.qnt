@@ -44,9 +44,10 @@
 //   (ii)  a primary send in flight at the trip settles "delivered": the
 //         `delivered` row out of Tripped goes to Idle with the count at 0
 //         (witness `deliveryNeverLeavesTripped`, violated by design).
-//   (iii) a late failed primary send is counted in Idle and Tripped and can
-//         trip again (Idle -> Tripped, or Tripped again): #287,
-//         `noTripWhileStopped`.
+//   (iii) a late failed primary send in Idle or Tripped is reported but not
+//         counted, so a stopped receiver never trips (again): #287,
+//         `noTripWhileStopped` (`bugCountWhileStopped` is the code before
+//         the fix).
 // MAX_ERRORS is 3 here (MAX_CONSECUTIVE_TICK_ERRORS is 10 in the code): the
 // count only sets how long a run takes, not which orders are possible.
 //
@@ -71,9 +72,7 @@
 //   breakerStopsAtThreshold       | holds   | bugNoBreaker
 //   errorsCountConsecutiveFailures| holds   | bugNoResetOnDelivery, bugUncountedRejection
 //   tripAnnounced                 | holds   | bugSilentTrip
-//   noTripWhileStopped            | FAILS on purpose until #287 (a late failed
-//                                 | primary send on a stopped receiver is counted
-//                                 | and re-trips the breaker)
+//   noTripWhileStopped            | holds   | bugCountWhileStopped (#287)
 //   deliveryNeverLeavesTripped    | FAILS by design (reachability witness for (ii))
 //
 // 30000 samples are enough for the fan-out invariants: with the hand-off
@@ -84,7 +83,7 @@
 // Holds (expect "[ok] No violation found"):
 //   for inv in framesInOrder noSendAfterDispose noLeakAfterDispose noLeakWhenStopped removedSlotHasNoPending \
 //     noStrandedQueue fieldsFormOnePhase slotsFormOnePhase trippedPhaseHasTrip noReceiveWhileStopped \
-//     breakerStopsAtThreshold errorsCountConsecutiveFailures tripAnnounced; do
+//     breakerStopsAtThreshold errorsCountConsecutiveFailures tripAnnounced noTripWhileStopped; do
 //     pnpm exec quint run specs/shared_texture_receiver.qnt --main=correct \
 //       --invariant=$inv --max-steps=12 --max-samples=30000 --seed=1; done
 //
@@ -102,13 +101,11 @@
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugNoResetOnDelivery --invariant=errorsCountConsecutiveFailures --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugUncountedRejection --invariant=errorsCountConsecutiveFailures --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugSilentTrip --invariant=tripAnnounced --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/shared_texture_receiver.qnt --main=bugCountWhileStopped --invariant=noTripWhileStopped --max-steps=12 --max-samples=30000 --seed=1
 //
 // Violated on `correct` by design (reachability witness, permanent):
 //   pnpm exec quint run specs/shared_texture_receiver.qnt --main=correct --invariant=deliveryNeverLeavesTripped --max-steps=12 --max-samples=30000 --seed=1
-//
-// Violated on `correct` while #287 is open (the spec models the current code;
-// when #287 is fixed, change countFailure / sendSettled so it holds):
-//   pnpm exec quint run specs/shared_texture_receiver.qnt --main=correct --invariant=noTripWhileStopped --max-steps=12 --max-samples=30000 --seed=1
+
 module shared_texture_receiver {
   // _countTickError stops the receiver at the threshold. Correct: true.
   const BREAKER: bool
@@ -131,6 +128,9 @@ module shared_texture_receiver {
   // "tick" only polls in Polling (a stale tick elsewhere is a no-op row).
   // Correct: true.
   const TICK_ONLY_WHILE_POLLING: bool
+  // A late "failed" primary send is counted only while the receiver runs;
+  // in Idle / Tripped it is reported but not counted (#287). Correct: true.
+  const COUNT_ONLY_WHILE_RUNNING: bool
 
   pure val SLOTS = Set("P", "F")
   pure val NONE = 0
@@ -418,9 +418,10 @@ module shared_texture_receiver {
   // sendSharedTexture for `slot` settles: release the import, consume the
   // outcome ("delivered" / "failed" are no-op rows once Disposed), then event
   // "send-settled". "delivered" resets the count (and leaves Tripped for
-  // Idle, transition (ii)); a failed primary send is counted in every phase
-  // but Disposed (#287, transition (iii)); a failed forward send and a
-  // "skipped" send do neither.
+  // Idle, transition (ii)); a failed primary send is counted only while
+  // running, and in Idle / Tripped it is reported without counting (#287,
+  // transition (iii)); a failed forward send and a "skipped" send do
+  // neither.
   action sendSettled(slot: str): bool = all {
     s.inFlight.get(slot) != NONE,
     nondet outcome = Set("delivered", "failed", "skipped").oneOf()
@@ -431,7 +432,9 @@ module shared_texture_receiver {
       if (released.disposed) released
       else if (outcome == "delivered")
         { ...released, errors: if (RESET_ON_DELIVERY) 0 else released.errors, streak: 0 }
-      else if (outcome == "failed" and slot == "P") countFailure(released)
+      else if (outcome == "failed" and slot == "P")
+        if (released.started or not(COUNT_ONLY_WHILE_RUNNING)) countFailure(released)
+        else released
       else released
     s' = if (settled.disposed) settled else handOff(settled, slot, importOk),
   }
@@ -535,50 +538,54 @@ module shared_texture_receiver {
   val tripAnnounced: bool = s.announced == s.trips
 
   // The breaker only trips a running receiver: a stopped one never
-  // announces ReceiverStoppedError. Fails on purpose until #287.
+  // announces ReceiverStoppedError (#287).
   val noTripWhileStopped: bool = not(s.trippedWhileStopped)
 }
 
 module correct {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true, COUNT_ONLY_WHILE_RUNNING = true).*
 }
 
 module bugStopKeepsTimer {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = false, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = false, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true, COUNT_ONLY_WHILE_RUNNING = true).*
 }
 
 module bugNoFallback {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = false, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = false, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true, COUNT_ONLY_WHILE_RUNNING = true).*
 }
 
 module bugTickIgnoresBusy {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = false, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = false, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true, COUNT_ONLY_WHILE_RUNNING = true).*
 }
 
 module bugNoBreaker {
-  import shared_texture_receiver(BREAKER = false, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
+  import shared_texture_receiver(BREAKER = false, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true, COUNT_ONLY_WHILE_RUNNING = true).*
 }
 
 module bugNoResetOnDelivery {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = false, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = false, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true, COUNT_ONLY_WHILE_RUNNING = true).*
 }
 
 module bugUncountedRejection {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = false, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = false, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true, COUNT_ONLY_WHILE_RUNNING = true).*
 }
 
 module bugSilentTrip {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = false, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = false, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true, COUNT_ONLY_WHILE_RUNNING = true).*
 }
 
 module bugStopKeepsSlotQueue {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = false, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = false, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true, COUNT_ONLY_WHILE_RUNNING = true).*
 }
 
 module bugNoHandOff {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = false, TICK_ONLY_WHILE_POLLING = true).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = false, TICK_ONLY_WHILE_POLLING = true, COUNT_ONLY_WHILE_RUNNING = true).*
 }
 
 module bugStaleTick {
-  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = false, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = false).*
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = false, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = false, COUNT_ONLY_WHILE_RUNNING = true).*
+}
+
+module bugCountWhileStopped {
+  import shared_texture_receiver(BREAKER = true, ANNOUNCE_STOP = true, RESET_ON_DELIVERY = true, COUNT_REJECTIONS = true, FALLBACK_TO_POLL = true, STOP_CLEARS_TIMER = true, TICK_SKIPS_WHEN_BUSY = true, STOP_DROPS_SLOT_QUEUES = true, HAND_OFF_QUEUED = true, TICK_ONLY_WHILE_POLLING = true, COUNT_ONLY_WHILE_RUNNING = false).*
 }

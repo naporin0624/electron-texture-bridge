@@ -301,7 +301,7 @@ interface SharedTextureReceiverBridge {
 }
 ```
 
-`dispose()` は終端かつ冪等です。`"error"` イベントが 10 回連続すると、ブリッジは自動的に停止し（サーキットブレーカー）、シャットダウン理由を説明する最終エラーを 1 回発火します。
+`dispose()` は終端かつ冪等です。`"error"` イベントが 10 回連続すると、ブリッジは自動的に停止し（サーキットブレーカー）、シャットダウン理由を説明する最終エラーを 1 回発火します。サーキットブレーカーが数えるのは、ブリッジが動いている間だけです。止まった時点（`stop()` でもブレーカーでも）で primary の `target` への送信がまだ終わっておらず、あとで失敗した場合、その失敗は `"error"` には届きますが数えません。そのため、止まっているブリッジが最終エラーを（もう一度）発火することはありません。
 
 push モードでは、native の receiver が届けずに捨てたフレームも `"error"` に `FrameReceiveError` として届き、サーキットブレーカーにも数えます。poll モードで `receiveSharedTexture()` が失敗したときと同じ扱いです。捨てる理由は、sender のピクセルフォーマットを Electron が import できない、Spout の multisample テクスチャを GPU が resolve できない、GPU でのコピーが失敗した、のいずれかです。通知はフレームごとではなく状態が変わったときだけです。最初に捨てたとき、理由が変わったとき、フレームがまた届いたあとで最初に捨てたときに 1 回ずつ届きます。native のエラーは `cause` に入り、その `code` は `"UNSUPPORTED_PIXEL_FORMAT"`、`"UNRESOLVABLE_MULTISAMPLE"`、`"COPY_FAILED"` のどれかです。フレーム（と `"fps"`）がまた届けば回復です。同じ理由でフレームを捨て続ける sender は 1 回だけ通知され、サーキットブレーカーは作動しません。native のレベルでは `TextureReceiver.onSharedTexture(callback, onError)` です。
 
