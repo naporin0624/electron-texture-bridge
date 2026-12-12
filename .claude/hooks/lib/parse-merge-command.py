@@ -3,7 +3,8 @@
 Prints JSON: {"count": <number of `gh pr merge` invocations>,
               "target": <first positional argument or null>,
               "repo": <--repo/-R value or null>,
-              "cd_before": <true when a `cd` runs before the merge>}
+              "prefixed": <true when anything precedes `gh` in its simple
+                           command, e.g. `GH_REPO=x gh pr merge`, `env gh ...`>}
 Tokens come from shlex with shell punctuation split off, so quoted text
 (`--subject "release 400"`, `echo "gh pr merge"`) is never read as an argument.
 """
@@ -16,23 +17,27 @@ VALUE_FLAGS = {
     "-t", "--subject", "-b", "--body", "-F", "--body-file",
     "-A", "--author-email", "--match-head-commit", "-R", "--repo",
 }
-SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", ";;", "|&", "\n"}
+SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", ";;", "|&"}
+
+
+def tokenize(command):
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
+    lexer.whitespace_split = True
+    return list(lexer)
 
 
 def parse(command):
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
-    lexer.whitespace_split = True
-    tokens = list(lexer)
-    result = {"count": 0, "target": None, "repo": None, "cd_before": False}
-    seen_cd = False
+    tokens = tokenize(command)
+    result = {"count": 0, "target": None, "repo": None, "prefixed": False}
+    segment_start = 0
     i = 0
     while i < len(tokens):
-        if tokens[i] == "cd":
-            seen_cd = True
-        if tokens[i : i + 3] == ["gh", "pr", "merge"]:
+        if tokens[i] in SEPARATORS:
+            segment_start = i + 1
+        elif tokens[i : i + 3] == ["gh", "pr", "merge"]:
             result["count"] += 1
             if result["count"] == 1:
-                result["cd_before"] = seen_cd
+                result["prefixed"] = i > segment_start
                 read_args(tokens[i + 3 :], result)
             i += 3
             continue

@@ -9,7 +9,8 @@
             "if": "Bash(gh pr merge*)",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/merge-gate.sh\"",
             "timeout": 30,
-            "statusMessage": "merge の条件（review: ready / platform-smoke）を確認中..."
+            "statusMessage": "merge の条件（review: ready / platform-smoke）を確認中...",
+            "onFailure": "block"
           }
         ]
       }
