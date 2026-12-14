@@ -563,10 +563,12 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
       case "remove-listeners":
         this.removeAllListeners();
         return;
+      // mutator-disable: exhaustive never default; receiver and slot effects, frame routes, send results and target slots are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
       default: {
         const _exhaustive: never = effect;
         throw new Error(`unhandled receiver effect: ${JSON.stringify(_exhaustive)}`);
       }
+      // mutator-enable
     }
   }
 
@@ -582,10 +584,12 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
         case "release":
           effect.shared.release();
           break;
+        // mutator-disable: exhaustive never default; receiver and slot effects, frame routes, send results and target slots are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
         default: {
           const _exhaustive: never = effect;
           throw new Error(`unhandled slot effect: ${JSON.stringify(_exhaustive)}`);
         }
+        // mutator-enable
       }
     }
   }
@@ -621,10 +625,12 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
       case "poll":
         this._createTimer();
         return;
+      // mutator-disable: exhaustive never default; mode is public input, but createSharedTextureReceiver throws a TypeError for anything other than push / poll before this class is built (tested), and TS rejects a missing case
       default: {
         const _exhaustive: never = this.mode;
         throw new Error(`unhandled receive mode: ${JSON.stringify(_exhaustive)}`);
       }
+      // mutator-enable
     }
   }
 
@@ -752,10 +758,12 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
       case "fan-out":
         this._fanOut(route.shared, route.live);
         return;
+      // mutator-disable: exhaustive never default; receiver and slot effects, frame routes, send results and target slots are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
       default: {
         const _exhaustive: never = route;
         throw new Error(`unhandled frame route: ${JSON.stringify(_exhaustive)}`);
       }
+      // mutator-enable
     }
   }
 
@@ -837,10 +845,12 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
             // toward nor resets the breaker, and does not tick FPS.
             if (slot.kind === "forward") this._settleForward(slot, { reason: "target-destroyed" });
             return;
+          // mutator-disable: exhaustive never default; receiver and slot effects, frame routes, send results and target slots are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
           default: {
             const _exhaustive: never = result;
             throw new Error(`unhandled send result: ${JSON.stringify(_exhaustive)}`);
           }
+          // mutator-enable
         }
       },
       (error) => {
@@ -851,10 +861,12 @@ class SharedTextureReceiverBridgeImpl extends EventEmitter implements SharedText
           case "forward":
             this._settleForward(slot, { reason: "send-failed", cause: error });
             return;
+          // mutator-disable: exhaustive never default; receiver and slot effects, frame routes, send results and target slots are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
           default: {
             const _exhaustive: never = slot;
             throw new Error(`unhandled slot: ${JSON.stringify(_exhaustive)}`);
           }
+          // mutator-enable
         }
       },
     );

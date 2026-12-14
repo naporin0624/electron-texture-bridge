@@ -153,10 +153,12 @@ class TextureReceiverBridgeImpl extends EventEmitter implements TextureReceiverB
       case "remove-listeners":
         this.removeAllListeners();
         return;
+      // mutator-disable: exhaustive never default; ReceiverEffect is built only by the reducer in receiver-lifecycle.ts, never from public input, and TS rejects a missing case
       default: {
         const _exhaustive: never = effect;
         throw new Error(`unhandled receiver effect: ${JSON.stringify(_exhaustive)}`);
       }
+      // mutator-enable
     }
   }
 

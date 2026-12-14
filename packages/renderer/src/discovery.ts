@@ -74,10 +74,12 @@ export class SenderDiscovery extends EventEmitter {
       case "remove-all-listeners":
         this.removeAllListeners();
         return;
+      // mutator-disable: exhaustive never default; DiscoveryEffect is built only by the reducer in discovery-phase.ts; public methods map to fixed event kinds, and TS rejects a missing case
       default: {
         const _exhaustive: never = effect;
         throw new Error(`unhandled discovery effect: ${JSON.stringify(_exhaustive)}`);
       }
+      // mutator-enable
     }
   }
 

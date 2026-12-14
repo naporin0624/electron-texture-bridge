@@ -97,10 +97,12 @@ const runRouterEffect = (effect: RouterEffect): Result<void, Error> => {
       return safeDispose(effect.plugin);
     case "refuse-connect":
       return err(new FrameSourceRouterDisposedError(effect.ref));
+    // mutator-disable: exhaustive never default; RouterEffect is built only by reduceRouter in router-lifecycle.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = effect;
       throw new Error(`unhandled router effect: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
