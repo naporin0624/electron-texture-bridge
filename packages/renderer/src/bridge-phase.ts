@@ -183,10 +183,12 @@ const tapBounds = (tap: PreviewTap): PreviewBounds | null => {
     case "applied":
     case "polling":
       return tap.bounds;
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = tap;
       throw new Error(`unhandled preview tap: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -198,10 +200,12 @@ const cancelTimer = (tap: PreviewTap): readonly BridgeEffect[] => {
       return NONE;
     case "polling":
       return [{ kind: "cancel-poll", timer: tap.timer }];
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = tap;
       throw new Error(`unhandled preview tap: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -224,10 +228,12 @@ const armPoll = (live: LiveBridge, config: BridgeConfig): BridgeStep => {
     case "off":
     case "polling":
       return stay(live);
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = live.tap;
       throw new Error(`unhandled preview tap: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -291,10 +297,12 @@ const senderCreated = (
     }
     case "rollback":
       return { next, effects: [...reinstall, { kind: "throw", error: attempt.cause }] };
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = attempt;
       throw new Error(`unhandled sender attempt: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -327,10 +335,12 @@ const senderFailed = (live: LiveBridge, error: unknown, attempt: SenderAttempt):
         effects: [...disposed.effects, { kind: "throw", error: aggregate }],
       };
     }
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = attempt;
       throw new Error(`unhandled sender attempt: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -353,10 +363,12 @@ const tapInstalled = (tap: PreviewTap, bounds: PreviewBounds): PreviewTap => {
       return { kind: "applied", bounds };
     case "polling":
       return { kind: "polling", bounds, timer: tap.timer };
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = tap;
       throw new Error(`unhandled preview tap: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -371,10 +383,12 @@ const pollArmed = (live: LiveBridge, timer: PollTimer): BridgeStep => {
     case "polling":
       // Nothing to poll for (or a timer is already armed): drop the new one.
       return { next: live, effects: [{ kind: "cancel-poll", timer }] };
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = live.tap;
       throw new Error(`unhandled preview tap: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -389,10 +403,12 @@ const pollDue = (live: LiveBridge): BridgeStep => {
     case "applied":
       // The timer was cancelled with the tap; a late fire has nothing to poll.
       return stay(live);
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = live.tap;
       throw new Error(`unhandled preview tap: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -416,10 +432,12 @@ const register = (live: LiveBridge, request: ForwardRequest, targetAlive: boolea
         ],
       };
     }
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = request;
       throw new Error(`unhandled forward request: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -499,10 +517,12 @@ const reduceLive = (live: LiveBridge, event: BridgeEvent, config: BridgeConfig):
       return register(live, event.request, event.targetAlive);
     case "dispose":
       return disposeLive(live);
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled bridge event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -541,10 +561,12 @@ const reduceDisposed = (phase: BridgePhase, event: BridgeEvent): BridgeStep => {
     case "close-preview":
     case "dispose":
       return stay(phase);
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled bridge event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -558,10 +580,12 @@ export const reduceBridge = (
       return reduceLive(phase, event, config);
     case "disposed":
       return reduceDisposed(phase, event);
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = phase;
       throw new Error(`unhandled bridge phase: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 

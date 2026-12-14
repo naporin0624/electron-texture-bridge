@@ -284,10 +284,12 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
         return this.phase.previewManager;
       case "disposed":
         return null;
+      // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
       default: {
         const _exhaustive: never = this.phase;
         throw new Error(`unhandled bridge phase: ${JSON.stringify(_exhaustive)}`);
       }
+      // mutator-enable
     }
   }
 
@@ -771,10 +773,12 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
         this.emit("disposed");
         this.removeAllListeners();
         return undefined;
+      // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
       default: {
         const _exhaustive: never = effect;
         throw new Error(`unhandled bridge effect: ${JSON.stringify(_exhaustive)}`);
       }
+      // mutator-enable
     }
   }
 }
