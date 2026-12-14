@@ -774,6 +774,7 @@ describe("TextureBridgeImpl.dispose — synchronous teardown", () => {
   it("destroys the render window synchronously instead of close()", () => {
     const win = new BrowserWindow();
     const bridge = new TextureBridgeImpl(win, new TextureSender("t", 16, 9), null, baseOpts);
+    expect(bridge.isDisposed).toBe(false);
 
     bridge.dispose();
 

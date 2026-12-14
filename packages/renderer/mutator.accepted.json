@@ -1,4 +1,8 @@
 {
+  "10g08qvmznj": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge-phase.ts:563:23 `unhandled bridge phase: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "10l6cwwb2sf": {
     "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
     "where": "src/receiver.ts:137:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
@@ -23,9 +27,17 @@
     "reason": "exhaustive never default message: same as 11lti1cvkdb, unreachable for internally built effects",
     "where": "src/frame-source/sender.ts:175:25 `unhandled sender source effect: ${JSON.stringify(_exhausti… -> ``"
   },
+  "128my9hvgxf": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge-phase.ts:504:23 `unhandled bridge event: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "12v27g9hud1": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/frame-source/sender.ts:73:23 `unhandled flipY choice: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "15fiqs3a8xi": {
+    "reason": "defensive: every register event yields exactly one register-frames / register-preview / refuse-forward effect (bridge-phase.test.ts rows), so dispatch always resolves a handle; unreachable",
+    "where": "src/bridge.ts:432:23 \"texture bridge: a registration resolved no handle\" -> \"\""
   },
   "162mzdnhnzr": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
@@ -43,6 +55,10 @@
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
     "where": "src/shared-texture-receiver-phase.ts:220:23 `unhandled receiver event: ${JSON.stringify(_exhaustive)}` -> ``"
   },
+  "18a68iik3j0": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge-phase.ts:376:23 `unhandled preview tap: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "19bwyf6577f": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
     "where": "src/shared-texture-receiver.ts:882:58 \"forwardFrames onStatus\" -> \"\""
@@ -51,6 +67,14 @@
     "reason": "every SenderSourceEffect list holds at most one receiver-yielding effect (use-receiver, or create-receiver via its register follow-up), and it is the only effect of its list; multi-effect lists (disposeOpen's releases, releaseLateRegistration) yield none or throw, so find(() => true) returns the same value",
     "where": "src/frame-source/sender.ts:151:77 shared !== undefined -> true"
   },
+  "1b17wdjql87": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge-phase.ts:332:23 `unhandled sender attempt: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "1bpmkptby23": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge-phase.ts:394:23 `unhandled preview tap: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "1c23q39d1at": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
     "where": "src/bridge.ts:258:68 \"forwardStatus listener\" -> \"\""
@@ -58,6 +82,10 @@
   "1c26ibgs5h8": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
     "where": "src/shared-texture-receiver-phase.ts:517:23 `unhandled slot event: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "1c34k3j0eh3": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge-phase.ts:358:23 `unhandled preview tap: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "1c9q34zprs9": {
     "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
@@ -74,10 +102,6 @@
   "1kilv0i970y": {
     "reason": "exhaustive never default in the discovery reducer/driver: phases, events and effects are only built inside discovery.ts / discovery-phase.ts (public methods map to fixed event kinds; start(intervalMs) only supplies a number), so no public or runtime input can reach an unknown kind",
     "where": "src/discovery.ts:79:25 `unhandled discovery effect: ${JSON.stringify(_exhaustive)}` -> ``"
-  },
-  "1mg6hjgartj": {
-    "reason": "timer.unref?.() -> timer.unref(): Node timers always have unref; the unref call itself is asserted by bridge-lifecycle.test.ts",
-    "where": "src/bridge.ts:491:16 ?. -> "
   },
   "1nnof6w6trb": {
     "reason": "\"ok\" is only the internal dedupe key stored in entry.lastStatus; any constant distinct from every failure reason (\"\" included) dedupes the same way and nothing outside settleForward reads it",
@@ -103,9 +127,13 @@
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
     "where": "src/shared-texture-receiver.ts:585:18 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   },
-  "1u2aj92ytmd": {
-    "reason": "applyPreviewTap after dispose IS reachable (unhookDestroyedListener returns early for an already-destroyed target, so its onDestroyed can still fire later; or dispose() runs during a \"destroyed\" emit), but the guard is equivalent: dispose() clears previewEntries and sets appliedPreview to null, so wanted === applied === null and the bounds check right below returns before touching the sender",
-    "where": "src/bridge.ts:446:9 this._disposed -> false"
+  "1tm2rf3o6gk": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge-phase.ts:229:23 `unhandled preview tap: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "1uzbx34q17i": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge-phase.ts:188:23 `unhandled preview tap: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "1v9nuqecpqs": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
@@ -155,6 +183,14 @@
     "reason": "exhaustive never default over `mode` (#266 check: public input, validated at runtime): createSharedTextureReceiver throws a TypeError for any mode other than \"push\" / \"poll\" before the bridge exists (#214, tested), so only those two values reach this switch",
     "where": "src/shared-texture-receiver.ts:626:25 `unhandled receive mode: ${JSON.stringify(_exhaustive)}` -> ``"
   },
+  "27u3ofi8rls": {
+    "reason": "never-default: BridgeEffect values are built only by reduceBridge; not reachable from public input",
+    "where": "src/bridge.ts:774:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+  },
+  "282fpzhad5": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge-phase.ts:421:23 `unhandled forward request: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "2f2fnglqhl7": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
     "where": "src/shared-texture-receiver.ts:840:20 { const _exhaustive: never = result; throw new Error(`unhan… -> {}"
@@ -194,10 +230,6 @@
   "9b859xpnjh": {
     "reason": "exhaustive never default: PreviewPhase / PreviewFailure values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported from the package entry points index / client / worker-protocol), so no public input can carry an unknown kind (#266); unreachable for every typed value",
     "where": "src/preview-manager-phase.ts:338:23 `unhandled preview phase: ${JSON.stringify(_exhaustive)}` -> ``"
-  },
-  "9o0aimfcxs": {
-    "reason": "handlePreviewFrame after dispose: dispose() clears previewEntries, so the fan-out loop has no target even without the guard",
-    "where": "src/bridge.ts:522:9 this._disposed -> false"
   },
   "bdg3n6fwuf": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
@@ -255,13 +287,33 @@
     "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
     "where": "src/receiver.ts:135:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
   },
+  "mrecazlyy0": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge-phase.ts:203:23 `unhandled preview tap: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "ndwqnd61t1": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
     "where": "src/frame-source/shared-receiver.ts:498:25 `unhandled receiver effect: ${JSON.stringify(_exhaustive)}` -> ``"
   },
+  "nlodzk6nur": {
+    "reason": "never-default: BridgeEffect values are built only by reduceBridge; not reachable from public input",
+    "where": "src/bridge.ts:776:25 `unhandled bridge effect: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "pd1ym1p0nm": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge-phase.ts:546:23 `unhandled bridge event: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
   "ruef7ie9vx": {
     "reason": "never-default: PreviewLoadFailure is built only by the preview reducer (NOT_FAILING / nextLoadFailure in preview-manager-phase.ts); no public option, IPC message or native value carries it, so no runtime value reaches this branch",
     "where": "src/preview-manager-phase.ts:91:23 `unhandled load failure: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "s89zdn48q2": {
+    "reason": "timer.unref?.() -> timer.unref(): Node timers always have unref; the unref call itself is asserted by bridge-lifecycle.test.ts",
+    "where": "src/bridge.ts:572:16 ?. -> "
+  },
+  "s8ynl7oigt": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge.ts:289:25 `unhandled bridge phase: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "t72d3bajcb": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
@@ -282,6 +334,10 @@
   "xikln7cleo": {
     "reason": "exhaustive never default in the discovery reducer/driver: phases, events and effects are only built inside discovery.ts / discovery-phase.ts (public methods map to fixed event kinds; start(intervalMs) only supplies a number), so no public or runtime input can reach an unknown kind",
     "where": "src/discovery-phase.ts:172:23 `unhandled discovery phase: ${JSON.stringify(_exhaustive)}` -> ``"
+  },
+  "xtdlssmcal": {
+    "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
+    "where": "src/bridge-phase.ts:296:23 `unhandled sender attempt: ${JSON.stringify(_exhaustive)}` -> ``"
   },
   "yjz0mcl9kb": {
     "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",

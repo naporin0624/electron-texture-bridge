@@ -583,6 +583,57 @@ describe("TextureBridgeImpl preview polling (Windows readback)", () => {
     expect(pollOf(sender)).not.toHaveBeenCalled();
   });
 
+  // R8b (#257): a poll timer exists only while the tap is applied
+  // (specs/texture_bridge_resize.qnt `timerOnlyWithTap`).
+  it("cancels a pending poll when re-installing the tap with new bounds fails", () => {
+    vi.useFakeTimers();
+    const sender = new TextureSender("t", 1920, 1080);
+    const bridge = makePollingBridge(sender, true);
+    const first = bridge.forwardPreviewFrames(makeTarget().wc, { width: 384, height: 216 });
+    bridge.forwardPreviewFrames(makeTarget().wc, { width: 640, height: 360 });
+    paint(bridge);
+    expect(vi.getTimerCount()).toBe(1);
+
+    setPreviewOf(sender).mockImplementation(() => {
+      throw new Error("pipeline failure");
+    });
+    first.dispose(); // the oldest registration is now 640x360: re-install, which fails
+
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(100);
+    expect(pollOf(sender)).not.toHaveBeenCalled();
+  });
+
+  it("drops the poll armed for the old sender when resize replaces it", () => {
+    vi.useFakeTimers();
+    const sender = new TextureSender("t", 1920, 1080);
+    const replacement = new TextureSender("t", 1280, 720);
+    const bridge = new TextureBridgeImpl(
+      new BrowserWindow(),
+      sender,
+      null,
+      baseOpts,
+      "unit-scale",
+      () => replacement,
+      true,
+    );
+    bridge.forwardPreviewFrames(makeTarget().wc, { width: 384, height: 216 });
+    paint(bridge);
+    expect(vi.getTimerCount()).toBe(1);
+
+    bridge.resize(1280, 720);
+
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(100);
+    expect(pollOf(sender)).not.toHaveBeenCalled();
+    expect(pollOf(replacement)).not.toHaveBeenCalled();
+    // The tap is re-installed on the fresh sender, and the next send polls it.
+    expect(setPreviewOf(replacement)).toHaveBeenCalledWith(384, 216, expect.any(Function));
+    paint(bridge);
+    vi.advanceTimersByTime(8);
+    expect(pollOf(replacement)).toHaveBeenCalledTimes(1);
+  });
+
   it("stops polling when the native binary has no pollPreview", () => {
     vi.useFakeTimers();
     const sender = new TextureSender("t", 1920, 1080);
