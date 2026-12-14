@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { PaintTexture, PreviewFrame } from "@napolab/texture-bridge-core";
+import type { PreviewFrame } from "@napolab/texture-bridge-core";
 import type { WebContents } from "electron";
-import { liveBridge, reduceBridge, toPreviewBounds } from "../bridge-phase";
+import {
+  liveBridge,
+  paintRecipient,
+  reduceBridge,
+  reducePaintDone,
+  toPreviewBounds,
+} from "../bridge-phase";
 import type {
   BridgeConfig,
   BridgeEvent,
@@ -25,7 +31,6 @@ const manager = opaque<PreviewManager>("manager");
 const otherManager = opaque<PreviewManager>("other-manager");
 const timer = opaque<PollTimer>("timer");
 const otherTimer = opaque<PollTimer>("other-timer");
-const texture = opaque<PaintTexture>("texture");
 const frame = opaque<PreviewFrame>("frame");
 const target = opaque<WebContents>("target");
 
@@ -55,44 +60,20 @@ const mac: BridgeConfig = { previewPolling: false, sizeCorrectionEnabled: false 
 const reduce = (phase: BridgePhase, event: BridgeEvent, config: BridgeConfig = win): BridgeStep =>
   reduceBridge(phase, event, config);
 
+type Size = { readonly width: number; readonly height: number };
+
+const done = (
+  phase: BridgePhase,
+  coded: Size | undefined,
+  sent: boolean,
+  config: BridgeConfig = win,
+): BridgeStep => reducePaintDone(phase, coded, sent, config);
+
 const resizeCause = new Error("new sender failed");
 const rollbackError = new Error("previous sender failed too");
 
 describe("reduceBridge — Live", () => {
   it.each<[string, BridgePhase, BridgeEvent, BridgeStep]>([
-    [
-      "paint → deliver-paint with the live sender and preview manager",
-      live({ previewManager: manager }),
-      { kind: "paint", texture },
-      {
-        next: live({ previewManager: manager }),
-        effects: [{ kind: "deliver-paint", texture, sender, previewManager: manager }],
-      },
-    ],
-    [
-      "paint-done after a send with the tap applied → arm-poll, then tick (Windows)",
-      live({ tap: applied }),
-      { kind: "paint-done", coded: undefined, sent: true },
-      { next: live({ tap: applied }), effects: [{ kind: "arm-poll" }, { kind: "tick-fps" }] },
-    ],
-    [
-      "paint-done after a send that threw → no poll, still tick",
-      live({ tap: applied }),
-      { kind: "paint-done", coded: undefined, sent: false },
-      { next: live({ tap: applied }), effects: [{ kind: "tick-fps" }] },
-    ],
-    [
-      "paint-done while polling → no second timer",
-      live({ tap: polling }),
-      { kind: "paint-done", coded: undefined, sent: true },
-      { next: live({ tap: polling }), effects: [{ kind: "tick-fps" }] },
-    ],
-    [
-      "paint-done with the tap off → nothing to poll",
-      live(),
-      { kind: "paint-done", coded: undefined, sent: true },
-      { next: live(), effects: [{ kind: "tick-fps" }] },
-    ],
     [
       "poll-pending with the tap off → nothing to arm",
       live(),
@@ -431,33 +412,79 @@ describe("reduceBridge — Live", () => {
     });
   });
 
-  describe("paint-done (fps tick and the codedSize correction, #111)", () => {
+  it("poll-pending never arms the poll where polling is not needed (macOS)", () => {
+    expect(reduce(live({ tap: applied }), { kind: "poll-pending" }, mac)).toEqual({
+      next: live({ tap: applied }),
+      effects: [],
+    });
+  });
+});
+
+describe("paintRecipient", () => {
+  it("delivers a paint through the Live phase (its sender and preview manager)", () => {
+    const phase = live({ previewManager: manager });
+    expect(paintRecipient(phase)).toBe(phase);
+  });
+
+  it("drops a paint after dispose: the driver only releases the texture", () => {
+    expect(paintRecipient(disposed)).toBeNull();
+  });
+});
+
+describe("reducePaintDone — Live", () => {
+  it.each<[string, BridgePhase, boolean, BridgeStep]>([
+    [
+      "after a send with the tap applied → arm-poll, then tick (Windows)",
+      live({ tap: applied }),
+      true,
+      { next: live({ tap: applied }), effects: [{ kind: "arm-poll" }, { kind: "tick-fps" }] },
+    ],
+    [
+      "after a send that threw → no poll, still tick",
+      live({ tap: applied }),
+      false,
+      { next: live({ tap: applied }), effects: [{ kind: "tick-fps" }] },
+    ],
+    [
+      "while polling → no second timer",
+      live({ tap: polling }),
+      true,
+      { next: live({ tap: polling }), effects: [{ kind: "tick-fps" }] },
+    ],
+    [
+      "with the tap off → nothing to poll",
+      live(),
+      true,
+      { next: live(), effects: [{ kind: "tick-fps" }] },
+    ],
+  ])("%s", (_label, phase, sent, step) => {
+    expect(done(phase, undefined, sent)).toEqual(step);
+  });
+
+  it("never arms the poll where polling is not needed (macOS)", () => {
+    expect(done(live({ tap: applied }), undefined, true, mac)).toEqual({
+      next: live({ tap: applied }),
+      effects: [{ kind: "tick-fps" }],
+    });
+  });
+
+  describe("fps tick and the codedSize correction (#111)", () => {
     it("ticks the fps counter only when the correction is off", () => {
-      expect(
-        reduce(
-          live(),
-          { kind: "paint-done", coded: { width: 1921, height: 1081 }, sent: true },
-          mac,
-        ),
-      ).toEqual({
+      expect(done(live(), { width: 1921, height: 1081 }, true, mac)).toEqual({
         next: live(),
         effects: [{ kind: "tick-fps" }],
       });
     });
 
     it("ticks the fps counter only when the paint has no codedSize", () => {
-      expect(reduce(live(), { kind: "paint-done", coded: undefined, sent: true })).toEqual({
+      expect(done(live(), undefined, true)).toEqual({
         next: live(),
         effects: [{ kind: "tick-fps" }],
       });
     });
 
     it("corrects a 1921x1081 frame for a 1920x1080 request", () => {
-      const step = reduce(live(), {
-        kind: "paint-done",
-        coded: { width: 1921, height: 1081 },
-        sent: true,
-      });
+      const step = done(live(), { width: 1921, height: 1081 }, true);
       expect(step.effects).toEqual([
         { kind: "tick-fps" },
         { kind: "correct-window-size", size: { width: 1919, height: 1079 } },
@@ -469,28 +496,31 @@ describe("reduceBridge — Live", () => {
     });
 
     it("leaves an exact frame alone but keeps the state", () => {
-      const step = reduce(live(), {
-        kind: "paint-done",
-        coded: { width: 1920, height: 1080 },
-        sent: true,
-      });
+      const step = done(live(), { width: 1920, height: 1080 }, true);
       expect(step.effects).toEqual([{ kind: "tick-fps" }]);
       expect(step.next.kind).toBe("live");
     });
-  });
 
-  it("paint-done never arms the poll where polling is not needed (macOS)", () => {
-    expect(
-      reduce(live({ tap: applied }), { kind: "paint-done", coded: undefined, sent: true }, mac),
-    ).toEqual({
-      next: live({ tap: applied }),
-      effects: [{ kind: "tick-fps" }],
+    it("keeps the same phase object once the correction has settled (no copy per frame)", () => {
+      const settled = live({ sizeCorrection: startSizeCorrection({ width: 1920, height: 1080 }) });
+      expect(done(settled, { width: 1920, height: 1080 }, true).next).toBe(settled);
+    });
+
+    it("moves to a new phase while the correction still counts down", () => {
+      const settling = live({
+        sizeCorrection: startSizeCorrection({ width: 1920, height: 1080 }, SETTLE_FRAMES),
+      });
+      const step = done(settling, { width: 1920, height: 1080 }, true);
+      expect(step.next).not.toBe(settling);
+      expect(step.next).toMatchObject({ sizeCorrection: { settle: SETTLE_FRAMES - 1 } });
     });
   });
+});
 
-  it("poll-pending never arms the poll where polling is not needed (macOS)", () => {
-    expect(reduce(live({ tap: applied }), { kind: "poll-pending" }, mac)).toEqual({
-      next: live({ tap: applied }),
+describe("reducePaintDone — Disposed", () => {
+  it("drops the follow-up of a paint whose listener disposed the bridge (#189)", () => {
+    expect(done(disposed, { width: 1921, height: 1081 }, true)).toEqual({
+      next: disposed,
       effects: [],
     });
   });
@@ -498,11 +528,6 @@ describe("reduceBridge — Live", () => {
 
 describe("reduceBridge — Disposed", () => {
   it.each<[string, BridgeEvent, BridgeStep["effects"]]>([
-    [
-      "paint → release the texture",
-      { kind: "paint", texture },
-      [{ kind: "release-texture", texture }],
-    ],
     [
       "sender-created → stop the orphaned sender",
       { kind: "sender-created", sender: fresh, attempt: { kind: "resize", previous: options } },
@@ -523,7 +548,6 @@ describe("reduceBridge — Disposed", () => {
       { kind: "register", request: { kind: "frames", target }, targetAlive: true },
       [{ kind: "refuse-forward" }],
     ],
-    ["paint-done", { kind: "paint-done", coded: undefined, sent: true }, []],
     ["resize", { kind: "resize", width: 1, height: 1 }, []],
     [
       "sender-failed",
