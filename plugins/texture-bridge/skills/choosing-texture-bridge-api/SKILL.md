@@ -24,7 +24,7 @@ Three tiers, one decision rule: **who owns the offscreen window, and where do fr
 | A monitor window that picks among several sources (local bridges and external senders) by a string ref | `createFrameSourceRouter([createLocalFrameSource(bridges), createSenderFrameSource()])` + `router.list()` / `router.connect("local:Deck-A", target, { extraArgs })` | `@napolab/texture-bridge-renderer` |
 | Raw RGBA push without Electron (sanity check / CI) | `sender.sendRgbaBuffer(buf, w, h)` | `@napolab/texture-bridge-core` |
 
-Any window that consumes forwarded or received shared-texture frames (everything above except `forwardPreviewFrames`) uses the same receiving pair: `const receiver = bindSharedTextureReceiver(sharedTexture, { registry })` + `receiver.consume(handlers)` from `@napolab/texture-bridge-renderer/client` (see receiving-shared-textures skill).
+Any window that consumes forwarded or received shared-texture frames (the `forwardFrames`, `forwardSharedTexture`, `createSharedTextureReceiver` and `createFrameSourceRouter` rows above; not `forwardPreviewFrames`, which uses `consumePreviewFrames`, and not `createTextureReceiver`, which hands CPU pixels to main) uses the same receiving pair: `const receiver = bindSharedTextureReceiver(sharedTexture, { registry })` + `receiver.consume(handlers)` from `@napolab/texture-bridge-renderer/client` (see receiving-shared-textures skill).
 
 ## forwardFrames vs forwardSharedTexture
 
