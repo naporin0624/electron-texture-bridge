@@ -73,8 +73,12 @@ export type ForwardRequest =
 
 export type BridgeEvent =
   | { readonly kind: "paint"; readonly texture: PaintTexture | undefined }
-  | { readonly kind: "paint-sent" }
-  | { readonly kind: "paint-done"; readonly coded: Size | undefined }
+  | {
+      readonly kind: "paint-done";
+      readonly coded: Size | undefined;
+      /** The native send ran without throwing (the Windows poll is armed only then). */
+      readonly sent: boolean;
+    }
   | { readonly kind: "resize"; readonly width: number; readonly height: number }
   | {
       readonly kind: "sender-created";
@@ -216,18 +220,25 @@ const sameBounds = (a: PreviewBounds | null, b: PreviewBounds | null): boolean =
 const restartCorrection = (options: TextureBridgeOptions): SizeCorrectionState =>
   startSizeCorrection({ width: options.width, height: options.height }, SETTLE_FRAMES);
 
+// Per-frame effects are shared constants: a paint must not allocate more than it needs.
+const TICK_FPS: BridgeEffect = { kind: "tick-fps" };
+const ARM_POLL: BridgeEffect = { kind: "arm-poll" };
+const TICK_ONLY: readonly BridgeEffect[] = [TICK_FPS];
+const ARM_THEN_TICK: readonly BridgeEffect[] = [ARM_POLL, TICK_FPS];
+const ARM_ONLY: readonly BridgeEffect[] = [ARM_POLL];
+
 /**
- * Arm the Windows poll after a send or a pending poll: only where polling is
- * needed and only from Applied (Polling already has its timer).
+ * Whether to arm the Windows poll after a send or a pending poll: only where
+ * polling is needed and only from Applied (Polling already has its timer).
  */
-const armPoll = (live: LiveBridge, config: BridgeConfig): BridgeStep => {
-  if (!config.previewPolling) return stay(live);
+const shouldArmPoll = (live: LiveBridge, config: BridgeConfig): boolean => {
+  if (!config.previewPolling) return false;
   switch (live.tap.kind) {
     case "applied":
-      return { next: live, effects: [{ kind: "arm-poll" }] };
+      return true;
     case "off":
     case "polling":
-      return stay(live);
+      return false;
     // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = live.tap;
@@ -237,22 +248,20 @@ const armPoll = (live: LiveBridge, config: BridgeConfig): BridgeStep => {
   }
 };
 
-/** Fps tick and the codedSize correction step after a paint (#111). */
+/** After a paint: arm the poll (only after a send), tick fps, then the codedSize correction step (#111). */
 const finishPaint = (
   live: LiveBridge,
-  coded: Size | undefined,
+  event: { readonly coded: Size | undefined; readonly sent: boolean },
   config: BridgeConfig,
 ): BridgeStep => {
-  if (!config.sizeCorrectionEnabled || coded === undefined) {
-    return { next: live, effects: [{ kind: "tick-fps" }] };
+  const base = event.sent && shouldArmPoll(live, config) ? ARM_THEN_TICK : TICK_ONLY;
+  if (!config.sizeCorrectionEnabled || event.coded === undefined) {
+    return { next: live, effects: base };
   }
-  const step = stepSizeCorrection(live.sizeCorrection, coded);
+  const step = stepSizeCorrection(live.sizeCorrection, event.coded);
   const next: LiveBridge = { ...live, sizeCorrection: step.state };
-  if (step.setSize === null) return { next, effects: [{ kind: "tick-fps" }] };
-  return {
-    next,
-    effects: [{ kind: "tick-fps" }, { kind: "correct-window-size", size: step.setSize }],
-  };
+  if (step.setSize === null) return { next, effects: base };
+  return { next, effects: [...base, { kind: "correct-window-size", size: step.setSize }] };
 };
 
 /** Live → Disposed, with the teardown in the order it must run. */
@@ -455,11 +464,10 @@ const reduceLive = (live: LiveBridge, event: BridgeEvent, config: BridgeConfig):
           },
         ],
       };
-    case "paint-sent":
     case "poll-pending":
-      return armPoll(live, config);
+      return { next: live, effects: shouldArmPoll(live, config) ? ARM_ONLY : NONE };
     case "paint-done":
-      return finishPaint(live, event.coded, config);
+      return finishPaint(live, event, config);
     case "resize": {
       const options: TextureBridgeOptions = {
         ...live.options,
@@ -547,7 +555,6 @@ const reduceDisposed = (phase: BridgePhase, event: BridgeEvent): BridgeStep => {
       return { next: phase, effects: [{ kind: "cancel-poll", timer: event.timer }] };
     case "register":
       return { next: phase, effects: [{ kind: "refuse-forward" }] };
-    case "paint-sent":
     case "paint-done":
     case "resize":
     case "sender-failed":

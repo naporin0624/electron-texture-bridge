@@ -346,7 +346,36 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     // Read before the release below; the correction runs last so a throwing
     // setSize can neither leak the texture nor skip the fps tick.
     const coded = texture.textureInfo.codedSize;
+    const sent = this.sendPaintThenRelease(texture, texture.textureInfo, sender, previewManager);
 
+    // A listener above may have disposed the bridge; the reducer drops the follow-up then.
+    this.dispatch({ kind: "paint-done", coded, sent });
+  }
+
+  /** `sendPaint`, then release the paint texture whatever happened (an "error" listener may throw). */
+  private sendPaintThenRelease(
+    texture: PaintTexture,
+    info: NonNullable<PaintTexture["textureInfo"]>,
+    sender: NativeSender,
+    previewManager: PreviewManager | null,
+  ): boolean {
+    try {
+      return this.sendPaint(texture, info, sender, previewManager);
+    } finally {
+      texture.release?.();
+    }
+  }
+
+  /**
+   * Forwards, the native send and the preview window for one paint. `true`
+   * once the native send ran without throwing; a throw is reported on "error".
+   */
+  private sendPaint(
+    texture: PaintTexture,
+    info: NonNullable<PaintTexture["textureInfo"]>,
+    sender: NativeSender,
+    previewManager: PreviewManager | null,
+  ): boolean {
     try {
       // Best-effort monitors: the primitive reports defects, this driver
       // turns them into `forwardStatus` transitions instead of dropping them
@@ -355,10 +384,10 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
       // Independent of the native Syphon/Spout send — this runs before
       // sendTextureFromPaintEvent so a native send throw cannot suppress a
       // monitor forward. Each call must START synchronously — the paint
-      // texture is released in the finally below; the primitive's
+      // texture is released right after this returns; the primitive's
       // import/send dispatch runs before its first await.
       for (const entry of this.forwardEntries) {
-        void forwardResult(texture.textureInfo, entry.target, entry.extraArgs).match(
+        void forwardResult(info, entry.target, entry.extraArgs).match(
           (defect) => {
             this.settleForward(entry, defect);
           },
@@ -368,22 +397,22 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
         );
       }
 
-      const defect = sendTextureFromPaintEvent(sender, texture.textureInfo);
+      const defect = sendTextureFromPaintEvent(sender, info);
       if (defect === undefined) {
         this.lastDropReason = null;
       } else {
         this.emitFrameDropped(defect);
       }
-      this.dispatch({ kind: "paint-sent" });
+    } catch (err) {
+      this.emit("error", toError(err));
+      return false;
+    }
+    try {
       previewManager?.sendFrame(texture);
     } catch (err) {
       this.emit("error", toError(err));
-    } finally {
-      texture.release?.();
     }
-
-    // A listener above may have disposed the bridge; the reducer drops the follow-up then.
-    this.dispatch({ kind: "paint-done", coded });
+    return true;
   }
 
   /** The `correct-window-size` effect (#111); the frame itself is still sent as painted. */
@@ -425,7 +454,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
 
   /** The handle a `register` event resolves to; the reducer registers or refuses exactly once. */
   private registration(request: ForwardRequest): FrameForward {
-    const forward = this.dispatch({
+    const forward = this.dispatchRegistration({
       kind: "register",
       request,
       targetAlive: !request.target.isDestroyed(),
@@ -667,16 +696,25 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
   }
 
   /**
-   * The only place that assigns the phase. Effects run in order; the handle a
-   * `register-*` / `refuse-forward` effect yields is returned.
+   * The only place that assigns the phase. Effects run in order. A plain
+   * loop with nothing collected: dispatch runs on every paint.
    */
-  private dispatch(event: BridgeEvent): FrameForward | undefined {
+  private dispatch(event: BridgeEvent): void {
+    for (const effect of this.reduce(event)) this.runEffect(effect);
+  }
+
+  /** `dispatch` for a `register` event: the handle its `register-*` / `refuse-forward` effect yields. */
+  private dispatchRegistration(event: BridgeEvent): FrameForward | undefined {
+    return this.reduce(event)
+      .map((effect) => this.runEffect(effect))
+      .find((handle) => handle !== undefined);
+  }
+
+  /** Reduce `event` and assign the next phase; the effects are for the caller to run, in order. */
+  private reduce(event: BridgeEvent): readonly BridgeEffect[] {
     const { next, effects } = reduceBridge(this.phase, event, this.config);
     this.phase = next;
-    return effects.reduce<FrameForward | undefined>(
-      (found, effect) => this.runEffect(effect) ?? found,
-      undefined,
-    );
+    return effects;
   }
 
   private runEffect(effect: BridgeEffect): FrameForward | undefined {

@@ -70,21 +70,33 @@ describe("reduceBridge — Live", () => {
       },
     ],
     [
-      "paint-sent with the tap applied → arm-poll (Windows)",
+      "paint-done after a send with the tap applied → arm-poll, then tick (Windows)",
       live({ tap: applied }),
-      { kind: "paint-sent" },
-      { next: live({ tap: applied }), effects: [{ kind: "arm-poll" }] },
+      { kind: "paint-done", coded: undefined, sent: true },
+      { next: live({ tap: applied }), effects: [{ kind: "arm-poll" }, { kind: "tick-fps" }] },
     ],
     [
-      "paint-sent while polling → no second timer",
+      "paint-done after a send that threw → no poll, still tick",
+      live({ tap: applied }),
+      { kind: "paint-done", coded: undefined, sent: false },
+      { next: live({ tap: applied }), effects: [{ kind: "tick-fps" }] },
+    ],
+    [
+      "paint-done while polling → no second timer",
       live({ tap: polling }),
-      { kind: "paint-sent" },
-      { next: live({ tap: polling }), effects: [] },
+      { kind: "paint-done", coded: undefined, sent: true },
+      { next: live({ tap: polling }), effects: [{ kind: "tick-fps" }] },
     ],
     [
-      "paint-sent with the tap off → nothing to poll",
+      "paint-done with the tap off → nothing to poll",
       live(),
-      { kind: "paint-sent" },
+      { kind: "paint-done", coded: undefined, sent: true },
+      { next: live(), effects: [{ kind: "tick-fps" }] },
+    ],
+    [
+      "poll-pending with the tap off → nothing to arm",
+      live(),
+      { kind: "poll-pending" },
       { next: live(), effects: [] },
     ],
     [
@@ -422,7 +434,11 @@ describe("reduceBridge — Live", () => {
   describe("paint-done (fps tick and the codedSize correction, #111)", () => {
     it("ticks the fps counter only when the correction is off", () => {
       expect(
-        reduce(live(), { kind: "paint-done", coded: { width: 1921, height: 1081 } }, mac),
+        reduce(
+          live(),
+          { kind: "paint-done", coded: { width: 1921, height: 1081 }, sent: true },
+          mac,
+        ),
       ).toEqual({
         next: live(),
         effects: [{ kind: "tick-fps" }],
@@ -430,14 +446,18 @@ describe("reduceBridge — Live", () => {
     });
 
     it("ticks the fps counter only when the paint has no codedSize", () => {
-      expect(reduce(live(), { kind: "paint-done", coded: undefined })).toEqual({
+      expect(reduce(live(), { kind: "paint-done", coded: undefined, sent: true })).toEqual({
         next: live(),
         effects: [{ kind: "tick-fps" }],
       });
     });
 
     it("corrects a 1921x1081 frame for a 1920x1080 request", () => {
-      const step = reduce(live(), { kind: "paint-done", coded: { width: 1921, height: 1081 } });
+      const step = reduce(live(), {
+        kind: "paint-done",
+        coded: { width: 1921, height: 1081 },
+        sent: true,
+      });
       expect(step.effects).toEqual([
         { kind: "tick-fps" },
         { kind: "correct-window-size", size: { width: 1919, height: 1079 } },
@@ -449,14 +469,27 @@ describe("reduceBridge — Live", () => {
     });
 
     it("leaves an exact frame alone but keeps the state", () => {
-      const step = reduce(live(), { kind: "paint-done", coded: { width: 1920, height: 1080 } });
+      const step = reduce(live(), {
+        kind: "paint-done",
+        coded: { width: 1920, height: 1080 },
+        sent: true,
+      });
       expect(step.effects).toEqual([{ kind: "tick-fps" }]);
       expect(step.next.kind).toBe("live");
     });
   });
 
-  it("paint-sent never arms the poll where polling is not needed (macOS)", () => {
-    expect(reduce(live({ tap: applied }), { kind: "paint-sent" }, mac)).toEqual({
+  it("paint-done never arms the poll where polling is not needed (macOS)", () => {
+    expect(
+      reduce(live({ tap: applied }), { kind: "paint-done", coded: undefined, sent: true }, mac),
+    ).toEqual({
+      next: live({ tap: applied }),
+      effects: [{ kind: "tick-fps" }],
+    });
+  });
+
+  it("poll-pending never arms the poll where polling is not needed (macOS)", () => {
+    expect(reduce(live({ tap: applied }), { kind: "poll-pending" }, mac)).toEqual({
       next: live({ tap: applied }),
       effects: [],
     });
@@ -490,8 +523,7 @@ describe("reduceBridge — Disposed", () => {
       { kind: "register", request: { kind: "frames", target }, targetAlive: true },
       [{ kind: "refuse-forward" }],
     ],
-    ["paint-sent", { kind: "paint-sent" }, []],
-    ["paint-done", { kind: "paint-done", coded: undefined }, []],
+    ["paint-done", { kind: "paint-done", coded: undefined, sent: true }, []],
     ["resize", { kind: "resize", width: 1, height: 1 }, []],
     [
       "sender-failed",
