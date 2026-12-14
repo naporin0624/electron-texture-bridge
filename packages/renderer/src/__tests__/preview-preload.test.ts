@@ -261,13 +261,29 @@ describe("preview-preload.js", () => {
       });
     });
 
+    it("echoes the page token from the URL in its ack (#291)", async () => {
+      const env = makeEnv({ search: "?w=640&h=360&t=7" });
+      await loadPreload(env);
+      await whenReady(env);
+
+      expect(env.electron.ipcRenderer.send).toHaveBeenCalledExactlyOnceWith("preview-ready", 7);
+    });
+
+    it("acks with a null token when the URL has a malformed one", async () => {
+      const env = makeEnv({ search: "?t=abc" });
+      await loadPreload(env);
+      await whenReady(env);
+
+      expect(env.electron.ipcRenderer.send).toHaveBeenCalledExactlyOnceWith("preview-ready", null);
+    });
+
     it("registers the consumer, then tells main it is ready", async () => {
       const env = makeEnv();
       await loadPreload(env);
       await whenReady(env);
 
       expect(env.info.textContent).toBe("WebGPU ready, waiting for frames...");
-      expect(env.electron.ipcRenderer.send).toHaveBeenCalledExactlyOnceWith("preview-ready");
+      expect(env.electron.ipcRenderer.send).toHaveBeenCalledExactlyOnceWith("preview-ready", null);
       const [consumeOrder] = env.receiver.consume.mock.invocationCallOrder;
       const [sendOrder] = env.electron.ipcRenderer.send.mock.invocationCallOrder;
       expect(consumeOrder).toBeLessThan(sendOrder ?? 0);

@@ -140,10 +140,10 @@ flowchart LR
     POLL["poll: receiveSharedTexture()<br/>stages into one staging texture"]
   end
   subgraph mainp["Main process: createSharedTextureReceiver"]
-    ONF["_onPushedFrame<br/>latest-wins via _pending"]
-    TICK["_tick every pollIntervalMs<br/>skipped while _inFlight"]
-    PREP["_prepare: importSharedTexture,<br/>then closeNativeHandle on both outcomes"]
-    DEL["_deliver: sendImportedTexture<br/>sendSharedTexture, then imported.release()"]
+    ONF["frame-pushed event<br/>reduceReceiver: Pushing{held} keeps the newest unrouted frame"]
+    TICK["poll effect every pollIntervalMs<br/>_poll: no receive while every live slot is busy"]
+    PREP["_routeFrame / _route → _prepare: importSharedTexture,<br/>then closeNativeHandle on both outcomes"]
+    DEL["_fanOut: one SharedImport per frame<br/>reduceSlot per target: Idle | Sending{queued?}<br/>_deliverTo: sendRetainedTexture"]
   end
   subgraph rendp["Renderer process"]
     BIND["bindSharedTextureReceiver(sharedTexture, { registry })<br/>one setSharedTextureReceiver callback"]
@@ -165,12 +165,12 @@ flowchart LR
   MD --> C2
 ```
 
-`createSharedTextureReceiver` uses push mode by default on macOS and Windows: the native side calls back as soon as a frame is staged on the GPU. If subscribing fails it emits the error and falls back to poll mode, where a `setInterval` calls `receiveSharedTexture()`. Both modes funnel into the same `_deliverFrame` → `_prepare` → `_deliver` pipeline. Only one delivery is in flight at a time: in poll mode ticks are skipped while `_inFlight` is set, and in push mode only the newest frame is kept as `_pending`. In the renderer, one binding owns Electron's single receiver slot and fans each frame out to every registered `consume` handler.
+`createSharedTextureReceiver` uses push mode by default on macOS and Windows: the native side calls back as soon as a frame is staged on the GPU. If subscribing fails it emits the error and falls back to poll mode, where a `setInterval` calls `receiveSharedTexture()`. The receiver's state is a reducer, `reduceReceiver` in `shared-texture-receiver-phase.ts` (`Idle` / `Polling` / `Pushing{held}` / `Tripped` / `Disposed`); `_dispatch` is the only place the phase is assigned, and it runs the effects the reducer returns. Both modes funnel into the same `_route` → `_prepare` → `_fanOut` → `_deliverTo` pipeline. Delivery is latest-wins **per target**: each target slot has its own `reduceSlot` phase, `Idle | Sending{queued?}`. While a target's send is in flight, a newer frame replaces its queued one, so a slow target drops its own frames without holding back the others. When every live target is busy, poll mode skips the native receive altogether (`_poll`), and push mode keeps only the newest unrouted frame as `Pushing{held}`. In the renderer, one binding owns Electron's single receiver slot and fans each frame out to every registered `consume` handler.
 
 Source files:
-- `packages/renderer/src/shared-texture-receiver.ts`
+- `packages/renderer/src/shared-texture-receiver.ts` (`_dispatch`, `_poll`, `_routeFrame`, `_route`, `_fanOut`, `_deliverTo`, `SharedImport`)
+- `packages/renderer/src/shared-texture-receiver-phase.ts` (`reduceReceiver`, `reduceSlot`)
 - `packages/renderer/src/client/shared-texture-consumer.ts`, `packages/renderer/src/client/multi-dispatcher.ts`
-- `packages/core/src/electron.ts` (`sendImportedTexture`)
 - `packages/native/src/lib.rs` (`TextureReceiver.onSharedTexture`, `receiveSharedTexture`)
 
 ### 3.2 One frame's lifetime and handle ownership (push mode)
@@ -190,15 +190,20 @@ sequenceDiagram
   NT->>Q: record handle in PendingHandles, tsfn.call NonBlocking
   Note over NT,Q: enqueue failed: close_pending_handle immediately
   Q->>JS: JS thread: take_pending, SharedTextureFrame (8-byte LE handle)
-  alt stopped or disposed
+  JS->>JS: _dispatch frame-pushed → reduceReceiver
+  alt stopped, tripped or disposed
     JS->>JS: closeNativeHandle(handle), frame dropped
-  else a delivery is in flight
-    JS->>JS: release the older _pending unimported, keep this frame as _pending
-  else idle
+  else no live target
+    JS->>JS: closeNativeHandle(handle) unimported
+  else every live target is Sending
+    JS->>JS: keep it as Pushing{held}, releasing the older held frame unimported
+  else at least one live target is Idle
     JS->>EM: importSharedTexture(textureInfo)
     Note over JS,EM: Electron duplicates the NT handle / retains the IOSurface
     JS->>JS: closeNativeHandle(handle) on success and on failure
-    JS->>EM: sendSharedTexture(frame, imported, ...extraArgs)
+    JS->>JS: _fanOut: new SharedImport, one reference per live target
+    Note over JS: Idle slot → Sending, sends now. Sending slot → replaces its queued reference
+    JS->>EM: _deliverTo: sendRetainedTexture → sendSharedTexture(frame, imported, ...extraArgs)
     EM-)ER: shared texture + extraArgs over Electron IPC
     ER->>BR: callback(data, ...args)
     BR->>D: dispatcher.handler(data, ...args)
@@ -209,17 +214,18 @@ sequenceDiagram
     D-->>BR: Promise.all of consumers settles
     BR->>ER: setTimeout 0, then imported.release() once (renderer copy)
     EM-->>JS: sendSharedTexture promise settles
-    JS->>EM: imported.release() in finally (main copy)
-    JS->>JS: clear _inFlight, deliver _pending if any
+    JS->>JS: SharedImport.release(), send-settled → reduceSlot advance
+    Note over JS,EM: the last SharedImport reference calls imported.release() (main copy)
+    JS->>JS: slot sends its queued frame if any, else Idle. Then a held frame is routed
   end
 ```
 
-Three separate references are owned and released on separate paths. (1) The **native handle** minted per frame (NT handle / retained `IOSurfaceRef`) is closed exactly once with `closeNativeHandle`: right after the import attempt whatever the outcome (`andTee` / `orTee` in `_prepare`), or without importing when the frame is superseded, arrives after `stop()`, or its target is destroyed. Frames still queued on the TSFN when the subscription is dropped are closed natively. (2) The **main-side imported texture** is released in `sendImportedTexture`'s `finally` after `sendSharedTexture` settles. When that promise settles relative to the renderer's work is up to Electron. (3) The **renderer-side imported texture** is released once by the installed callback, on the next task after every consumer's `onFrame` has settled. Each consumer gets its own `VideoFrame`, which it closes after its handler settles. If no consumers are registered, or the binding was disposed, the callback still drains and releases frames.
+Three separate references are owned and released on separate paths. (1) The **native handle** minted per frame (NT handle / retained `IOSurfaceRef`) is closed exactly once with `closeNativeHandle`: right after the import attempt whatever the outcome (`andTee` / `orTee` in `_prepare`), or without importing when the frame is superseded, arrives after `stop()`, or its target is destroyed. Frames still queued on the TSFN when the subscription is dropped are closed natively. (2) The **main-side imported texture** is shared by every send of one frame through a refcounted `SharedImport`. The fan-out loop holds one reference while it hands the frame out, each target's send or queued frame holds one more, and each is released on every outcome (`sendRetainedTexture` itself never releases). `imported.release()` runs exactly once, when the last reference goes: after every send has settled and every queued reference has been sent or dropped (stop, trip, unregister or a newer frame). When a send's promise settles relative to the renderer's work is up to Electron. (3) The **renderer-side imported texture** is released once by the installed callback, on the next task after every consumer's `onFrame` has settled. Each consumer gets its own `VideoFrame`, which it closes after its handler settles. If no consumers are registered, or the binding was disposed, the callback still drains and releases frames.
 
 Source files:
 - `packages/native/src/lib.rs` (`PushSubscription`, `PendingHandles`, `detach_push`, `close_native_handle`)
-- `packages/renderer/src/shared-texture-receiver.ts` (`_onPushedFrame`, `_deliverFrame`, `_prepare`, `_deliver`, `releaseNativeHandle`)
-- `packages/core/src/electron.ts` (`sendImportedTexture`)
+- `packages/renderer/src/shared-texture-receiver.ts` (`_routeFrame`, `_route`, `_prepare`, `_fanOut`, `_deliverTo`, `sendRetainedTexture`, `SharedImport`, `releaseNativeHandle`)
+- `packages/renderer/src/shared-texture-receiver-phase.ts` (`reduceReceiver`, `reduceSlot`)
 - `packages/renderer/src/client/shared-texture-consumer.ts` (`installReceiver`, `registerConsumer`)
 - `packages/renderer/src/client/multi-dispatcher.ts`
 

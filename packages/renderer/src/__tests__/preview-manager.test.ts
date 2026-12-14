@@ -16,9 +16,16 @@ const mockBrowserWindowCtor = vi.fn();
 vi.mock("electron", () => {
   let nextWebContentsId = 1;
 
+  type WebContentsListener = (...args: never[]) => void;
+
   class MockBrowserWindow {
-    webContents: { id: number; mainFrame: unknown };
-    loadFile = vi.fn();
+    webContents: {
+      id: number;
+      mainFrame: unknown;
+      on: (event: string, listener: WebContentsListener) => void;
+      emit: (event: string, ...args: unknown[]) => void;
+    };
+    loadFile = vi.fn(async () => undefined);
     close = vi.fn(() => {
       this._destroyed = true;
     });
@@ -27,7 +34,20 @@ vi.mock("electron", () => {
 
     constructor(options: unknown) {
       mockBrowserWindowCtor(options);
-      this.webContents = { id: nextWebContentsId++, mainFrame: { marker: "main-frame" } };
+      const listeners = new Map<string, WebContentsListener[]>();
+      this.webContents = {
+        id: nextWebContentsId++,
+        mainFrame: { marker: "main-frame" },
+        on: (event, listener) => {
+          listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+        },
+        /** Fire a webContents event the way Electron would. */
+        emit: (event, ...args) => {
+          for (const listener of listeners.get(event) ?? []) {
+            (listener as (...a: unknown[]) => void)(...args);
+          }
+        },
+      };
     }
 
     isDestroyed(): boolean {
@@ -60,7 +80,7 @@ vi.mock("electron", () => {
 });
 
 import { PreviewManager } from "../preview-manager";
-import { TextureDeliveryError, TextureImportError } from "../errors";
+import { PreviewLoadError, TextureDeliveryError, TextureImportError } from "../errors";
 
 const flushPromises = async () => {
   for (const _ of Array.from({ length: 10 })) {
@@ -75,7 +95,7 @@ const makeTextureInfo = (): TextureInfo => ({
   handle: {},
 });
 
-type PreviewReadyListener = (event: { sender: { id: number } }) => void;
+type PreviewReadyListener = (event: { sender: { id: number } }, token?: unknown) => void;
 
 /** The `preview-ready` listener most recently registered on ipcMain. */
 const lastPreviewReadyListener = (): PreviewReadyListener => {
@@ -84,17 +104,55 @@ const lastPreviewReadyListener = (): PreviewReadyListener => {
   return call[1];
 };
 
-const openWindowOf = (manager: PreviewManager): Electron.BrowserWindow => {
+type MockWindow = Electron.BrowserWindow & {
+  readonly webContents: { emit: (event: string, ...args: unknown[]) => void };
+};
+
+const openWindowOf = (manager: PreviewManager): MockWindow => {
   const win = manager.window;
   if (!win) throw new Error("expected window to be open");
-  return win;
+  return win as MockWindow;
+};
+
+/** The `?t=` token of the page the window loaded last. */
+const loadedToken = (win: Electron.BrowserWindow): number => {
+  const call = vi.mocked(win.loadFile).mock.calls.at(-1);
+  const token = call?.[1]?.query?.["t"];
+  if (token === undefined) throw new Error("expected a page load with a token");
+  return parseInt(token, 10);
+};
+
+/** The page of `win` acks "preview-ready" with a token (by default its last load's). */
+const ackFrom = (win: Electron.BrowserWindow, token: unknown = loadedToken(win)): void => {
+  lastPreviewReadyListener()({ sender: { id: win.webContents.id } }, token);
+};
+
+/** The URL of the page the window loaded last, as "did-start-navigation" reports it. */
+const loadedURL = (win: Electron.BrowserWindow): string => {
+  const call = vi.mocked(win.loadFile).mock.calls.at(-1);
+  if (!call) throw new Error("expected a page load");
+  const query = new URLSearchParams(call[1]?.query ?? {});
+  return `file://${call[0]}?${query.toString()}`;
+};
+
+/** Electron's "did-start-navigation" for the main frame (legacy positional args). */
+const startNavigation = (win: MockWindow, url: string, isInPlace = false, isMainFrame = true) => {
+  win.webContents.emit(
+    "did-start-navigation",
+    { url, isSameDocument: isInPlace, isMainFrame },
+    url,
+    isInPlace,
+    isMainFrame,
+  );
 };
 
 /** Open the manager and simulate the renderer's `preview-ready` IPC ack. */
 const openReadyManager = (onError: (error: Error) => void = () => {}): PreviewManager => {
   const manager = new PreviewManager(1920, 1080, undefined, onError);
   manager.open();
-  lastPreviewReadyListener()({ sender: { id: openWindowOf(manager).webContents.id } });
+  const win = openWindowOf(manager);
+  startNavigation(win, loadedURL(win));
+  ackFrom(win);
   return manager;
 };
 
@@ -205,7 +263,7 @@ describe("PreviewManager window setup", () => {
     if (!win) throw new Error("expected window to be open");
     expect(win.loadFile).toHaveBeenCalledWith(
       expect.stringMatching(/[\\/]assets[\\/]preview\.html$/),
-      { query: { w: "1280", h: "720" } },
+      { query: { w: "1280", h: "720", t: "1" } },
     );
 
     manager.dispose();
@@ -221,7 +279,7 @@ describe("PreviewManager window setup", () => {
 
     expect(win.loadFile).toHaveBeenLastCalledWith(
       expect.stringMatching(/[\\/]assets[\\/]preview\.html$/),
-      { query: { w: "640", h: "480" } },
+      { query: { w: "640", h: "480", t: "2" } },
     );
 
     manager.dispose();
@@ -333,7 +391,7 @@ describe("PreviewManager open() and the preview-ready ack (#127)", () => {
     manager.open();
     const win = openWindowOf(manager);
 
-    lastPreviewReadyListener()({ sender: { id: win.webContents.id + 100 } });
+    lastPreviewReadyListener()({ sender: { id: win.webContents.id + 100 } }, loadedToken(win));
     manager.sendFrame({ textureInfo: makeTextureInfo() });
     await flushPromises();
 
@@ -345,7 +403,7 @@ describe("PreviewManager open() and the preview-ready ack (#127)", () => {
     const manager = new PreviewManager(1920, 1080, undefined, () => {});
     manager.open();
     const first = openWindowOf(manager);
-    lastPreviewReadyListener()({ sender: { id: first.webContents.id } });
+    ackFrom(first);
     first.close(); // destroyed by the user; "closed" has not arrived yet
 
     manager.open();
@@ -411,7 +469,7 @@ describe("PreviewManager.updateSize reload", () => {
 
     expect(mockImportSharedTexture).not.toHaveBeenCalled();
 
-    lastPreviewReadyListener()({ sender: { id: win.webContents.id } });
+    ackFrom(win);
     manager.sendFrame({ textureInfo: makeTextureInfo() });
 
     expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
@@ -620,5 +678,415 @@ describe("PreviewManager preview failure reporting (#253)", () => {
     await flushPromises();
 
     expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+describe("PreviewManager readiness follows the page, not the window (#291)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    mockImportSharedTexture.mockReturnValue({ release: vi.fn() });
+    mockSendSharedTexture.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const sendOne = (manager: PreviewManager): void => {
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+  };
+
+  it("loads each page with a new token", () => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+    const first = loadedToken(win);
+
+    manager.updateSize(1280, 720);
+
+    expect(win.loadFile).toHaveBeenLastCalledWith(
+      expect.stringMatching(/[\\/]assets[\\/]preview\.html$/),
+      { query: { w: "1280", h: "720", t: `${first + 1}` } },
+    );
+    manager.dispose();
+  });
+
+  it("ignores an ack the old page sends after updateSize() started the reload", () => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+    const oldToken = loadedToken(win);
+
+    manager.updateSize(1280, 720);
+    ackFrom(win, oldToken); // the old page finished its WebGPU init late
+    sendOne(manager);
+
+    expect(mockImportSharedTexture).not.toHaveBeenCalled();
+
+    ackFrom(win);
+    sendOne(manager);
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("ignores an ack without a token", () => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+
+    lastPreviewReadyListener()({ sender: { id: win.webContents.id } });
+    ackFrom(win, "1");
+    ackFrom(win, null);
+    sendOne(manager);
+
+    expect(mockImportSharedTexture).not.toHaveBeenCalled();
+    manager.dispose();
+  });
+
+  it("stops sending when the page reloads itself, and reloads it with a new token", () => {
+    const manager = openReadyManager();
+    const win = openWindowOf(manager);
+    const token = loadedToken(win);
+
+    startNavigation(win, loadedURL(win)); // Ctrl+R: same URL, same token
+    sendOne(manager);
+
+    expect(mockImportSharedTexture).not.toHaveBeenCalled();
+    // Not inside the navigation event: Electron fails such a load (#48004).
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+    vi.runAllTimers();
+    expect(loadedToken(win)).toBe(token + 1);
+
+    ackFrom(win, token); // the replaced page's ack, still in flight
+    sendOne(manager);
+    expect(mockImportSharedTexture).not.toHaveBeenCalled();
+
+    startNavigation(win, loadedURL(win)); // the manager's own reload starts
+    ackFrom(win);
+    sendOne(manager);
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("does not reload again when its own load starts navigating", () => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+
+    startNavigation(win, loadedURL(win));
+    manager.updateSize(1280, 720);
+    startNavigation(win, loadedURL(win));
+
+    expect(win.loadFile).toHaveBeenCalledTimes(2);
+    manager.dispose();
+  });
+
+  it.each([
+    ["a malformed token", (url: string) => url.replace(/t=([0-9]+)/, "t=$1x")],
+    ["a token with a leading zero", (url: string) => url.replace(/t=([0-9]+)/, "t=0$1")],
+    ["no token", (url: string) => url.replace(/&?t=[0-9]+/, "")],
+    ["a URL it cannot parse", () => "not a url"],
+  ])("treats a navigation with %s as one it did not start", (_name, toURL) => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+    manager.updateSize(1280, 720); // token 2 is pending
+
+    startNavigation(win, toURL(loadedURL(win)));
+    vi.runAllTimers();
+
+    expect(loadedToken(win)).toBe(3);
+    manager.dispose();
+  });
+
+  it("accepts its own load with a multi-digit token", () => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+    for (const width of [10, 11, 12, 13, 14, 15, 16, 17, 18]) manager.updateSize(width, 10);
+    expect(loadedToken(win)).toBe(10);
+
+    startNavigation(win, loadedURL(win));
+    ackFrom(win);
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+
+    expect(win.loadFile).toHaveBeenCalledTimes(10);
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("ignores in-page and subframe navigations", () => {
+    const manager = openReadyManager();
+    const win = openWindowOf(manager);
+
+    startNavigation(win, `${loadedURL(win)}#x`, true);
+    startNavigation(win, "about:blank", false, false);
+    sendOne(manager);
+
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("stops sending after the renderer crashes, even if its last ack arrives late", () => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+    startNavigation(win, loadedURL(win));
+    const token = loadedToken(win);
+
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 1 });
+    ackFrom(win, token); // sent before the crash
+    sendOne(manager);
+
+    expect(mockImportSharedTexture).not.toHaveBeenCalled();
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("recovers after a crash when the page is reloaded", () => {
+    const manager = openReadyManager();
+    const win = openWindowOf(manager);
+
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 1 });
+    startNavigation(win, loadedURL(win)); // the user reloads the crashed page
+    vi.runAllTimers();
+    startNavigation(win, loadedURL(win)); // the manager's reload starts
+    ackFrom(win);
+    sendOne(manager);
+
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("ignores navigations and crashes of a window it no longer tracks", () => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const first = openWindowOf(manager);
+    first.close();
+    manager.open();
+    const second = openWindowOf(manager);
+    startNavigation(second, loadedURL(second));
+    ackFrom(second);
+
+    startNavigation(first, loadedURL(first));
+    first.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 1 });
+    sendOne(manager);
+
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
+    expect(second.loadFile).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+});
+
+describe("PreviewManager reloads outside Electron's navigation events (#291)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    mockImportSharedTexture.mockReturnValue({ release: vi.fn() });
+    mockSendSharedTexture.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A ready manager whose page just reloaded itself; the reload is scheduled, not started. */
+  const selfReloaded = () => {
+    const manager = openReadyManager();
+    const win = openWindowOf(manager);
+    startNavigation(win, loadedURL(win));
+    return { manager, win };
+  };
+
+  it("drops the scheduled reload when the window was closed before it ran", () => {
+    const { manager, win } = selfReloaded();
+    manager.close();
+    vi.runAllTimers();
+
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("drops the scheduled reload after dispose()", () => {
+    const { manager, win } = selfReloaded();
+    manager.dispose();
+    vi.runAllTimers();
+
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the scheduled reload when updateSize() reloaded first", () => {
+    const { manager, win } = selfReloaded();
+    manager.updateSize(1280, 720);
+    vi.runAllTimers();
+
+    expect(win.loadFile).toHaveBeenCalledTimes(2);
+    expect(loadedToken(win)).toBe(3);
+    manager.dispose();
+  });
+
+  it("drops the scheduled reload when the user destroyed the window before it ran", () => {
+    const { manager, win } = selfReloaded();
+    win.close(); // destroyed; its "closed" event has not arrived yet
+    vi.runAllTimers();
+
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("treats a loadFile that throws synchronously as a failed load", async () => {
+    const onError = vi.fn();
+    const manager = new PreviewManager(1920, 1080, undefined, onError);
+    manager.open();
+    const win = openWindowOf(manager);
+    startNavigation(win, loadedURL(win));
+    startNavigation(win, loadedURL(win)); // a self reload
+    vi.mocked(win.loadFile).mockImplementationOnce(() => {
+      throw new Error("boom");
+    });
+
+    expect(() => vi.runAllTimers()).not.toThrow();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    const [error] = onError.mock.calls[0] ?? [];
+    expect(error).toBeInstanceOf(PreviewLoadError);
+    expect(error.name).toBe("PreviewLoadError");
+    expect(error.message).toBe("boom"); // the original message, kept (errors.ts)
+    expect(error.cause).toEqual(new Error("boom"));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(win.loadFile).toHaveBeenCalledTimes(3);
+    manager.dispose();
+  });
+
+  it("backs off 250 ms, 500 ms, 1 s, ... up to 5 s and reports the failure run once", async () => {
+    const onError = vi.fn();
+    const manager = new PreviewManager(1920, 1080, undefined, onError);
+    manager.open();
+    const win = openWindowOf(manager);
+    vi.mocked(win.loadFile).mockRejectedValue(new Error("ERR_FILE_NOT_FOUND (-6)"));
+    win.webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", loadedURL(win), true);
+
+    const loadsAfter = async (ms: number): Promise<number> => {
+      await vi.advanceTimersByTimeAsync(ms);
+      return vi.mocked(win.loadFile).mock.calls.length;
+    };
+    // load 1 failed; retries at +250, +500, +1000, +2000, +4000, +5000, +5000
+    expect(await loadsAfter(249)).toBe(1);
+    expect(await loadsAfter(1)).toBe(2);
+    expect(await loadsAfter(499)).toBe(2);
+    expect(await loadsAfter(1)).toBe(3);
+    expect(await loadsAfter(1000)).toBe(4);
+    expect(await loadsAfter(2000)).toBe(5);
+    expect(await loadsAfter(4000)).toBe(6);
+    expect(await loadsAfter(4999)).toBe(6);
+    expect(await loadsAfter(1)).toBe(7);
+    expect(await loadsAfter(5000)).toBe(8);
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    const [error] = onError.mock.calls[0] ?? [];
+    expect(error).toBeInstanceOf(PreviewLoadError);
+    expect(error.message).toMatch(/^preview page could not load: ERR_FILE_NOT_FOUND \(-6\) file:/);
+    expect(error.cause).toBeInstanceOf(Error);
+    expect(error.cause.message).toBe(error.message);
+    // Readable later too: the preview opens before a bridge listener can attach.
+    expect(manager.failure).toBe(error);
+    manager.dispose();
+  });
+
+  it("starts a new failure run, reported again, after the page acked", async () => {
+    const onError = vi.fn();
+    const manager = new PreviewManager(1920, 1080, undefined, onError);
+    manager.open();
+    const win = openWindowOf(manager);
+    win.webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", loadedURL(win), true);
+    await vi.advanceTimersByTimeAsync(250);
+    startNavigation(win, loadedURL(win));
+    expect(manager.failure).toBeInstanceOf(PreviewLoadError);
+    ackFrom(win); // the retry loaded
+    expect(manager.failure).toBeNull();
+
+    startNavigation(win, loadedURL(win)); // a self reload, scheduled at 0 ms
+    await vi.advanceTimersByTimeAsync(0);
+    win.webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", loadedURL(win), true);
+    await vi.advanceTimersByTimeAsync(249);
+    const before = vi.mocked(win.loadFile).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(win.loadFile).mock.calls.length).toBe(before + 1);
+    manager.dispose();
+  });
+
+  it("drops the scheduled reload when the window was replaced", () => {
+    const { manager, win } = selfReloaded();
+    win.close();
+    manager.open();
+    vi.runAllTimers();
+
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("retries a rejected load with a new token after a delay, without an unhandled rejection", async () => {
+    const onError = vi.fn();
+    const manager = openReadyManager(onError);
+    const win = openWindowOf(manager);
+    startNavigation(win, loadedURL(win));
+    vi.mocked(win.loadFile).mockRejectedValueOnce(new Error("ERR_FAILED (-2)"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loadedToken(win)).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(249);
+    expect(win.loadFile).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(loadedToken(win)).toBe(3);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(PreviewLoadError));
+    startNavigation(win, loadedURL(win));
+    ackFrom(win);
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("retries when did-fail-load reports the current page, and ignores other failures", async () => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+    const url = loadedURL(win);
+
+    win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", url, false); // a subframe
+    win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", "about:blank", true); // no token
+    await vi.runAllTimersAsync();
+    expect(win.loadFile).toHaveBeenCalledTimes(1);
+
+    win.webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", url, true);
+    win.webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", url, true); // reported twice
+    await vi.runAllTimersAsync();
+
+    expect(win.loadFile).toHaveBeenCalledTimes(2);
+    expect(loadedToken(win)).toBe(2);
+    manager.dispose();
+  });
+
+  it("does not count a load issued before a crash as its own once it starts (#291 review)", () => {
+    const manager = new PreviewManager(1920, 1080, undefined, () => {});
+    manager.open();
+    const win = openWindowOf(manager);
+    const firstURL = loadedURL(win); // token 1, not started yet
+
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 1 });
+    startNavigation(win, firstURL); // the pre-crash load starts in a new renderer
+    vi.runAllTimers();
+
+    expect(loadedToken(win)).toBe(3);
+    startNavigation(win, loadedURL(win));
+    ackFrom(win);
+    manager.sendFrame({ textureInfo: makeTextureInfo() });
+    expect(mockImportSharedTexture).toHaveBeenCalledTimes(1);
+    manager.dispose();
   });
 });

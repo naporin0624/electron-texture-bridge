@@ -207,6 +207,35 @@ describe("createSenderFrameSourceWith", () => {
     expect(late.onError).not.toHaveBeenCalled();
   });
 
+  it("keeps one receiver per key when the receiver factory re-enters connect for the same key (#292)", () => {
+    const harness = createHarness();
+    const handles: FrameForward[] = [];
+    const reentrant: SenderFrameSourceDeps = {
+      listSenders: harness.deps.listSenders,
+      createReceiver: (options) => {
+        const bridge = harness.deps.createReceiver(options);
+        if (harness.receivers.length === 1) handles.push(plugin.connect("Resolume", target, {}));
+        return bridge;
+      },
+    };
+    const plugin = createSenderFrameSourceWith(reentrant);
+    const outer = plugin.connect("Resolume", target, {});
+    const [first, second] = harness.receivers;
+
+    // The inner connect registered the second receiver first; the outer
+    // registration finds it and releases its own, unused receiver.
+    expect(harness.receivers).toHaveLength(2);
+    expect(first?.dispose).toHaveBeenCalledOnce();
+    expect(first?.forwards).toHaveLength(0);
+    expect(second?.forwards).toHaveLength(2);
+    expect(second?.dispose).not.toHaveBeenCalled();
+
+    plugin.dispose?.();
+    expect(second?.dispose).toHaveBeenCalledOnce();
+    expect(outer.active).toBe(false);
+    expect(handles[0]?.active).toBe(false);
+  });
+
   it("returns handles that are inactive after plugin dispose", () => {
     const harness = createHarness();
     const plugin = createSenderFrameSourceWith(harness.deps);

@@ -419,6 +419,18 @@ describe("reduceSenderSource", () => {
       },
     ],
     [
+      "registerWhileOpen keeps the registered receiver and releases the newcomer (#292)",
+      open([[keyA, sharedA]]),
+      { kind: "register", ref: "sender:A", shared: strayA },
+      {
+        next: open([[keyA, sharedA]]),
+        effects: [
+          { kind: "release-receiver", shared: strayA },
+          { kind: "use-receiver", shared: sharedA },
+        ],
+      },
+    ],
+    [
       "releaseLateRegistration",
       disposed,
       { kind: "register", ref: "sender:A", shared: sharedA },

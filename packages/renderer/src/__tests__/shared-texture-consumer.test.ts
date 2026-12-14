@@ -256,6 +256,22 @@ describe("bindSharedTextureReceiver — injected registry", () => {
     second.dispose();
   });
 
+  // Plain-JS callers (preloads written in CJS) are not type-checked: a missing
+  // registry must fail with a message that names the fix, and must not touch
+  // the target's receiver slot.
+  it.each([
+    ["no options", undefined],
+    ["options without registry", {}],
+  ])("throws a descriptive TypeError for %s and installs nothing", (_label, options) => {
+    const target = makeTarget();
+    const bind = bindSharedTextureReceiver as (target: unknown, options: unknown) => unknown;
+    expect(() => bind(target, options)).toThrow(TypeError);
+    expect(() => bind(target, options)).toThrow(
+      "bindSharedTextureReceiver: options.registry is required; pass { registry: createSharedTextureBindingRegistry() }",
+    );
+    expect(target.setSharedTextureReceiver).not.toHaveBeenCalled();
+  });
+
   it("disposing a binding in one registry does not free the target in another", () => {
     const target = makeTarget();
     const registryA = createSharedTextureBindingRegistry();

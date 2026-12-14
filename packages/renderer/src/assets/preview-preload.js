@@ -69,6 +69,16 @@ const readCanvasSize = (search) => {
   };
 };
 
+/**
+ * The `?t=` page token PreviewManager passes to loadFile; the page echoes it
+ * in "preview-ready" so main can tell this page's ack from an older page's
+ * (#291). `null` when missing or malformed (main then ignores the ack).
+ */
+const readPageToken = (search) => {
+  const token = parseInt(new URLSearchParams(search).get("t"), 10);
+  return Number.isNaN(token) ? null : token;
+};
+
 /** Resolves once the page's DOM is parsed (preloads run before `<body>`). */
 const whenDOMReady = (doc) =>
   new Promise((resolve) => {
@@ -85,8 +95,10 @@ const whenDOMReady = (doc) =>
  * binding is always released before the next load binds again.
  */
 const bindReceiver = (target, win) => {
-  // One registry per page load: the page binds once, and a reload evaluates
-  // this preload again after `beforeunload` has released the old binding.
+  // One registry per page load: a reload evaluates this preload again and
+  // creates a fresh registry, so the registry never blocks the re-bind. The
+  // `beforeunload` dispose is still needed to reset the consumer pool (and
+  // drop the old page's consumers) before the next load installs its own.
   const registry = createSharedTextureBindingRegistry();
   const receiver = bindSharedTextureReceiver(target, { registry });
   win.addEventListener("beforeunload", () => receiver.dispose(), { once: true });
@@ -194,7 +206,7 @@ const startPreview = async (receiver, doc, gpu, search) => {
     },
   });
 
-  ipcRenderer.send("preview-ready");
+  ipcRenderer.send("preview-ready", readPageToken(search));
 };
 
 const main = async () => {

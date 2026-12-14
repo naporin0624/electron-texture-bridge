@@ -22,6 +22,14 @@ export class TextureDeliveryError extends Error {
   override name = "TextureDeliveryError";
 }
 
+/**
+ * The preview window's page could not load (`loadFile` rejected or threw, or
+ * `did-fail-load` for its main frame). The cause is the original failure.
+ */
+export class PreviewLoadError extends Error {
+  override name = "PreviewLoadError";
+}
+
 /** A frame arrived with a pixel format Electron cannot import. */
 export class UnsupportedPixelFormatError extends Error {
   override name = "UnsupportedPixelFormatError";

@@ -71,7 +71,9 @@ jobs:
         run: pnpm build:core && pnpm build:renderer
 
       - name: Native cargo tests
-        run: cargo test --manifest-path packages/native/Cargo.toml
+        # --lib: the unit tests only. tests/addon.rs starts Electron and is
+        # local-only (CLAUDE.md, #318).
+        run: cargo test --lib --manifest-path packages/native/Cargo.toml
 
       # Compiles and links the criterion benches (pre-push A/B) without running them (the next step runs them).
       - name: Native bench build
@@ -193,7 +195,8 @@ jobs:
       - name: Native cargo tests
         env:
           ETB_REQUIRE_MSAA_TESTS: "1"
-        run: cargo test --manifest-path packages/native/Cargo.toml -- --nocapture
+        # --lib: as on macOS (tests/addon.rs is macOS-only and local-only).
+        run: cargo test --lib --manifest-path packages/native/Cargo.toml -- --nocapture
 
       # Compiles and links the criterion benches (pre-push A/B) without running them (the next step runs them).
       - name: Native bench build

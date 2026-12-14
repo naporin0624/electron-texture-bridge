@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["./**/*.mts", "../../vitest.config.ts"]
+  "include": ["./**/*.mts", "../release/**/*.mts", "../../vitest.config.ts"]
 }

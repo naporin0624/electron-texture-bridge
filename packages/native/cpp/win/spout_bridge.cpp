@@ -83,6 +83,10 @@ struct SpoutPreview {
     std::vector<uint8_t> scratch; // tightly packed RGBA handed to the callback
     uint64_t             skippedFrames = 0;
     bool                 loggedFailure = false;
+    // Test support (#332): while set, spout_bridge_poll_preview leaves pending
+    // slots unmapped, standing in for a readback the GPU has not finished.
+    // Checked only on that timer entry point, never on the send path.
+    bool                 debugHoldPending = false;
 };
 
 struct SpoutBridge {
@@ -502,7 +506,7 @@ int32_t spout_bridge_poll_preview(void* handle) {
     if (!handle) return -1;
     SpoutBridge* bridge = static_cast<SpoutBridge*>(handle);
     if (!bridge->initialized || !bridge->preview.callback) return 0;
-    poll_preview(bridge);
+    if (!bridge->preview.debugHoldPending) poll_preview(bridge);
     return has_pending_preview(bridge->preview) ? 1 : 0;
 }
 
@@ -642,6 +646,10 @@ int32_t spout_bridge_resize(void* handle, uint32_t width, uint32_t height) {
 struct SpoutPushWorker;
 
 struct SpoutReceiverBridge {
+    // Test support: identity of this receiver in the live-receiver registry
+    // (`spout_debug_receiver_id_is_live`). Never reused, unlike the address.
+    uint64_t             debugId = 0;
+
     // D3D11 — owned by this bridge (one device per receiver instance).
     ID3D11Device*        device = nullptr;
     ID3D11Device1*       device1 = nullptr;
@@ -1557,6 +1565,26 @@ void spout_receiver_set_frame_callback(void* handle, spout_frame_callback cb, vo
     start_push_worker(bridge, cb, ctx);
 }
 
+// Test support: the ids of receivers that were created and not yet destroyed,
+// so a test can observe that dropping a Rust `Receiver` really destroyed the
+// native one (#331, the Windows twin of #322). Touched only on create/destroy,
+// never per frame. Ids are never reused, so a receiver created later at the
+// same address cannot make a destroyed one look live.
+static std::mutex gLiveReceiversMutex;
+static std::set<uint64_t> gLiveReceivers;
+static std::atomic<uint64_t> gNextReceiverId{1};
+
+static void register_live_receiver(SpoutReceiverBridge* bridge) {
+    bridge->debugId = gNextReceiverId.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(gLiveReceiversMutex);
+    gLiveReceivers.insert(bridge->debugId);
+}
+
+static void unregister_live_receiver(const SpoutReceiverBridge* bridge) {
+    std::lock_guard<std::mutex> lock(gLiveReceiversMutex);
+    gLiveReceivers.erase(bridge->debugId);
+}
+
 void* spout_receiver_create(const char* sender_name) {
     // Fields are zero-initialized by their default member initializers (the
     // struct now holds std::mutex / std::atomic, so it must not be memset).
@@ -1615,6 +1643,7 @@ void* spout_receiver_create(const char* sender_name) {
         multithread->Release();
     }
 
+    register_live_receiver(bridge);
     return bridge;
 }
 
@@ -1652,6 +1681,7 @@ void spout_receiver_destroy(void* handle) {
     delete bridge->senderNames;
     delete bridge->frameCount;
     delete bridge->directX;
+    unregister_live_receiver(bridge);
     delete bridge;
 }
 
@@ -1991,6 +2021,28 @@ int32_t spout_debug_override_declared_size(const char* sender_name,
     DWORD format = 0;
     if (!names.GetSenderInfo(sender_name, w, h, share, format)) return -1;
     return names.UpdateSender(sender_name, width, height, share, format) ? 0 : -1;
+}
+
+// Test support (#331): the registry id of a live receiver, 0 for null.
+uint64_t spout_debug_receiver_id(void* handle) {
+    if (!handle) return 0;
+    return static_cast<SpoutReceiverBridge*>(handle)->debugId;
+}
+
+// Test support (#331): 1 while the receiver with this id has not been
+// destroyed, 0 after spout_receiver_destroy (or for an unknown id).
+int32_t spout_debug_receiver_id_is_live(uint64_t id) {
+    std::lock_guard<std::mutex> lock(gLiveReceiversMutex);
+    return gLiveReceivers.count(id) ? 1 : 0;
+}
+
+// Test support (#332): hold (1) or release (0) pending preview readbacks in
+// spout_bridge_poll_preview, so a test can see it report a readback that is
+// still pending without racing the GPU. -1 for a null handle.
+int32_t spout_debug_hold_preview(void* handle, int32_t hold) {
+    if (!handle) return -1;
+    static_cast<SpoutBridge*>(handle)->preview.debugHoldPending = hold != 0;
+    return 0;
 }
 
 } // extern "C"

@@ -47,11 +47,12 @@ export {
   FrameReceiveError,
   TextureImportError,
   TextureDeliveryError,
+  PreviewLoadError,
   UnsupportedPixelFormatError,
   ReceiverStoppedError,
   UnknownFrameSourceError,
   FrameSourceNotFoundError,
   FrameSourcePrefixConflictError,
-  FrameSourceRouterDisposedError,
   FrameSourceDisposedError,
+  FrameSourceRouterDisposedError,
 } from "./errors";
