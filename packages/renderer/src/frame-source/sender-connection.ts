@@ -151,10 +151,12 @@ export class SenderConnection implements FrameForward {
       case "pending":
       case "detached":
         return false;
+      // mutator-disable: exhaustive never default; ConnectionPhase / ConnectionEffect are built only inside this module by reduceConnection (not exported from the package entry points), and TS rejects a missing case
       default: {
         const _exhaustive: never = this.state;
         throw new Error(`unhandled connection state: ${JSON.stringify(_exhaustive)}`);
       }
+      // mutator-enable
     }
   }
 
@@ -188,10 +190,12 @@ export class SenderConnection implements FrameForward {
       case "notify-error":
         notifyForwardObserver(() => this.options.onError?.(effect.error), "frame source onError");
         return;
+      // mutator-disable: exhaustive never default; ConnectionPhase / ConnectionEffect are built only inside this module by reduceConnection (not exported from the package entry points), and TS rejects a missing case
       default: {
         const _exhaustive: never = effect;
         throw new Error(`unhandled connection effect: ${JSON.stringify(_exhaustive)}`);
       }
+      // mutator-enable
     }
   }
 }

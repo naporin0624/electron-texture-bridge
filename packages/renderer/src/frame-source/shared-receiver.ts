@@ -505,10 +505,12 @@ export class SharedReceiver {
       case "deliver-error":
         effect.connection.dispatch({ kind: "error", error: effect.error });
         return;
+      // mutator-disable: exhaustive never default; ReceiverEffect is built only inside this module by reduceReceiver (not exported from the package entry points), and TS rejects a missing case
       default: {
         const _exhaustive: never = effect;
         throw new Error(`unhandled receiver effect: ${JSON.stringify(_exhaustive)}`);
       }
+      // mutator-enable
     }
   }
 }

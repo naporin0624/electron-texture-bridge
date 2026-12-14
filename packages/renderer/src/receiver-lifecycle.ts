@@ -72,10 +72,12 @@ const reduceIdle = <T>(
       return { next: { phase: "disposed" }, effects: disposeEffects() };
     case "timer-started":
       return clearStray(phase, event.timer);
+    // mutator-disable: exhaustive never default; ReceiverPhase / ReceiverEvent are built only inside receiver.ts and receiver-lifecycle.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled receiver event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -94,10 +96,12 @@ const reduceStarting = <T>(
       return { next: { phase: "disposed" }, effects: disposeEffects() };
     case "timer-started":
       return { next: { phase: "polling", timer: event.timer }, effects: [] };
+    // mutator-disable: exhaustive never default; ReceiverPhase / ReceiverEvent are built only inside receiver.ts and receiver-lifecycle.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled receiver event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -119,10 +123,12 @@ const reducePolling = <T>(
       return { next: phase, effects: [{ kind: "receive" }] };
     case "timer-started":
       return clearStray(phase, event.timer);
+    // mutator-disable: exhaustive never default; ReceiverPhase / ReceiverEvent are built only inside receiver.ts and receiver-lifecycle.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled receiver event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -138,10 +144,12 @@ const reduceDisposed = <T>(
       return stay(phase);
     case "timer-started":
       return clearStray(phase, event.timer);
+    // mutator-disable: exhaustive never default; ReceiverPhase / ReceiverEvent are built only inside receiver.ts and receiver-lifecycle.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled receiver event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -159,9 +167,11 @@ export const reduceReceiver = <T>(
       return reducePolling(phase, event);
     case "disposed":
       return reduceDisposed(phase, event);
+    // mutator-disable: exhaustive never default; ReceiverPhase / ReceiverEvent are built only inside receiver.ts and receiver-lifecycle.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = phase;
       throw new Error(`unhandled receiver phase: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
