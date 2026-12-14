@@ -634,6 +634,21 @@ describe("TextureBridgeImpl preview polling (Windows readback)", () => {
     expect(pollOf(replacement)).toHaveBeenCalledTimes(1);
   });
 
+  it("does not arm the poll for a paint whose native send threw", () => {
+    vi.useFakeTimers();
+    vi.mocked(sendTextureFromPaintEvent).mockImplementationOnce(() => {
+      throw new Error("send failed");
+    });
+    const sender = new TextureSender("t", 1920, 1080);
+    const bridge = makePollingBridge(sender, true);
+    bridge.on("error", () => {});
+    bridge.forwardPreviewFrames(makeTarget().wc, { width: 384, height: 216 });
+
+    paint(bridge);
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("stops polling when the native binary has no pollPreview", () => {
     vi.useFakeTimers();
     const sender = new TextureSender("t", 1920, 1080);

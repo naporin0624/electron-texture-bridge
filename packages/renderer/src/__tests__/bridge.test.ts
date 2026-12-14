@@ -308,6 +308,34 @@ describe("TextureBridgeImpl.handlePaint — frameDropped", () => {
     return dropped;
   };
 
+  it("reports a throwing preview send on error and still releases the texture", () => {
+    sendMock.mockReset();
+    sendMock.mockReturnValue(undefined);
+    const previewError = new Error("preview send failed");
+    const previewManager: unknown = {
+      sendFrame: () => {
+        throw previewError;
+      },
+    };
+    const bridge = new TextureBridgeImpl(
+      new BrowserWindow(),
+      new TextureSender("t", 16, 9),
+      previewManager as PreviewManager,
+      baseOpts,
+    );
+    const errors: Error[] = [];
+    bridge.on("error", (error) => {
+      errors.push(error);
+    });
+    const texture = makeTexture();
+
+    bridge.handlePaint({ texture });
+
+    expect(errors).toEqual([previewError]);
+    expect(sendMock).toHaveBeenCalledOnce();
+    expect(texture.release).toHaveBeenCalledOnce();
+  });
+
   it("emits a no-texture defect when the paint event has no texture", () => {
     sendMock.mockReset();
     const bridge = makeBridge();

@@ -50,5 +50,9 @@
   "s89zdn48q2": {
     "reason": "timer.unref?.() -> timer.unref(): Node timers always have unref; the unref call itself is asserted by bridge-lifecycle.test.ts",
     "where": "src/bridge.ts:572:16 ?. -> "
+  },
+  "x1fmlnqvnz": {
+    "reason": "equivalent: a register event yields exactly one handle effect and it is always the first effect (register-frames / register-preview before request-reconcile, or a lone refuse-forward; bridge-phase.test.ts rows), so find(() => true) returns the same handle",
+    "where": "src/bridge.ts:710:25 handle !== undefined -> true"
   }
 }
