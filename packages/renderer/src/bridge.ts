@@ -21,13 +21,20 @@ import type {
   PreviewFrameForwardOptions,
 } from "./types";
 import { toError } from "./to-error";
+import type { Size } from "./frame-size-correction";
+import { Result } from "neverthrow";
 import {
-  SETTLE_FRAMES,
-  startSizeCorrection,
-  stepSizeCorrection,
-  type Size,
-  type SizeCorrectionState,
-} from "./frame-size-correction";
+  liveBridge,
+  reduceBridge,
+  type BridgeConfig,
+  type BridgeEffect,
+  type BridgeEvent,
+  type BridgePhase,
+  type ForwardRequest,
+  type NativeSender,
+  type PreviewBounds,
+  type SenderAttempt,
+} from "./bridge-phase";
 import {
   notifyForwardObserver,
   toForwardStatus,
@@ -128,24 +135,8 @@ interface PreviewEntry extends ForwardEntry {
   readonly height: number;
 }
 
-/** Bounds the native preview tap currently runs with (`null` = off). */
-interface AppliedPreview {
-  readonly width: number;
-  readonly height: number;
-}
-
 /**
- * Integer preview bounds the native tap accepts, or `null` when either side
- * is not finite or rounds to less than 1.
- */
-const toPreviewBounds = (width: number, height: number): AppliedPreview | null => {
-  if (!Number.isFinite(width) || !Number.isFinite(height)) return null;
-  const rounded = { width: Math.round(width), height: Math.round(height) };
-  return rounded.width >= 1 && rounded.height >= 1 ? rounded : null;
-};
-
-/**
- * Delay of the Windows preview poll (see `schedulePreviewPoll`): about half a
+ * Delay of the Windows preview poll (see the `arm-poll` effect): about half a
  * 60fps frame, so a stopped sender's last preview lands within ~one frame of
  * its GPU completion.
  */
@@ -153,6 +144,54 @@ const PREVIEW_POLL_INTERVAL_MS = 8;
 
 /** Handle for a refused registration — see `forwardFrames`. */
 const inertForward = (): FrameForward => ({ dispose: () => {}, active: false });
+
+/**
+ * One forward's outcome, as a value: `undefined` when it reached the target,
+ * otherwise the defect. The primitive cannot reject today, but the
+ * best-effort contract must not depend on another package's discipline — a
+ * rejection becomes a `send-failed` outcome (it can only escape from the send
+ * half; the import half is already wrapped in a Result by the primitive).
+ *
+ * A plain promise rather than a ResultAsync: this runs for every forward on
+ * every paint, and the ResultAsync wrapper measured +42% on the 4-forward
+ * paint bench. The rejection is folded here, so the driver has one outcome
+ * to settle and no error channel to match.
+ */
+const forwardOutcome = (
+  info: NonNullable<PaintTexture["textureInfo"]>,
+  target: WebContents,
+  extraArgs: readonly unknown[],
+): Promise<ForwardOutcome | undefined> =>
+  forwardSharedTexture(info, target, extraArgs).catch(
+    (err: unknown): ForwardOutcome => ({ reason: "send-failed", cause: toError(err) }),
+  );
+
+const installTap = (
+  sender: NativeSender,
+  bounds: PreviewBounds,
+  onFrame: (frame: PreviewFrame) => void,
+): void => {
+  sender.setPreview(bounds.width, bounds.height, onFrame);
+};
+/** setPreview can throw on a live sender (unsupported platform, pipeline failure, an old binary without it). */
+const safeInstallTap = Result.fromThrowable(installTap, toError);
+
+const removeTap = (sender: NativeSender): void => {
+  sender.setPreview(0, 0, null);
+};
+/** Removing only throws on a stopped sender (or an old binary); stop() releases the tap regardless. */
+const safeRemoveTap = Result.fromThrowable(removeTap, toError);
+
+const createSenderFor = (
+  create: TextureBridgeDeps["createSender"],
+  options: TextureBridgeOptions,
+): NativeSender => create(options.name, options.width, options.height);
+/** The constructor throws on a Spout name collision or a device failure; the reducer decides what that means. */
+const safeCreateSender = Result.fromThrowable(createSenderFor, (error: unknown) => error);
+
+const pollSender = (sender: NativeSender): boolean => sender.pollPreview();
+/** An old native binary without pollPreview: nothing to poll for, the next send still delivers. */
+const safePollSender = Result.fromThrowable(pollSender, toError);
 
 /**
  * Injectable constructors for {@link createTextureBridgeWith}. Lets tests and
@@ -174,24 +213,24 @@ export interface TextureBridgeDeps {
   createSender: (name: string, width: number, height: number) => InstanceType<typeof TextureSender>;
 }
 
-/** Exported for unit tests — not part of the package's public entry point. */
+/**
+ * Exported for unit tests — not part of the package's public entry point.
+ *
+ * The lifecycle (Live | Disposed, the preview tap, sender re-creation) is the
+ * reducer in `bridge-phase.ts`; this class is its driver. Public methods only
+ * build an event and dispatch it; `dispatch` is the only place that assigns
+ * the phase.
+ */
 export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
-  private _renderWindow: BrowserWindow;
-  private sender: InstanceType<typeof TextureSender>;
-  private previewManager: PreviewManager | null;
+  private readonly _renderWindow: BrowserWindow;
+  private phase: BridgePhase;
+  private readonly config: BridgeConfig;
   private fpsCounter = new FpsCounter();
-  private _disposed = false;
   private lastDropReason: PaintDefect["reason"] | null = null;
-  private options: TextureBridgeOptions;
   private readonly policy: OsrScalePolicy;
   private readonly createSender: TextureBridgeDeps["createSender"];
   private readonly forwardEntries = new Set<ForwardEntry>();
   private readonly previewEntries = new Set<PreviewEntry>();
-  private appliedPreview: AppliedPreview | null = null;
-  private readonly previewPolling: boolean;
-  private previewPollTimer: ReturnType<typeof setTimeout> | null = null;
-  private sizeCorrection: SizeCorrectionState;
-  private readonly sizeCorrectionEnabled: boolean;
 
   /**
    * @param previewPolling Whether the native preview tap needs
@@ -212,16 +251,15 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     platform: NodeJS.Platform = process.platform,
   ) {
     super();
-    this.previewPolling = previewPolling;
     this._renderWindow = renderWindow;
-    this.sender = sender;
-    this.previewManager = previewManager;
-    this.options = options;
     this.policy = policy;
     this.createSender = createSender;
-    this.sizeCorrection = startSizeCorrection({ width: options.width, height: options.height });
-    this.sizeCorrectionEnabled =
-      options.correctFrameSize !== false && policy === "unit-scale" && platform === "win32";
+    this.phase = liveBridge(sender, options, previewManager);
+    this.config = {
+      previewPolling,
+      sizeCorrectionEnabled:
+        options.correctFrameSize !== false && policy === "unit-scale" && platform === "win32",
+    };
   }
 
   get renderWindow(): BrowserWindow {
@@ -229,11 +267,11 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
   }
 
   get previewWindow(): BrowserWindow | null {
-    return this.previewManager?.window ?? null;
+    return this.livePreviewManager()?.window ?? null;
   }
 
   get isDisposed(): boolean {
-    return this._disposed;
+    return this.phase.kind === "disposed";
   }
 
   get droppedReason(): PaintDefect["reason"] | null {
@@ -241,7 +279,23 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
   }
 
   get previewFailure(): Error | null {
-    return this.previewManager?.failure ?? null;
+    return this.livePreviewManager()?.failure ?? null;
+  }
+
+  /** The preview manager of a live bridge; a disposed bridge has none. */
+  private livePreviewManager(): PreviewManager | null {
+    switch (this.phase.kind) {
+      case "live":
+        return this.phase.previewManager;
+      case "disposed":
+        return null;
+      // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
+      default: {
+        const _exhaustive: never = this.phase;
+        throw new Error(`unhandled bridge phase: ${JSON.stringify(_exhaustive)}`);
+      }
+      // mutator-enable
+    }
   }
 
   /** Emit `frameDropped`, deduping consecutive drops with the same reason. */
@@ -279,16 +333,15 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
 
   /** Handle a paint event from the offscreen BrowserWindow. */
   handlePaint(event: { texture?: PaintTexture }): void {
-    const texture = event.texture;
-    // If we've been disposed between the paint event and this callback, the
-    // underlying sender has been stopped and calling into it would throw
-    // "TextureSender has been stopped" for every in-flight paint. Drop the
-    // texture cleanly instead of emitting a stream of teardown errors.
-    if (this._disposed) {
-      texture?.release?.();
-      return;
-    }
+    this.dispatch({ kind: "paint", texture: event.texture });
+  }
 
+  /** The `deliver-paint` effect: forwards, the native send, the preview, then the paint's follow-ups. */
+  private deliverPaint(
+    texture: PaintTexture | undefined,
+    sender: NativeSender,
+    previewManager: PreviewManager | null,
+  ): void {
     if (!texture?.textureInfo) {
       texture?.release?.();
       this.emitFrameDropped({ reason: "no-texture" });
@@ -298,7 +351,36 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     // Read before the release below; the correction runs last so a throwing
     // setSize can neither leak the texture nor skip the fps tick.
     const coded = texture.textureInfo.codedSize;
+    const sent = this.sendPaintThenRelease(texture, texture.textureInfo, sender, previewManager);
 
+    // A listener above may have disposed the bridge; the reducer drops the follow-up then.
+    this.dispatch({ kind: "paint-done", coded, sent });
+  }
+
+  /** `sendPaint`, then release the paint texture whatever happened (an "error" listener may throw). */
+  private sendPaintThenRelease(
+    texture: PaintTexture,
+    info: NonNullable<PaintTexture["textureInfo"]>,
+    sender: NativeSender,
+    previewManager: PreviewManager | null,
+  ): boolean {
+    try {
+      return this.sendPaint(texture, info, sender, previewManager);
+    } finally {
+      texture.release?.();
+    }
+  }
+
+  /**
+   * Forwards, the native send and the preview window for one paint. `true`
+   * once the native send ran without throwing; a throw is reported on "error".
+   */
+  private sendPaint(
+    texture: PaintTexture,
+    info: NonNullable<PaintTexture["textureInfo"]>,
+    sender: NativeSender,
+    previewManager: PreviewManager | null,
+  ): boolean {
     try {
       // Best-effort monitors: the primitive reports defects, this driver
       // turns them into `forwardStatus` transitions instead of dropping them
@@ -307,81 +389,40 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
       // Independent of the native Syphon/Spout send — this runs before
       // sendTextureFromPaintEvent so a native send throw cannot suppress a
       // monitor forward. Each call must START synchronously — the paint
-      // texture is released in the finally below; the primitive's
+      // texture is released right after this returns; the primitive's
       // import/send dispatch runs before its first await.
       for (const entry of this.forwardEntries) {
-        // The primitive cannot reject today, but the best-effort contract
-        // must not depend on another package's discipline — an unhandled
-        // rejection would surface in the main process. A rejection is
-        // reported as `send-failed`: it can only escape from the send half,
-        // the import half is already wrapped in a Result by the primitive.
-        void forwardSharedTexture(texture.textureInfo, entry.target, entry.extraArgs)
-          .then((defect) => {
-            this.settleForward(entry, defect);
-          })
-          .catch((err: unknown) => {
-            this.settleForward(entry, { reason: "send-failed", cause: toError(err) });
-          });
+        void forwardOutcome(info, entry.target, entry.extraArgs).then((outcome) => {
+          this.settleForward(entry, outcome);
+        });
       }
 
-      const defect = sendTextureFromPaintEvent(this.sender, texture.textureInfo);
+      const defect = sendTextureFromPaintEvent(sender, info);
       if (defect === undefined) {
         this.lastDropReason = null;
       } else {
         this.emitFrameDropped(defect);
       }
-      this.schedulePreviewPoll();
-      this.previewManager?.sendFrame(texture);
     } catch (err) {
       this.emit("error", toError(err));
-    } finally {
-      texture.release?.();
+      return false;
     }
-
-    if (this._disposed) return;
-    const fps = this.fpsCounter.tick();
-    if (fps !== null) {
-      this.emit("fps", fps);
+    try {
+      previewManager?.sendFrame(texture);
+    } catch (err) {
+      this.emit("error", toError(err));
     }
-    this.correctFrameSize(coded);
+    return true;
   }
 
-  /**
-   * On Windows under `"unit-scale"` (DIP == px), unless
-   * `correctFrameSize: false`, nudge the window by the difference between the
-   * painted and the requested size (#111: Windows at 150% paints 1921x1081
-   * for a 1920x1080 window). The rule and its bounds are in
-   * `frame-size-correction.ts`; the frame itself is still sent as painted.
-   */
-  private correctFrameSize(coded: Size | undefined): void {
-    if (!this.sizeCorrectionEnabled || coded === undefined) return;
-    const step = stepSizeCorrection(this.sizeCorrection, coded);
-    this.sizeCorrection = step.state;
-    if (step.setSize === null || this._renderWindow.isDestroyed()) return;
-    this._renderWindow.setSize(step.setSize.width, step.setSize.height);
-  }
-
-  /** Start correcting toward the size `resize()` or its rollback just set. */
-  private restartSizeCorrection(): void {
-    this.sizeCorrection = startSizeCorrection(
-      { width: this.options.width, height: this.options.height },
-      SETTLE_FRAMES,
-    );
+  /** The `correct-window-size` effect (#111); the frame itself is still sent as painted. */
+  private correctWindowSize(size: Size): void {
+    if (this._renderWindow.isDestroyed()) return;
+    this._renderWindow.setSize(size.width, size.height);
   }
 
   openPreview(): void {
-    if (this._disposed) return;
-    if (!this.previewManager) {
-      this.previewManager = new PreviewManager(
-        this.options.width,
-        this.options.height,
-        this.options.preview,
-        (error) => {
-          this.reportPreviewError(error);
-        },
-      );
-    }
-    this.previewManager.open();
+    this.dispatch({ kind: "open-preview" });
   }
 
   /** Best-effort report: a throwing listener is logged, never propagated (#253). */
@@ -390,7 +431,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
   }
 
   closePreview(): void {
-    this.previewManager?.close();
+    this.dispatch({ kind: "close-preview" });
   }
 
   forwardFrames(target: WebContents, options?: FrameForwardOptions): FrameForward {
@@ -398,14 +439,36 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     // forever — dispose() only clears the set once, at teardown time — so a
     // caller that registers after dispose gets an inert handle instead of a
     // silent leak. An already-destroyed target has the same failure mode
-    // from the other direction: `once("destroyed", ...)` below would never
-    // fire for a target that's already dead, so the entry would never
-    // self-prune either — reject it up front instead.
-    // `active: false` is the only trace a refused registration leaves —
-    // without it the caller wires up a forward, gets a handle, and waits
-    // forever for frames that were never going to come.
-    if (this._disposed || target.isDestroyed()) return inertForward();
+    // from the other direction: `once("destroyed", ...)` would never fire
+    // for a target that's already dead. `active: false` is the only trace a
+    // refused registration leaves (the reducer's `refuse-forward`).
+    return this.registration({ kind: "frames", target, options });
+  }
 
+  forwardPreviewFrames(target: WebContents, options: PreviewFrameForwardOptions): FrameForward {
+    // Same refusal rules as forwardFrames, plus bounds the native tap
+    // would reject anyway — judged after rounding, which is what reaches the
+    // tap (0.4 would otherwise register and then fail as preview-unavailable).
+    return this.registration({ kind: "preview", target, options });
+  }
+
+  /** The handle a `register` event resolves to; the reducer registers or refuses exactly once. */
+  private registration(request: ForwardRequest): FrameForward {
+    const forward = this.dispatchRegistration({
+      kind: "register",
+      request,
+      targetAlive: !request.target.isDestroyed(),
+    });
+    if (forward === undefined) {
+      throw new Error("texture bridge: a registration resolved no handle");
+    }
+    return forward;
+  }
+
+  private registerFrames(
+    target: WebContents,
+    options: FrameForwardOptions | undefined,
+  ): FrameForward {
     // `entry` closes over itself via `onDestroyed` — safe despite the
     // apparent forward reference: the closure only runs once `target`
     // fires "destroyed", by which point `entry` has long been assigned.
@@ -421,14 +484,11 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     return this.registerForward(this.forwardEntries, entry, () => {});
   }
 
-  forwardPreviewFrames(target: WebContents, options: PreviewFrameForwardOptions): FrameForward {
-    // Same refusal rules as forwardFrames, plus bounds the native tap
-    // would reject anyway — judged after rounding, which is what reaches the
-    // tap (0.4 would otherwise register and then fail as preview-unavailable).
-    if (this._disposed || target.isDestroyed()) return inertForward();
-    const bounds = toPreviewBounds(options.width, options.height);
-    if (bounds === null) return inertForward();
-
+  private registerPreview(
+    target: WebContents,
+    options: PreviewFrameForwardOptions,
+    bounds: PreviewBounds,
+  ): FrameForward {
     const entry: PreviewEntry = {
       target,
       extraArgs: options.extraArgs ?? [],
@@ -437,15 +497,13 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
       height: bounds.height,
       onDestroyed: (): void => {
         this.previewEntries.delete(entry);
-        this.applyPreviewTap();
+        this.reconcileTap();
       },
       lastStatus: null,
     };
-    const forward = this.registerForward(this.previewEntries, entry, () => {
-      this.applyPreviewTap();
+    return this.registerForward(this.previewEntries, entry, () => {
+      this.reconcileTap();
     });
-    this.applyPreviewTap();
-    return forward;
   }
 
   /**
@@ -492,89 +550,72 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
   /**
    * Reconcile the native preview tap with the registrations: off when there
    * are none, otherwise the oldest registration's bounds (one tap per
-   * bridge — the native sender downscales once per frame). A sender that
-   * cannot provide the tap (unsupported platform, pipeline failure, an old
-   * native binary without `setPreview`) is reported to every registration
-   * as `preview-unavailable`, never as `"error"`.
+   * bridge — the native sender downscales once per frame).
    */
-  private applyPreviewTap(): void {
-    if (this._disposed) return;
+  private reconcileTap(): void {
     const [oldest] = this.previewEntries;
-    const wanted: AppliedPreview | null = oldest
+    const wanted: PreviewBounds | null = oldest
       ? { width: oldest.width, height: oldest.height }
       : null;
-    const applied = this.appliedPreview;
-    if (wanted?.width === applied?.width && wanted?.height === applied?.height) return;
+    this.dispatch({ kind: "reconcile-tap", wanted });
+  }
 
-    try {
-      if (wanted === null) {
-        this.appliedPreview = null;
-        this.cancelPreviewPoll();
-        this.sender.setPreview(0, 0, null);
-        return;
-      }
-      this.sender.setPreview(wanted.width, wanted.height, (frame) => {
-        this.handlePreviewFrame(frame);
-      });
-      this.appliedPreview = wanted;
-    } catch (err) {
-      this.appliedPreview = null;
-      const defect: ForwardOutcome = { reason: "preview-unavailable", cause: toError(err) };
-      for (const entry of this.previewEntries) {
-        this.settleForward(entry, defect, this.previewEntries);
-      }
+  /**
+   * The `install-tap` effect. A sender that cannot provide the tap
+   * (unsupported platform, pipeline failure, an old native binary without
+   * `setPreview`) is reported to every registration as
+   * `preview-unavailable`, never as `"error"`.
+   */
+  private installPreviewTap(sender: NativeSender, bounds: PreviewBounds): void {
+    safeInstallTap(sender, bounds, (frame) => {
+      this.handlePreviewFrame(frame);
+    }).match(
+      () => {
+        this.dispatch({ kind: "tap-installed", bounds });
+      },
+      (error) => {
+        this.dispatch({ kind: "tap-failed", error });
+      },
+    );
+  }
+
+  private reportTapUnavailable(error: Error): void {
+    const defect: ForwardOutcome = { reason: "preview-unavailable", cause: error };
+    for (const entry of this.previewEntries) {
+      this.settleForward(entry, defect, this.previewEntries);
     }
   }
 
   /**
-   * Windows only: make sure the readback of the frame just sent is delivered
-   * even if no further send follows (a paused video, a static page). D3D11
-   * has no completion callback — without this, the native side only picks a
-   * finished readback up at the start of the *next* send. Arms one short
-   * timer at a time, only while the tap is on; the timer re-arms only while
-   * `pollPreview()` reports a pending readback, so an idle bridge holds no
-   * timer. Never scheduled where `previewPolling` is false (macOS).
+   * The `arm-poll` effect (Windows only): make sure the readback of the frame
+   * just sent is delivered even if no further send follows (a paused video,
+   * a static page). D3D11 has no completion callback — without this, the
+   * native side only picks a finished readback up at the start of the *next*
+   * send. The reducer arms one timer at a time, only while the tap is
+   * applied, and re-arms only while `pollPreview()` reports a pending
+   * readback, so an idle bridge holds no timer.
    */
-  private schedulePreviewPoll(): void {
-    if (!this.previewPolling || this.appliedPreview === null) return;
-    if (this.previewPollTimer !== null) return;
+  private armPreviewPoll(): void {
     const timer = setTimeout(() => {
-      this.previewPollTimer = null;
-      this.pollPreview();
+      this.dispatch({ kind: "poll-due" });
     }, PREVIEW_POLL_INTERVAL_MS);
     // A pending preview must not keep the process alive.
     timer.unref?.();
-    this.previewPollTimer = timer;
+    this.dispatch({ kind: "poll-armed", timer });
   }
 
-  private pollPreview(): void {
-    if (this._disposed || this.appliedPreview === null) return;
-    if (this.pollSenderPreview()) this.schedulePreviewPoll();
-  }
-
-  /**
-   * One native poll; finished readbacks are delivered synchronously through
-   * handlePreviewFrame. `true` while a readback is still pending.
-   */
-  private pollSenderPreview(): boolean {
-    try {
-      return this.sender.pollPreview();
-    } catch {
-      // An old native binary without pollPreview: nothing to poll for, the
-      // next send still delivers.
-      return false;
-    }
-  }
-
-  private cancelPreviewPoll(): void {
-    if (this.previewPollTimer === null) return;
-    clearTimeout(this.previewPollTimer);
-    this.previewPollTimer = null;
+  /** One native poll; finished readbacks are delivered synchronously through handlePreviewFrame. */
+  private pollPreview(sender: NativeSender): void {
+    // No pollPreview (an old binary): treat it as nothing pending.
+    if (safePollSender(sender).unwrapOr(false)) this.dispatch({ kind: "poll-pending" });
   }
 
   /** Native preview tap callback (JS thread): fan the frame out to every target. */
   handlePreviewFrame(frame: PreviewFrame): void {
-    if (this._disposed) return;
+    this.dispatch({ kind: "preview-frame", frame });
+  }
+
+  private fanOutPreview(frame: PreviewFrame): void {
     const message: PreviewFrameMessage = {
       width: frame.width,
       height: frame.height,
@@ -600,122 +641,183 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     }
   }
 
+  /**
+   * Resize the offscreen window and recreate the native sender. If the new
+   * sender fails, the previous size and sender are restored and the error is
+   * rethrown; if that rollback fails too, the bridge disposes itself (#116)
+   * and both errors are thrown together as an `AggregateError`.
+   */
   resize(width: number, height: number): void {
-    if (this._disposed) return;
-
-    const prevOpts = this.options;
-    this.options = { ...this.options, width, height };
-
-    // 1. Resize offscreen BrowserWindow. Under `"unit-scale"` DIP == px, so the
-    //    requested size passes through; under `"device-scale"` `pixelExact`
-    //    pre-divides by the primary display's scaleFactor.
-    const dip = resolveWindowDipSize(
-      this.options,
-      this.policy,
-      screen.getPrimaryDisplay().scaleFactor,
-    );
-    this._renderWindow.setSize(dip.width, dip.height);
-    this.restartSizeCorrection();
-
-    // 2. Recreate native sender with new dimensions.
-    //    Must stop the old sender first — Spout requires unique sender names.
-    //    Sender always stays in pixel-space regardless of pixelExact.
-    //    If the new sender fails, restore one with the original dimensions.
-    this.sender.stop();
-    try {
-      this.sender = this.createSender(this.options.name, width, height);
-    } catch (err) {
-      this.rollbackResize(prevOpts, err);
-    }
-    // The preview tap lives on the native sender, which was just replaced.
-    this.reapplyPreviewTap();
-
-    // 3. Update preview canvas size
-    this.previewManager?.updateSize(width, height);
-
-    this.emit("resize", width, height);
+    this.dispatch({ kind: "resize", width, height });
   }
 
   /**
-   * Restore the pre-resize window size and sender after the new sender
-   * failed, then rethrow `cause`. If the rollback sender fails too, the
-   * stopped sender cannot be replaced, so the bridge is disposed instead of
-   * staying alive on it (#116), and both errors are thrown together.
+   * The `set-window-size` effect. Under `"unit-scale"` DIP == px, so the
+   * requested size passes through; under `"device-scale"` `pixelExact`
+   * pre-divides by the primary display's scaleFactor.
    */
-  private rollbackResize(prevOpts: TextureBridgeOptions, cause: unknown): never {
-    this.options = prevOpts;
-    const prevDip = resolveWindowDipSize(
-      prevOpts,
-      this.policy,
-      screen.getPrimaryDisplay().scaleFactor,
-    );
-    this._renderWindow.setSize(prevDip.width, prevDip.height);
-    this.restartSizeCorrection();
-    try {
-      this.sender = this.createSender(prevOpts.name, prevOpts.width, prevOpts.height);
-    } catch (rollbackError) {
-      this.dispose();
-      throw new AggregateError(
-        [cause, rollbackError],
-        "resize failed and the previous sender could not be restored; the bridge was disposed",
-        { cause },
-      );
-    }
-    this.reapplyPreviewTap();
-    throw cause;
+  private setWindowSize(options: TextureBridgeOptions): void {
+    const dip = resolveWindowDipSize(options, this.policy, screen.getPrimaryDisplay().scaleFactor);
+    this._renderWindow.setSize(dip.width, dip.height);
   }
 
-  /** Re-install the preview tap on a freshly constructed sender. */
-  private reapplyPreviewTap(): void {
-    this.appliedPreview = null;
-    this.applyPreviewTap();
+  /** The `create-sender` effect; the outcome comes back as a follow-up event. The sender stays in pixel space. */
+  private recreateSender(options: TextureBridgeOptions, attempt: SenderAttempt): void {
+    safeCreateSender(this.createSender, options).match(
+      (sender) => {
+        this.dispatch({ kind: "sender-created", sender, attempt });
+      },
+      (error) => {
+        this.dispatch({ kind: "sender-failed", error, attempt });
+      },
+    );
   }
 
   dispose(): void {
-    if (this._disposed) return;
-    this._disposed = true;
+    this.dispatch({ kind: "dispose" });
+  }
 
-    // Destroy the offscreen window synchronously. `close()` is async and
-    // cancellable — it loses the race against `before-quit`, letting Chromium
-    // SIGKILL the OSR renderer and pop a crash dialog. Both known consumers
-    // independently worked around this by forcing `destroy()`; a hidden
-    // offscreen window has no user-facing close semantics to honor.
-    if (!this._renderWindow.isDestroyed()) {
-      this._renderWindow.destroy();
-    }
+  [Symbol.dispose](): void {
+    this.dispose();
+  }
 
-    // Unhook every entry's "destroyed" listener before clearing — otherwise
-    // it stays registered on a caller-owned, possibly long-lived
-    // WebContents (e.g. the multiviewer window) forever, retaining this
-    // disposed bridge instance and eventually tripping
-    // MaxListenersExceededWarning across repeated create/dispose cycles.
+  /** Unhook every entry's "destroyed" listener, then clear both sets. */
+  private clearRegistrations(): void {
+    // Unhook before clearing — otherwise it stays registered on a
+    // caller-owned, possibly long-lived WebContents (e.g. the multiviewer
+    // window) forever, retaining this disposed bridge instance and
+    // eventually tripping MaxListenersExceededWarning across repeated
+    // create/dispose cycles.
     for (const entry of [...this.forwardEntries, ...this.previewEntries]) {
       unhookDestroyedListener(entry);
     }
     this.forwardEntries.clear();
     this.previewEntries.clear();
-    // Detach the preview tap explicitly before stopping: stop() would drop
-    // it too, but this keeps the teardown order independent of the native
-    // side (and of an old native binary without setPreview).
-    this.cancelPreviewPoll();
-    if (this.appliedPreview !== null) {
-      this.appliedPreview = null;
-      try {
-        this.sender.setPreview(0, 0, null);
-      } catch {
-        // stop() below releases the tap regardless.
-      }
-    }
-    this.sender.stop();
-    this.previewManager?.dispose();
-    this.previewManager = null;
-
-    this.emit("disposed");
-    this.removeAllListeners();
   }
 
-  [Symbol.dispose](): void {
-    this.dispose();
+  /**
+   * The only place that assigns the phase. Effects run in order. A plain
+   * loop with nothing collected: dispatch runs on every paint.
+   */
+  private dispatch(event: BridgeEvent): void {
+    for (const effect of this.reduce(event)) this.runEffect(effect);
+  }
+
+  /** `dispatch` for a `register` event: the handle its `register-*` / `refuse-forward` effect yields. */
+  private dispatchRegistration(event: BridgeEvent): FrameForward | undefined {
+    return this.reduce(event)
+      .map((effect) => this.runEffect(effect))
+      .find((handle) => handle !== undefined);
+  }
+
+  /** Reduce `event` and assign the next phase; the effects are for the caller to run, in order. */
+  private reduce(event: BridgeEvent): readonly BridgeEffect[] {
+    const { next, effects } = reduceBridge(this.phase, event, this.config);
+    this.phase = next;
+    return effects;
+  }
+
+  private runEffect(effect: BridgeEffect): FrameForward | undefined {
+    switch (effect.kind) {
+      case "deliver-paint":
+        this.deliverPaint(effect.texture, effect.sender, effect.previewManager);
+        return undefined;
+      case "release-texture":
+        effect.texture?.release?.();
+        return undefined;
+      case "arm-poll":
+        this.armPreviewPoll();
+        return undefined;
+      case "cancel-poll":
+        clearTimeout(effect.timer);
+        return undefined;
+      case "poll-sender":
+        this.pollPreview(effect.sender);
+        return undefined;
+      case "tick-fps": {
+        const fps = this.fpsCounter.tick();
+        if (fps !== null) this.emit("fps", fps);
+        return undefined;
+      }
+      case "correct-window-size":
+        this.correctWindowSize(effect.size);
+        return undefined;
+      case "set-window-size":
+        this.setWindowSize(effect.options);
+        return undefined;
+      case "stop-sender":
+        effect.sender.stop();
+        return undefined;
+      case "create-sender":
+        this.recreateSender(effect.options, effect.attempt);
+        return undefined;
+      case "request-reconcile":
+        this.reconcileTap();
+        return undefined;
+      case "install-tap":
+        this.installPreviewTap(effect.sender, effect.bounds);
+        return undefined;
+      case "remove-tap":
+        safeRemoveTap(effect.sender);
+        return undefined;
+      case "report-tap-unavailable":
+        this.reportTapUnavailable(effect.error);
+        return undefined;
+      case "update-preview-size":
+        effect.manager.updateSize(effect.width, effect.height);
+        return undefined;
+      case "emit-resize":
+        this.emit("resize", effect.width, effect.height);
+        return undefined;
+      case "throw":
+        throw effect.error;
+      case "fan-out-preview":
+        this.fanOutPreview(effect.frame);
+        return undefined;
+      case "create-preview-manager": {
+        const manager = new PreviewManager(
+          effect.options.width,
+          effect.options.height,
+          effect.options.preview,
+          (error) => {
+            this.reportPreviewError(error);
+          },
+        );
+        this.dispatch({ kind: "preview-manager-created", manager });
+        return undefined;
+      }
+      case "open-preview-window":
+        effect.manager.open();
+        return undefined;
+      case "close-preview-window":
+        effect.manager.close();
+        return undefined;
+      case "dispose-preview-manager":
+        effect.manager.dispose();
+        return undefined;
+      case "register-frames":
+        return this.registerFrames(effect.target, effect.options);
+      case "register-preview":
+        return this.registerPreview(effect.target, effect.options, effect.bounds);
+      case "refuse-forward":
+        return inertForward();
+      case "destroy-window":
+        if (!this._renderWindow.isDestroyed()) this._renderWindow.destroy();
+        return undefined;
+      case "clear-registrations":
+        this.clearRegistrations();
+        return undefined;
+      case "emit-disposed":
+        this.emit("disposed");
+        this.removeAllListeners();
+        return undefined;
+      // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
+      default: {
+        const _exhaustive: never = effect;
+        throw new Error(`unhandled bridge effect: ${JSON.stringify(_exhaustive)}`);
+      }
+      // mutator-enable
+    }
   }
 }
 

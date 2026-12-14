@@ -7,9 +7,13 @@
 //     cancelPreviewPoll), modelled with previewPolling = true;
 //   - the `_disposed` guards on handlePaint / forwardFrames / resize / dispose.
 //
-// Phase names for the R8b refactor (#257): the bridge is Live or Disposed
-// (`disposed`), the tap is Off / Applied / Polling (`appliedPreview` and
-// `pollTimer`).
+// Phase names (R8b, #257; `bridge-phase.ts`): the bridge is Live or Disposed
+// (`disposed`), the tap is Off / Applied / Polling{timer} (`appliedPreview`
+// and `pollTimer`: Polling is Applied with a timer, so a timer without a tap
+// cannot be represented). resize() runs as reducer steps: the reducer emits
+// stop-sender + create-sender, and the driver dispatches the outcome back
+// (sender-created / sender-failed); the reducer then decides between
+// reinstalling the tap and emitting "resize", rolling back, or disposing.
 //
 // Native facts the model relies on (packages/native/src/lib.rs):
 // - TextureSender.stop() drops the native sender, and with it the preview tap.
@@ -26,11 +30,14 @@
 // tick, as its own action. Targets "A" and "B" can each be destroyed; the
 // "destroyed" event reaches the bridge on a later tick, also its own action.
 //
-// Note: the poll timer can outlive the tap. When re-installing the tap after a
-// resize fails, applyPreviewTap sets appliedPreview to null but does not
-// cancel a timer that is already armed. That is harmless only because
-// pollPreview() checks `_disposed` / `appliedPreview` before polling; the
-// bugPollWithoutTap main shows the guard is what keeps it safe.
+// Before R8b the poll timer could outlive the tap: a failed install (for
+// example on the fresh sender after resize) set appliedPreview to null but
+// kept an armed timer. It was harmless (pollPreview() re-checked the tap) but
+// unrepresentable in the PreviewTap union, so the timer is now cancelled
+// whenever the tap leaves Applied/Polling (`timerOnlyWithTap`; the old
+// behaviour is bugTimerOutlivesTap). The pollPreview() guard is still
+// modelled: bugPollWithoutTap (no guard, plus the pre-R8b stale timer) shows
+// the guard is what keeps a stale poll safe.
 //
 //   invariant                        | correct | bug module
 //   ---------------------------------+---------+---------------------------
@@ -43,11 +50,13 @@
 //   deadTargetsArePruned             | holds   | bugAcceptDeadTarget
 //   noTimerAfterDispose              | holds   | bugKeepTimerOnDispose
 //   noPollWithoutTap                 | holds   | bugPollWithoutTap
+//   timerOnlyWithTap                 | holds   | bugTimerOutlivesTap
+//   resizeEventOnlyOnSuccess         | holds   | bugEmitResizeOnFailure
 //
 // Holds (expect "[ok] No violation found"):
 //   for inv in liveBridgeHasLiveSender appliedMatchesSender paintsDoNotFail noSendAfterDispose \
 //     statusOnlyForRegisteredForwards statusOnlyOnChange deadTargetsArePruned noTimerAfterDispose \
-//     noPollWithoutTap; do
+//     noPollWithoutTap timerOnlyWithTap resizeEventOnlyOnSuccess; do
 //     pnpm exec quint run specs/texture_bridge_resize.qnt --main=correct \
 //       --invariant=$inv --max-steps=12 --max-samples=30000 --seed=1; done
 //
@@ -61,6 +70,8 @@
 //   pnpm exec quint run specs/texture_bridge_resize.qnt --main=bugAcceptDeadTarget --invariant=deadTargetsArePruned --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/texture_bridge_resize.qnt --main=bugKeepTimerOnDispose --invariant=noTimerAfterDispose --max-steps=12 --max-samples=30000 --seed=1
 //   pnpm exec quint run specs/texture_bridge_resize.qnt --main=bugPollWithoutTap --invariant=noPollWithoutTap --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/texture_bridge_resize.qnt --main=bugTimerOutlivesTap --invariant=timerOnlyWithTap --max-steps=12 --max-samples=30000 --seed=1
+//   pnpm exec quint run specs/texture_bridge_resize.qnt --main=bugEmitResizeOnFailure --invariant=resizeEventOnlyOnSuccess --max-steps=12 --max-samples=30000 --seed=1
 module texture_bridge_resize {
   // ---- bug switches (all false in `correct`) ----
   // rollbackResize keeps the bridge alive on the stopped sender (before #116).
@@ -79,6 +90,10 @@ module texture_bridge_resize {
   const KEEP_TIMER_ON_DISPOSE: bool
   // pollPreview() has no `_disposed` / `appliedPreview` guard.
   const POLL_WITHOUT_TAP: bool
+  // A failed tap install / sender replacement keeps an armed poll timer (pre-R8b).
+  const TIMER_OUTLIVES_TAP: bool
+  // The reducer emits "resize" even when the new sender failed.
+  const EMIT_RESIZE_ON_FAILURE: bool
 
   pure val TARGETS = Set("A", "B")
   pure val MAX_ENTRIES = 3
@@ -92,6 +107,7 @@ module texture_bridge_resize {
     statusForReleased: bool, // a status was reported for an entry no longer registered
     repeatedStatus: bool, // a status was reported that equals the last one
     polledWithoutTap: bool, // sender.pollPreview() ran with no tap or after dispose
+    resizeOnFailure: bool, // "resize" was emitted for a resize whose new sender failed
   }
 
   type State = {
@@ -126,22 +142,23 @@ module texture_bridge_resize {
       destroyedPending: Set(),
       inflight: Set(),
       pollTimer: false,
-      g: { sentAfterDispose: false, statusForReleased: false, repeatedStatus: false, polledWithoutTap: false },
+      g: { sentAfterDispose: false, statusForReleased: false, repeatedStatus: false, polledWithoutTap: false, resizeOnFailure: false },
     },
   }
 
   // ---- preview tap ----
 
-  // applyPreviewTap(): skipped when wanted === applied. Removing the tap also
-  // cancels the poll; a failed install leaves appliedPreview null and does not
-  // touch the timer (see the header note).
+  // reconcile-tap: skipped when wanted === applied. Removing the tap cancels
+  // the poll; a failed install leaves the tap Off and cancels the poll too
+  // (kept armed under TIMER_OUTLIVES_TAP, see the header note).
   pure def applyTap(st: State, installOk: bool): State =
     if (st.disposed) st
     else {
       val wanted = st.previewEntries > 0
       if (wanted == st.appliedPreview) st
       else if (not(wanted)) { ...st, appliedPreview: false, senderHasTap: false, pollTimer: false }
-      else if (st.senderStopped or not(installOk)) { ...st, appliedPreview: false } // setPreview threw
+      else if (st.senderStopped or not(installOk)) // setPreview threw
+        { ...st, appliedPreview: false, pollTimer: if (TIMER_OUTLIVES_TAP) st.pollTimer else false }
       else { ...st, appliedPreview: true, senderHasTap: true }
     }
 
@@ -159,10 +176,17 @@ module texture_bridge_resize {
     s' = applyTap({ ...s, previewEntries: s.previewEntries - 1 }, true),
   }
 
-  // A fresh sender, tap re-installed through reapplyPreviewTap().
+  // sender-created: the tap starts Off on the fresh sender (its timer, armed
+  // for the stopped sender, is cancelled) and is reconciled again.
   pure def freshSender(st: State, installOk: bool): State =
-    if (SKIP_REAPPLY) { ...st, senderStopped: false, senderHasTap: false }
-    else applyTap({ ...st, senderStopped: false, senderHasTap: false, appliedPreview: false }, installOk)
+    val fresh = {
+      ...st,
+      senderStopped: false,
+      senderHasTap: false,
+      pollTimer: if (TIMER_OUTLIVES_TAP) st.pollTimer else false,
+    }
+    if (SKIP_REAPPLY) fresh
+    else applyTap({ ...fresh, appliedPreview: false }, installOk)
 
   // dispose(): forwards cleared, poll cancelled, tap detached, sender stopped.
   pure def disposeState(st: State): State = {
@@ -187,11 +211,14 @@ module texture_bridge_resize {
     nondet fallbackOk = Set(true, false).oneOf()
     nondet installOk = Set(true, false).oneOf()
     val stopped = { ...s, senderStopped: true, senderHasTap: false }
-    s' =
+    // "resize" is emitted only after sender-created for the resize attempt.
+    val emitted = newOk or EMIT_RESIZE_ON_FAILURE
+    val after =
       if (newOk) freshSender(stopped, installOk)
-      else if (fallbackOk) freshSender(stopped, installOk)
+      else if (fallbackOk) freshSender(stopped, installOk) // sender-failed(resize) -> rollback
       else if (ROLLBACK_STAYS_ALIVE) stopped
-      else disposeState(stopped), // createSender(prev) threw too
+      else disposeState(stopped) // sender-failed(rollback): createSender(prev) threw too
+    s' = { ...after, g: { ...after.g, resizeOnFailure: after.g.resizeOnFailure or (emitted and not(newOk)) } },
   }
 
   // ---- forwardFrames ----
@@ -348,40 +375,54 @@ module texture_bridge_resize {
 
   // sender.pollPreview() only runs while the tap is applied on a live bridge.
   val noPollWithoutTap: bool = not(s.g.polledWithoutTap)
+
+  // PreviewTap: a poll timer exists only in Polling, which is Applied plus a timer.
+  val timerOnlyWithTap: bool = not(s.pollTimer) or s.appliedPreview
+
+  // "resize" announces a size the bridge actually switched to.
+  val resizeEventOnlyOnSuccess: bool = not(s.g.resizeOnFailure)
 }
 
 module correct {
-  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false).*
+  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false, TIMER_OUTLIVES_TAP = false, EMIT_RESIZE_ON_FAILURE = false).*
 }
 
 module bugRollbackStaysAlive {
-  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = true, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false).*
+  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = true, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false, TIMER_OUTLIVES_TAP = false, EMIT_RESIZE_ON_FAILURE = false).*
 }
 
 module bugSkipReapply {
-  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = true, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false).*
+  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = true, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false, TIMER_OUTLIVES_TAP = false, EMIT_RESIZE_ON_FAILURE = false).*
 }
 
 module bugPaintAfterDispose {
-  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = true, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false).*
+  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = true, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false, TIMER_OUTLIVES_TAP = false, EMIT_RESIZE_ON_FAILURE = false).*
 }
 
 module bugSettleUnregistered {
-  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = true, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false).*
+  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = true, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false, TIMER_OUTLIVES_TAP = false, EMIT_RESIZE_ON_FAILURE = false).*
 }
 
 module bugNoDedupe {
-  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = true, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false).*
+  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = true, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false, TIMER_OUTLIVES_TAP = false, EMIT_RESIZE_ON_FAILURE = false).*
 }
 
 module bugAcceptDeadTarget {
-  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = true, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false).*
+  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = true, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false, TIMER_OUTLIVES_TAP = false, EMIT_RESIZE_ON_FAILURE = false).*
 }
 
 module bugKeepTimerOnDispose {
-  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = true, POLL_WITHOUT_TAP = false).*
+  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = true, POLL_WITHOUT_TAP = false, TIMER_OUTLIVES_TAP = false, EMIT_RESIZE_ON_FAILURE = false).*
 }
 
 module bugPollWithoutTap {
-  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = true).*
+  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = true, TIMER_OUTLIVES_TAP = true, EMIT_RESIZE_ON_FAILURE = false).*
+}
+
+module bugTimerOutlivesTap {
+  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false, TIMER_OUTLIVES_TAP = true, EMIT_RESIZE_ON_FAILURE = false).*
+}
+
+module bugEmitResizeOnFailure {
+  import texture_bridge_resize(ROLLBACK_STAYS_ALIVE = false, SKIP_REAPPLY = false, PAINT_AFTER_DISPOSE = false, SETTLE_UNREGISTERED = false, NO_DEDUPE = false, ACCEPT_DEAD_TARGET = false, KEEP_TIMER_ON_DISPOSE = false, POLL_WITHOUT_TAP = false, TIMER_OUTLIVES_TAP = false, EMIT_RESIZE_ON_FAILURE = true).*
 }
