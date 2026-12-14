@@ -19,6 +19,7 @@ Three tiers, one decision rule: **who owns the offscreen window, and where do fr
 | Forward frames from your **own** paint loop to a renderer | `forwardSharedTexture(textureInfo, target, extraArgs?)` | `@napolab/texture-bridge-core/electron` |
 | Receive external Syphon/Spout into your app (display only) | `createSharedTextureReceiver({ senderName, target })` + `.start()` | `@napolab/texture-bridge-renderer` |
 | Receive external Syphon/Spout as pixels in JS (analysis/export) | `createTextureReceiver({ senderName })` + `.start()` | `@napolab/texture-bridge-renderer` |
+| A monitor window that picks among several sources (local bridges and external senders) by a string ref | `createFrameSourceRouter([createLocalFrameSource(bridges), createSenderFrameSource()])` + `router.list()` / `router.connect("local:Deck-A", target, { extraArgs })` | `@napolab/texture-bridge-renderer` |
 | Raw RGBA push without Electron (sanity check / CI) | `sender.sendRgbaBuffer(buf, w, h)` | `@napolab/texture-bridge-core` |
 
 Any window that consumes forwarded or received shared-texture frames uses the same receiving pair: `const receiver = bindSharedTextureReceiver(sharedTexture, { registry })` + `receiver.consume(handlers)` from `@napolab/texture-bridge-renderer/client` (see receiving-shared-textures skill).
@@ -61,4 +62,4 @@ win.webContents.on("paint", (e) => {
 
 ## APIs That Do Not Exist
 
-Fabrications seen in the wild — if you find yourself writing these, stop and use the table above: `publishSharedTexture(win, opts)`, `forwardFrames({ sources, target })` as a free function, `receiveFrames()` / `subscribeFrames()`, `@napolab/texture-bridge/preload`, `sender.dispose()` (it's `stop()`), `new TextureSender({ name })` (it's positional `(name, width, height)`).
+Fabrications seen in the wild — if you find yourself writing these, stop and use the table above: `publishSharedTexture(win, opts)`, `forwardFrames({ sources, target })` as a free function, `receiveFrames()` / `subscribeFrames()`, `@napolab/texture-bridge/preload`, `sender.dispose()` (it's `stop()`; `using sender = new TextureSender(...)` also works via `[Symbol.dispose]`), `new TextureSender({ name })` (it's positional `(name, width, height)`).

@@ -16,14 +16,17 @@ Failures in this library take five shapes, and **which shape a given call uses i
 | `await createTextureBridge(options)` | **rejects** — called before `app.whenReady()`, native sender construction, renderer load failure |
 | `bridge.resize(w, h)` | **throws** — rebuilding the native sender can fail. Normally the size and the previous sender are restored and the original error is rethrown, so the bridge stays usable. If restoring the previous sender also fails, the bridge is **disposed** (`"disposed"` fires) and an `AggregateError` is thrown with `errors: [original, rollback]` and `cause: original`. Check `bridge.isDisposed` after catching |
 | `bridge.openPreview()` | **throws** — `new BrowserWindow` inside can fail |
+| `bridge` preview delivery and preview page load | **emit `"previewError"`, never `"error"`** — a `TextureImportError` / `TextureDeliveryError` (frame could not be imported / sent to the preview page) or a `PreviewLoadError` (the preview page failed to load; retried with backoff 250 ms → 5 s, reported once per run of failures). Fires once per failure streak. `bridge.previewFailure` holds the current one (or `null`) for a listener attached late. The main Syphon/Spout output is unaffected |
 | `bridge.forwardFrames(target, opts?)` | **cannot fail** — returns an inert `FrameForward` when the bridge is disposed or the target is dead. Read `.active` to tell the two apart |
-| `forward.dispose()`, `bridge.dispose()`, `bridge.closePreview()`, `sender.stop()`, receiver `start()` / `stop()` / `dispose()` / `setFlipY()` | **cannot fail** — idempotent |
-| `sendTextureFromPaintEvent(sender, textureInfo)` | **returns a `PaintDefect`** for drops **and throws `TextureSendError`** on native send failure — both, on the same call |
+| `forward.dispose()`, `bridge.dispose()`, `bridge.closePreview()`, `sender.stop()` / `sender[Symbol.dispose]()` (`using`), receiver `start()` / `stop()` / `dispose()` / `setFlipY()` | **cannot fail** — idempotent |
+| `sendTextureFromPaintEvent(sender, textureInfo)` | **returns a `PaintDefect`** for drops **and throws `TextureSendError`** on native send failure — both, on the same call. On Windows, an NT handle that does not fit in a JS number also throws `TextureSendError`, with an `NtHandleRangeError` (`value: bigint`) as its `cause` |
 | `forwardSharedTexture(textureInfo, target, extraArgs?)` | **returns a `ForwardDefect`** — never throws, never rejects |
 | `sendImportedTexture(frame, imported, extraArgs?)` | **rejects** — async fn, so never a sync throw |
 | `new TextureSender(...)`, `sender.send/sendSurface/sendRgbaBuffer`, `closeNativeHandle(buf)`, `listSenders()` | **throw** (native) |
 | `createTextureReceiver(opts)`, `createSharedTextureReceiver(opts)` | **throw** — construction only (no such sender). `createSharedTextureReceiver` also throws `TypeError` for a non-positive `pollIntervalMs`; `createTextureReceiver` does not validate it |
 | `bridge` paint pipeline, receiver poll loops and push subscriptions, `SenderDiscovery` | **emit** — `"error"`, plus `"frameDropped"` (`PaintDefect`) on a bridge. A push receiver whose frames are dropped natively (unsupported pixel format, unresolvable multisampled Spout texture, failed GPU copy) emits one `FrameReceiveError` per state change, with the native error (`code`) as `cause`; a sender that keeps dropping frames for the same reason is reported once and does not trip the breaker. Forward failures reach neither: they surface on `"forwardStatus"` (and `options.onStatus`) as state changes |
+| `bindSharedTextureReceiver(sharedTexture, { registry })` (renderer) | **throws** — `TypeError` when `registry` is missing, `SharedTextureReceiverAlreadyBoundError` when the target already has a live binding in that registry. `receiver.consume()` after `receiver.dispose()` throws `SharedTextureReceiverDisposedError` |
+| `createFrameSourceRouter(plugins)` / `router.connect(ref, target, opts?)` / `router.dispose()` | **throw** — creation: `FrameSourcePrefixConflictError` (empty or duplicate prefix). `connect`: `UnknownFrameSourceError` (no prefix matches), `FrameSourceNotFoundError` (unknown id), `FrameSourceRouterDisposedError` (after `router.dispose()`), `FrameSourceDisposedError` (a sender plugin disposed directly). `dispose()` tries every plugin, then rethrows the first plugin error. A throwing `list()` goes to `onListError`, not to the caller |
 | `getPlatform()`, `sender.platform()`, `receiver.isConnected/getWidth/getHeight`, `bridge.isDisposed` | **cannot fail** — safe defaults. `bridge.isDisposed` also turns `true` when a failed `resize()` could not restore the previous sender |
 
 ## What to wrap
@@ -48,6 +51,7 @@ For the emitting surfaces, subscribe — do not wrap the call that set them up:
 ```typescript
 bridge.on("error", (error) => telemetry.report("deck.error", error));       // TextureSendError etc.
 bridge.on("frameDropped", (defect) => metrics.countDrop(defect.reason));    // NOT an error
+bridge.on("previewError", (error) => telemetry.report("deck.preview", error)); // preview only; output keeps going
 receiver.on("error", (error) => telemetry.report("receiver.error", error)); // typed classes
 ```
 
@@ -89,6 +93,7 @@ win.webContents.on("paint", (e) => {          // stays sync
 | Reporting a `PaintDefect` / `ForwardDefect` through the error channel | A dropped frame is not an incident. Count it. |
 | `bridge.resize(w, h)` unguarded in a settings-dialog handler | An uncaught throw in the main process takes the app down. This is one of the two throwing bridge methods. After catching, check `bridge.isDisposed`: when the previous sender could not be restored either, the bridge is gone and must be recreated. |
 | Assuming the bridge's `"frameDropped"` / `"error"` covers forwarding | Forwarding has its own channel: `"forwardStatus"` / `options.onStatus`. Neither of the other two ever fires for it. |
+| Assuming `"error"` covers the preview window | Preview import / send / page-load failures go to `"previewError"` only. A preview that failed before you subscribed is in `bridge.previewFailure`. |
 | Subscribing to nothing and calling forwarding "best-effort" | Best-effort means *the stream survives failures*, not *failures are invisible*. An unwatched forward that dies looks identical to a healthy one at every other layer — paint, sender, preview and `droppedReason` all stay green while the monitor sits black. |
 | Treating `forwardFrames()` as proof the wiring is live | A refused registration returns a handle too. `if (!forward.active)` right after the call is the one-line check that catches it. |
 

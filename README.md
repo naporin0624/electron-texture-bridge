@@ -30,6 +30,8 @@ Dependency direction: `texture-bridge-renderer` → `texture-bridge-core` → `t
 
 > Building from source, full prerequisites, packaging, and integration walkthroughs: **[docs/INSTALLATION.md](docs/INSTALLATION.md)**.
 
+> **Upgrading to 0.19 (breaking):** `bindSharedTextureReceiver` now takes a registry as its second argument. Create one per renderer process with `createSharedTextureBindingRegistry()` and pass it to every bind: `bindSharedTextureReceiver(sharedTexture, { registry })`. See [docs/API.md → Migrating from `bindSharedTextureReceiver(sharedTexture)`](docs/API.md#migrating-from-bindsharedtexturereceiversharedtexture).
+
 ## AI Agent Skills
 
 This repo ships **agent skills** that teach coding agents the real API surface of this library.
@@ -236,8 +238,10 @@ The texture stays GPU-resident from the sender all the way to the consumer canva
 - **Electron Native**: Built for Electron 40+'s `useSharedTexture` paint events and `sharedTexture` module
 - **WebGPU Preview**: Optional zero-copy preview window using `importExternalTexture`
 - **Native Thumbnails**: `bridge.forwardPreviewFrames()` downscales each frame on the GPU in the same submission as the Syphon/Spout send and delivers small RGBA frames to any window — far cheaper than forwarding full-resolution shared textures when you only show a thumbnail (see [docs/API.md](docs/API.md#texturebridgeforwardpreviewframestarget-options))
+- **Frame source router**: `createFrameSourceRouter([createLocalFrameSource(bridges), createSenderFrameSource()])` lets a monitor window list local bridges and external Syphon/Spout senders and connect one by ref (`"local:Deck-A"`, `"sender:Resolume"`); add a kind of source by writing one plugin (see [docs/API.md](docs/API.md#frame-source-plugins-createframesourcerouterplugins-options))
+- **Preview failure reporting**: preview import, delivery and page-load failures (`TextureImportError` / `TextureDeliveryError` / `PreviewLoadError`) are reported on the bridge's `"previewError"` event, once per failure streak, and `bridge.previewFailure` holds the current one. They never stop the Syphon/Spout output
 - **Factory APIs**: `createTextureBridge()` for sending, `createTextureReceiver()` for RGBA readback, `createSharedTextureReceiver()` for zero-copy GPU delivery — handle all boilerplate
-- **Low-Level API**: `sendTextureFromPaintEvent()`, `TextureReceiver`, and `closeNativeHandle()` for full control
+- **Low-Level API**: `sendTextureFromPaintEvent()`, `TextureReceiver`, and `closeNativeHandle()` for full control. `TextureSender` and `TextureReceiver` define `[Symbol.dispose]`, so `using sender = new TextureSender(...)` stops them at scope exit
 - **napi-rs**: Type-safe Rust → Node.js bindings with prebuilt binaries
 
 ## Supported Platforms
@@ -260,7 +264,7 @@ The texture stays GPU-resident from the sender all the way to the consumer canva
 
 ## Requirements
 
-- **Node.js** 20+
+- **Node.js** 20+ (`using` with the native classes needs a runtime with `Symbol.dispose`: Node.js 20.4+ / Electron 29+)
 - **Electron** 40.0.0+
 - **macOS** 11.0+ (Metal), or **Windows** with a DirectX 11 compatible GPU
 
@@ -336,7 +340,7 @@ pnpm --filter @napolab/texture-bridge-example run build:win
 |----------|--------------|
 | [docs/INSTALLATION.md](docs/INSTALLATION.md) | Prerequisites, building from source, integrating into your app, packaging, verification |
 | [docs/SENDING.md](docs/SENDING.md) | Capturing external pages, `includeAlpha` transparency, the low-level core paint loop, Retina/DPI correctness, no-Electron sanity check, electron-vite (ESM) |
-| [docs/RECEIVING.md](docs/RECEIVING.md) | Both receive paths, `createSharedTextureReceiver`, `bindSharedTextureReceiver` / `receiver.consume`, handle ownership, renderer context isolation |
+| [docs/RECEIVING.md](docs/RECEIVING.md) | Both receive paths, `createSharedTextureReceiver`, `createSharedTextureBindingRegistry` / `bindSharedTextureReceiver` / `receiver.consume`, handle ownership, renderer context isolation |
 | [docs/API.md](docs/API.md) | Full API reference for every exported symbol in all three packages |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Black output, paint events not firing, freezing, receiver problems per platform |
 | [docs/MIGRATION.md](docs/MIGRATION.md) | Electron 42 / OSR device scale, synchronous dispose (v0.14+), explicit disposal (v0.6+) |
