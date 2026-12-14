@@ -30,6 +30,8 @@ pnpm add @napolab/texture-bridge-renderer
 
 > ソースからのビルド、前提条件の詳細、パッケージング、統合の手順は **[docs/ja/INSTALLATION.md](../../docs/ja/INSTALLATION.md)** を参照してください。
 
+> **0.19 への更新（破壊的変更）:** `bindSharedTextureReceiver` は 2 つ目の引数に registry を取るようになりました。レンダラープロセスごとに `createSharedTextureBindingRegistry()` で 1 つ作り、すべての bind に渡します: `bindSharedTextureReceiver(sharedTexture, { registry })`。手順は [docs/ja/API.md → `bindSharedTextureReceiver(sharedTexture)` からの移行](../../docs/ja/API.md#bindsharedtexturereceiversharedtexture-からの移行) を参照してください。
+
 ## AI Agent Skills
 
 このリポジトリには、コーディングエージェントにこのライブラリの実際の API 表面を教える **エージェントスキル** が同梱されています。
@@ -233,8 +235,10 @@ GPU→CPU リードバック（Metal blit / D3D11 staging）に加え、ArrayBuf
 - **クロスプラットフォーム**: macOS は Syphon Metal、Windows は Spout
 - **Electron ネイティブ対応**: Electron 40+ の `useSharedTexture` paint イベントと `sharedTexture` モジュール向けに構築
 - **WebGPU プレビュー**: `importExternalTexture` を使用したゼロコピープレビューウィンドウ（オプション）
+- **フレームソースのルーター**: `createFrameSourceRouter([createLocalFrameSource(bridges), createSenderFrameSource()])` で、モニター用のウィンドウがローカルの bridge と外部の Syphon/Spout センダーを一覧し、ref（`"local:Deck-A"`、`"sender:Resolume"`）で 1 つにつなげる。ソースの種類は plugin を 1 つ書けば足せる
+- **プレビューの失敗の通知**: プレビューの import・配送・ページ読み込みの失敗（`TextureImportError` / `TextureDeliveryError` / `PreviewLoadError`）は bridge の `"previewError"` イベントで失敗の続く間に 1 回だけ届き、今の失敗は `bridge.previewFailure` で読める。Syphon/Spout の出力は止まらない
 - **ファクトリ API**: 送信用の `createTextureBridge()`、RGBA readback 用の `createTextureReceiver()`、ゼロコピー GPU 配送用の `createSharedTextureReceiver()` — 定型処理をすべて肩代わり
-- **低レベル API**: `sendTextureFromPaintEvent()`、`TextureReceiver`、`closeNativeHandle()` による完全な制御
+- **低レベル API**: `sendTextureFromPaintEvent()`、`TextureReceiver`、`closeNativeHandle()` による完全な制御。`TextureSender` と `TextureReceiver` は `[Symbol.dispose]` を持つので、`using sender = new TextureSender(...)` でスコープを抜けるときに止まる
 - **napi-rs**: 型安全な Rust → Node.js バインディング（プリビルドバイナリ付き）
 
 ## 対応プラットフォーム
@@ -257,7 +261,7 @@ GPU→CPU リードバック（Metal blit / D3D11 staging）に加え、ArrayBuf
 
 ## 必要要件
 
-- **Node.js** 20+
+- **Node.js** 20+（ネイティブクラスを `using` で使うには `Symbol.dispose` のあるランタイムが必要: Node.js 20.4+ / Electron 29+）
 - **Electron** 40.0.0+
 - **macOS** 11.0+（Metal）、または DirectX 11 対応 GPU を搭載した **Windows**
 
@@ -329,7 +333,7 @@ pnpm --filter @napolab/texture-bridge-example run build:win
 |----------|--------------|
 | [docs/ja/INSTALLATION.md](../../docs/ja/INSTALLATION.md) | 前提条件、ソースからのビルド、アプリへの統合、パッケージング、検証 |
 | [docs/ja/SENDING.md](../../docs/ja/SENDING.md) | 外部ページのキャプチャ、`includeAlpha` による透過、低レベル core の paint ループ、Retina/DPI の正確な扱い、Electron 無しのサニティチェック、electron-vite（ESM） |
-| [docs/ja/RECEIVING.md](../../docs/ja/RECEIVING.md) | 2 つの受信経路、`createSharedTextureReceiver`、`bindSharedTextureReceiver` / `receiver.consume`、ハンドルの所有権、レンダラーのコンテキスト分離 |
+| [docs/ja/RECEIVING.md](../../docs/ja/RECEIVING.md) | 2 つの受信経路、`createSharedTextureReceiver`、`createSharedTextureBindingRegistry` / `bindSharedTextureReceiver` / `receiver.consume`、ハンドルの所有権、レンダラーのコンテキスト分離 |
 | [docs/ja/API.md](../../docs/ja/API.md) | 3 パッケージすべてのエクスポートシンボルの完全な API リファレンス |
 | [docs/ja/TROUBLESHOOTING.md](../../docs/ja/TROUBLESHOOTING.md) | 黒画面、paint イベントが発火しない、フリーズ、プラットフォームごとのレシーバー問題 |
 | [docs/ja/MIGRATION.md](../../docs/ja/MIGRATION.md) | Electron 42 / OSR デバイススケール、同期的な dispose（v0.14+）、明示的な破棄（v0.6+） |
