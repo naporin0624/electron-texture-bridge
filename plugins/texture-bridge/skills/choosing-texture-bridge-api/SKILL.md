@@ -16,13 +16,15 @@ Three tiers, one decision rule: **who owns the offscreen window, and where do fr
 | One offscreen page → Syphon/Spout, library owns the window | `await createTextureBridge(options)` (async, call after `app.whenReady()`) | `@napolab/texture-bridge-renderer` |
 | Your own BrowserWindow + paint loop, full send control | `new TextureSender(name, w, h)` + `sendTextureFromPaintEvent(sender, textureInfo)` | `@napolab/texture-bridge-core` |
 | In-app monitor of a bridge's output (no Syphon hop) | `bridge.forwardFrames(target, { extraArgs })` | method on `TextureBridge` |
+| Small thumbnail of a bridge's output (CPU-side RGBA, works with `contextIsolation` on) | `bridge.forwardPreviewFrames(target, { width, height, extraArgs })` in main + `consumePreviewFrames(ipcRenderer, { onFrame })` in the preload | method on `TextureBridge`; consumer from `@napolab/texture-bridge-renderer/client` |
 | Forward frames from your **own** paint loop to a renderer | `forwardSharedTexture(textureInfo, target, extraArgs?)` | `@napolab/texture-bridge-core/electron` |
 | Receive external Syphon/Spout into your app (display only) | `createSharedTextureReceiver({ senderName, target })` + `.start()` | `@napolab/texture-bridge-renderer` |
+| One external Syphon/Spout source shown in several windows | `createSharedTextureReceiver({ senderName })` (`target` is optional) + `receiver.forwardFrames(target, { extraArgs })` per window + `.start()` | `@napolab/texture-bridge-renderer` |
 | Receive external Syphon/Spout as pixels in JS (analysis/export) | `createTextureReceiver({ senderName })` + `.start()` | `@napolab/texture-bridge-renderer` |
 | A monitor window that picks among several sources (local bridges and external senders) by a string ref | `createFrameSourceRouter([createLocalFrameSource(bridges), createSenderFrameSource()])` + `router.list()` / `router.connect("local:Deck-A", target, { extraArgs })` | `@napolab/texture-bridge-renderer` |
 | Raw RGBA push without Electron (sanity check / CI) | `sender.sendRgbaBuffer(buf, w, h)` | `@napolab/texture-bridge-core` |
 
-Any window that consumes forwarded or received shared-texture frames uses the same receiving pair: `const receiver = bindSharedTextureReceiver(sharedTexture, { registry })` + `receiver.consume(handlers)` from `@napolab/texture-bridge-renderer/client` (see receiving-shared-textures skill).
+Any window that consumes forwarded or received shared-texture frames (everything above except `forwardPreviewFrames`) uses the same receiving pair: `const receiver = bindSharedTextureReceiver(sharedTexture, { registry })` + `receiver.consume(handlers)` from `@napolab/texture-bridge-renderer/client` (see receiving-shared-textures skill).
 
 ## forwardFrames vs forwardSharedTexture
 

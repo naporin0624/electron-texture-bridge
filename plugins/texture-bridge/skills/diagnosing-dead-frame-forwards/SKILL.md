@@ -44,6 +44,7 @@ If the upgrade cannot land immediately, the surviving seams are coarse and none 
 | `true` | `ok`, then nothing | The library is delivering. Stop looking at the bridge | the renderer: `bindSharedTextureReceiver(sharedTexture, { registry })` called (with `registry` from `createSharedTextureBindingRegistry()`, and not disposed)? consumer registered via `receiver.consume`? `VideoFrame` drawn? |
 | `true` | `target-destroyed` | Target died under the registration | re-register after the window is recreated |
 | `true` | `import-failed` / `send-failed` | GPU or IPC layer refused the frame; `cause` carries the error | the `cause`, then GPU/handle pressure |
+| `true` | `preview-unavailable` (`forwardPreviewFrames` only) | The native downscale tap could not be set up (unsupported platform, GPU pipeline failure, old native binary). The registration stays live and is retried on the next registration or `resize()` | the platform and the installed native binary version |
 
 ## An idle source emits nothing — by design
 

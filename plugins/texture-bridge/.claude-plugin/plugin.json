@@ -1,6 +1,6 @@
 {
   "name": "texture-bridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Usage, migration, and receiver skills for @napolab/texture-bridge — zero-copy GPU texture sharing for Electron offscreen windows (Syphon / Spout / renderer-to-renderer forwarding)",
   "author": {
     "name": "naporin0624",

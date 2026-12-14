@@ -76,7 +76,7 @@ Three properties of that handler are load-bearing, and adding forwarding is exac
 
 | Mistake | Reality |
 |---------|---------|
-| `bridge.forwardFrames(wc, { sourceId })` / `{ channel }` / `{ maxFps }` | Only `{ extraArgs: [...] }` exists. Rate control belongs to the receiver's rAF coalescing. |
+| `bridge.forwardFrames(wc, { sourceId })` / `{ channel }` / `{ maxFps }` | Only `{ extraArgs: [...], onStatus }` exist. Rate control belongs to the receiver's rAF coalescing. |
 | `forward.stop()` / `subscription.unsubscribe()` | `forward.dispose()`. |
 | Expecting forward failures on `bridge.on("error")` | Wrong channel. `bridge.on("forwardStatus")` (or `forwardFrames`'s `onStatus`) reports them as deduped state changes; with the primitive, read the resolved `ForwardDefect` yourself. |
 | Preview window with default `webPreferences` | Shared-texture consumption needs the receiver preload setup — see receiving-shared-textures skill. |

@@ -49,7 +49,7 @@ app.whenReady().then(async () => {
 });
 ```
 
-Renderer page: draw continuously (rAF loop); a static page stops producing paint frames. For worker-based rendering use `createWorkerRenderer` from `@napolab/texture-bridge-renderer/client` with `canvas.transferControlToOffscreen()`.
+Renderer page: draw continuously (rAF loop); a static page stops producing paint frames. For worker-based rendering use `createWorkerRenderer({ worker, width, height })` from `@napolab/texture-bridge-renderer/client` — it calls `canvas.transferControlToOffscreen()` and posts the `init` message for you.
 
 ## Electron 40 Retina/DPI Warning
 
