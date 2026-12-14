@@ -396,7 +396,7 @@ Low-level fan-out primitive: one `handler(...)` invokes all registered callbacks
 
 ### `createSharedTextureReceiver(options): SharedTextureReceiverBridge`
 
-Factory function that creates a **zero-copy GPU** receiver bridge. Polls `TextureReceiver.receiveSharedTexture()` and delivers each frame to a target renderer via Electron's `sharedTexture.importSharedTexture` + `sendSharedTexture` pair. Verified end-to-end on both Windows (Spout) and macOS (Syphon Metal).
+Factory function that creates a **zero-copy GPU** receiver bridge. Receives each frame from the native `TextureReceiver` — pushed through `TextureReceiver.onSharedTexture()` in `"push"` mode (the default on macOS / Windows), or polled with `TextureReceiver.receiveSharedTexture()` every `pollIntervalMs` in `"poll"` mode (the default elsewhere) — and delivers each frame to a target renderer via Electron's `sharedTexture.importSharedTexture` + `sendSharedTexture` pair. Verified end-to-end on both Windows (Spout) and macOS (Syphon Metal).
 
 ```typescript
 interface SharedTextureReceiverOptions {
@@ -407,6 +407,7 @@ interface SharedTextureReceiverOptions {
   appName?: string;                   // (macOS only) filter by application name
   serverUuid?: string;                // (macOS only) connect by server UUID
   extraArgs?: readonly unknown[];     // primary target only; forwarded to sendSharedTexture(..., ...args)
+  flipY?: boolean;                    // (macOS only) vertical flip on receive; default true. No-op on Windows
 }
 
 interface SharedTextureReceiverBridge {
@@ -414,10 +415,11 @@ interface SharedTextureReceiverBridge {
   on(event: "error", listener: (error: Error) => void): this;
   on(event: "disposed", listener: () => void): this;
 
-  start(): void;                      // begin polling
-  stop(): void;                       // pause polling (bridge can be started again)
+  start(): void;                      // begin receiving (push subscription or poll timer)
+  stop(): void;                       // pause receiving (bridge can be started again)
   dispose(): void;                    // terminal: stop + release native receiver
   [Symbol.dispose](): void;           // same as dispose()
+  setFlipY(flip: boolean): void;      // toggle flipY live, without recreating the receiver
 
   // fan-out: one native receive + one import per frame, sent to every target
   forwardFrames(target: Electron.WebContents, options?: FrameForwardOptions): FrameForward;
@@ -425,6 +427,10 @@ interface SharedTextureReceiverBridge {
   readonly isDisposed: boolean;
 }
 ```
+
+If subscribing to pushed frames fails at `start()`, the bridge emits a `FrameReceiveError` on `"error"` and falls back to polling (`pollIntervalMs` applies from then on).
+
+`flipY` chooses whether the macOS receive path flips the frame vertically while staging it for `importSharedTexture`, in both push and poll mode. It defaults to `true`, for consumers that expect a Y-down image layout (`drawImage(VideoFrame)`, WebGPU `importExternalTexture`). Pass `false` when the Syphon source already publishes the orientation `importSharedTexture` expects, e.g. a sender in another Electron window that publishes through this library. When `flipY` is omitted, the bridge leaves the native default as is. `setFlipY(flip)` changes it while the bridge runs, with the same meaning; it does nothing after `dispose()`. Both are no-ops on Windows, where Spout's receive path has no flip stage.
 
 `dispose()` is terminal and idempotent. After 10 consecutive `"error"` events the bridge stops itself automatically (circuit breaker) and emits one final error describing the shutdown. The breaker only counts while the bridge runs: a send to the primary `target` that was still in flight when the bridge stopped (by `stop()` or by the breaker) and then fails is still emitted on `"error"`, but it is not counted, so a stopped bridge never emits that final error (again).
 
