@@ -25,11 +25,14 @@ import type { Size } from "./frame-size-correction";
 import { Result } from "neverthrow";
 import {
   liveBridge,
+  paintRecipient,
   reduceBridge,
+  reducePaintDone,
   type BridgeConfig,
   type BridgeEffect,
   type BridgeEvent,
   type BridgePhase,
+  type BridgeStep,
   type ForwardRequest,
   type NativeSender,
   type PreviewBounds,
@@ -41,6 +44,14 @@ import {
   unhookDestroyedListener,
   type ForwardOutcome,
 } from "./forward-status";
+
+// The reducers bound once at module scope. A paint calls two of them, 60 times
+// a second; read through the import, each call pays the module namespace's
+// getter under vitest's module runner, which the A/B paint bench measures
+// (#342).
+const paintRecipientOf = paintRecipient;
+const reducePaintDoneOf = reducePaintDone;
+const reduceBridgeOf = reduceBridge;
 
 /**
  * Convert a pixel-space size to a device-independent (DIP) size for a given
@@ -331,12 +342,21 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     notifyForwardObserver(() => this.emit("forwardStatus", event), "forwardStatus listener");
   }
 
-  /** Handle a paint event from the offscreen BrowserWindow. */
+  /**
+   * Handle a paint event from the offscreen BrowserWindow. The reducer picks
+   * the recipient; after dispose there is none and the texture is only
+   * released (the sender is stopped).
+   */
   handlePaint(event: { texture?: PaintTexture }): void {
-    this.dispatch({ kind: "paint", texture: event.texture });
+    const live = paintRecipientOf(this.phase);
+    if (live === null) {
+      event.texture?.release?.();
+      return;
+    }
+    this.deliverPaint(event.texture, live.sender, live.previewManager);
   }
 
-  /** The `deliver-paint` effect: forwards, the native send, the preview, then the paint's follow-ups. */
+  /** Forwards, the native send, the preview, then the paint's follow-ups. */
   private deliverPaint(
     texture: PaintTexture | undefined,
     sender: NativeSender,
@@ -354,7 +374,9 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     const sent = this.sendPaintThenRelease(texture, texture.textureInfo, sender, previewManager);
 
     // A listener above may have disposed the bridge; the reducer drops the follow-up then.
-    this.dispatch({ kind: "paint-done", coded, sent });
+    for (const effect of this.commit(reducePaintDoneOf(this.phase, coded, sent, this.config))) {
+      this.runEffect(effect);
+    }
   }
 
   /** `sendPaint`, then release the paint texture whatever happened (an "error" listener may throw). */
@@ -695,10 +717,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     this.previewEntries.clear();
   }
 
-  /**
-   * The only place that assigns the phase. Effects run in order. A plain
-   * loop with nothing collected: dispatch runs on every paint.
-   */
+  /** Reduce `event`, then run its effects in order. */
   private dispatch(event: BridgeEvent): void {
     for (const effect of this.reduce(event)) this.runEffect(effect);
   }
@@ -712,19 +731,17 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
 
   /** Reduce `event` and assign the next phase; the effects are for the caller to run, in order. */
   private reduce(event: BridgeEvent): readonly BridgeEffect[] {
-    const { next, effects } = reduceBridge(this.phase, event, this.config);
-    this.phase = next;
-    return effects;
+    return this.commit(reduceBridgeOf(this.phase, event, this.config));
+  }
+
+  /** The only place that assigns the phase: take a reducer's step, return its effects to run in order. */
+  private commit(step: BridgeStep): readonly BridgeEffect[] {
+    this.phase = step.next;
+    return step.effects;
   }
 
   private runEffect(effect: BridgeEffect): FrameForward | undefined {
     switch (effect.kind) {
-      case "deliver-paint":
-        this.deliverPaint(effect.texture, effect.sender, effect.previewManager);
-        return undefined;
-      case "release-texture":
-        effect.texture?.release?.();
-        return undefined;
       case "arm-poll":
         this.armPreviewPoll();
         return undefined;

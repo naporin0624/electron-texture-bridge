@@ -11,7 +11,7 @@
  * Spec: specs/texture_bridge_resize.qnt (resize / rollback / tap / poll) and
  * specs/texture_bridge_size_correction.qnt (the size correction step).
  */
-import type { PaintTexture, PreviewFrame, TextureSender } from "@napolab/texture-bridge-core";
+import type { PreviewFrame, TextureSender } from "@napolab/texture-bridge-core";
 import type { WebContents } from "electron";
 import type { PreviewManager } from "./preview-manager";
 import {
@@ -71,14 +71,12 @@ export type ForwardRequest =
       readonly options: PreviewFrameForwardOptions;
     };
 
+/**
+ * Everything but a paint. A paint is decided by {@link paintRecipient} and
+ * {@link reducePaintDone}: they run once per frame, so they take their inputs
+ * as arguments instead of an event object and the driver calls them directly.
+ */
 export type BridgeEvent =
-  | { readonly kind: "paint"; readonly texture: PaintTexture | undefined }
-  | {
-      readonly kind: "paint-done";
-      readonly coded: Size | undefined;
-      /** The native send ran without throwing (the Windows poll is armed only then). */
-      readonly sent: boolean;
-    }
   | { readonly kind: "resize"; readonly width: number; readonly height: number }
   | {
       readonly kind: "sender-created";
@@ -100,13 +98,6 @@ export type BridgeEvent =
   | { readonly kind: "dispose" };
 
 export type BridgeEffect =
-  | {
-      readonly kind: "deliver-paint";
-      readonly texture: PaintTexture | undefined;
-      readonly sender: NativeSender;
-      readonly previewManager: PreviewManager | null;
-    }
-  | { readonly kind: "release-texture"; readonly texture: PaintTexture | undefined }
   | { readonly kind: "arm-poll" }
   | { readonly kind: "cancel-poll"; readonly timer: PollTimer }
   | { readonly kind: "poll-sender"; readonly sender: NativeSender }
@@ -251,15 +242,18 @@ const shouldArmPoll = (live: LiveBridge, config: BridgeConfig): boolean => {
 /** After a paint: arm the poll (only after a send), tick fps, then the codedSize correction step (#111). */
 const finishPaint = (
   live: LiveBridge,
-  event: { readonly coded: Size | undefined; readonly sent: boolean },
+  coded: Size | undefined,
+  sent: boolean,
   config: BridgeConfig,
 ): BridgeStep => {
-  const base = event.sent && shouldArmPoll(live, config) ? ARM_THEN_TICK : TICK_ONLY;
-  if (!config.sizeCorrectionEnabled || event.coded === undefined) {
+  const base = sent && shouldArmPoll(live, config) ? ARM_THEN_TICK : TICK_ONLY;
+  if (!config.sizeCorrectionEnabled || coded === undefined) {
     return { next: live, effects: base };
   }
-  const step = stepSizeCorrection(live.sizeCorrection, event.coded);
-  const next: LiveBridge = { ...live, sizeCorrection: step.state };
+  const step = stepSizeCorrection(live.sizeCorrection, coded);
+  // A settled correction hands its state back unchanged: keep the phase instead of copying it every frame.
+  const next: LiveBridge =
+    step.state === live.sizeCorrection ? live : { ...live, sizeCorrection: step.state };
   if (step.setSize === null) return { next, effects: base };
   return { next, effects: [...base, { kind: "correct-window-size", size: step.setSize }] };
 };
@@ -452,22 +446,8 @@ const register = (live: LiveBridge, request: ForwardRequest, targetAlive: boolea
 
 const reduceLive = (live: LiveBridge, event: BridgeEvent, config: BridgeConfig): BridgeStep => {
   switch (event.kind) {
-    case "paint":
-      return {
-        next: live,
-        effects: [
-          {
-            kind: "deliver-paint",
-            texture: event.texture,
-            sender: live.sender,
-            previewManager: live.previewManager,
-          },
-        ],
-      };
     case "poll-pending":
       return { next: live, effects: shouldArmPoll(live, config) ? ARM_ONLY : NONE };
-    case "paint-done":
-      return finishPaint(live, event, config);
     case "resize": {
       const options: TextureBridgeOptions = {
         ...live.options,
@@ -541,9 +521,6 @@ const reduceLive = (live: LiveBridge, event: BridgeEvent, config: BridgeConfig):
  */
 const reduceDisposed = (phase: BridgePhase, event: BridgeEvent): BridgeStep => {
   switch (event.kind) {
-    case "paint":
-      // The sender is stopped: drop the texture instead of a stream of teardown errors.
-      return { next: phase, effects: [{ kind: "release-texture", texture: event.texture }] };
     case "sender-created":
       return { next: phase, effects: [{ kind: "stop-sender", sender: event.sender }] };
     case "preview-manager-created":
@@ -555,7 +532,6 @@ const reduceDisposed = (phase: BridgePhase, event: BridgeEvent): BridgeStep => {
       return { next: phase, effects: [{ kind: "cancel-poll", timer: event.timer }] };
     case "register":
       return { next: phase, effects: [{ kind: "refuse-forward" }] };
-    case "paint-done":
     case "resize":
     case "sender-failed":
     case "reconcile-tap":
@@ -572,6 +548,52 @@ const reduceDisposed = (phase: BridgePhase, event: BridgeEvent): BridgeStep => {
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled bridge event: ${JSON.stringify(_exhaustive)}`);
+    }
+    // mutator-enable
+  }
+};
+
+/**
+ * Who delivers a paint: the Live phase (its sender and preview manager), or
+ * nobody after dispose, where the sender is stopped and the driver only
+ * releases the texture instead of a stream of teardown errors.
+ */
+export const paintRecipient = (phase: BridgePhase): LiveBridge | null => {
+  switch (phase.kind) {
+    case "live":
+      return phase;
+    case "disposed":
+      return null;
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
+    default: {
+      const _exhaustive: never = phase;
+      throw new Error(`unhandled bridge phase: ${JSON.stringify(_exhaustive)}`);
+    }
+    // mutator-enable
+  }
+};
+
+/**
+ * After a paint was delivered. A listener that ran during the paint may have
+ * disposed the bridge; then nothing follows (no fps tick, no correction, no
+ * poll: #189).
+ */
+export const reducePaintDone = (
+  phase: BridgePhase,
+  coded: Size | undefined,
+  /** The native send ran without throwing (the Windows poll is armed only then). */
+  sent: boolean,
+  config: BridgeConfig,
+): BridgeStep => {
+  switch (phase.kind) {
+    case "live":
+      return finishPaint(phase, coded, sent, config);
+    case "disposed":
+      return stay(phase);
+    // mutator-disable: exhaustive never default; bridge phases, taps, attempts, forward requests, events and effects are built only inside bridge.ts and bridge-phase.ts (not exported from the package entry points), and TS rejects a missing case
+    default: {
+      const _exhaustive: never = phase;
+      throw new Error(`unhandled bridge phase: ${JSON.stringify(_exhaustive)}`);
     }
     // mutator-enable
   }
