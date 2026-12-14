@@ -2,6 +2,37 @@
 
 破壊的変更とその対応方法を、新しいものから順に紹介します。
 
+## 移行ガイド: shared texture のバインド registry（v0.19+）
+
+### 破壊的変更: `bindSharedTextureReceiver` に `{ registry }` が必要になりました
+
+`bindSharedTextureReceiver(sharedTexture)` は 2 つ目の引数が必須になりました。以前のバージョンは、生きているバインドを module の中の隠れた set で管理していました。その set を、利用者が作って渡す registry に置き換えています。
+
+```diff
+-import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
+-const receiver = bindSharedTextureReceiver(sharedTexture);
++import {
++  bindSharedTextureReceiver,
++  createSharedTextureBindingRegistry,
++} from "@napolab/texture-bridge-renderer/client";
++const registry = createSharedTextureBindingRegistry();
++const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
+```
+
+- registry は preload のトップレベルで、バインドのそばに 1 つだけ作り、同じ renderer プロセスで後からバインドし直すときも使い回してください。
+- TypeScript では、registry を省くと型エラーになります。素の JS で省いたとき、または `{}` を渡したときは、呼び出しの時点で `TypeError`（"options.registry is required"）を投げ、target には何も設定しません。
+- 同じ registry にすでに生きているバインドがある `sharedTexture` をバインドすると、`SharedTextureReceiverAlreadyBoundError` を投げます。先に既存のバインドを `dispose()` してください。
+
+詳細: [`bindSharedTextureReceiver(sharedTexture)` からの移行](API.md#bindsharedtexturereceiversharedtexture-からの移行)
+
+### 0.19 で増えたもの（コードの変更は不要）
+
+- **native で捨てられた push のフレームを通知します。** push モードの `createSharedTextureReceiver` の bridge は、native の receiver が届けずに捨てたフレーム（対応していない pixel format、resolve できない multisample の Spout テクスチャ、GPU コピーの失敗）を、状態が変わるたびに 1 回、`"error"` に `FrameReceiveError` として出します。`cause` に native の `code`（`"UNSUPPORTED_PIXEL_FORMAT"`、`"UNRESOLVABLE_MULTISAMPLE"`、`"COPY_FAILED"`）が入り、サーキットブレーカーにも数えます。native の `TextureReceiver.onSharedTexture(callback, onError?)` を直接使っている場合は、`onError` を渡すと受け取れます。[`createSharedTextureReceiver`](API.md#createsharedtexturereceiveroptions-sharedtexturereceiverbridge) を参照してください。
+- **プレビューの失敗を通知します。** bridge は `"previewError"`（`TextureImportError`、`TextureDeliveryError`、`PreviewLoadError`）を失敗が続く間に 1 回だけ出し、今の失敗は `bridge.previewFailure` で読めます。`"error"` には出ず、Syphon/Spout の出力も止まりません。[`TextureBridge`](API.md#texturebridge) を参照してください。
+- **`[Symbol.dispose]` を native addon が持つようになりました。** `TextureSender` と `TextureReceiver` が自分で定義するので（`stop()` と同じ）、core を先に import しなくても `using` が使えます。`Symbol.dispose` のあるランタイム（Node.js 18.18+ / 20.4+、Electron 29+）が必要で、古いランタイムではメソッドが定義されません。[リソースのライフサイクル](API.md#リソースのライフサイクル) を参照してください。
+- **フレームソースのルーター。** `createFrameSourceRouter([createLocalFrameSource(bridges), createSenderFrameSource()])` で、ローカルの bridge と外部のセンダーを一覧し、ref（`"local:<name>"`、`"sender:<name>"`）で 1 つにつなげます。[Frame source plugin](API.md#frame-source-plugin-createframesourcerouterplugins-options) を参照してください。
+- **Windows のフレームサイズの補正。** Windows で Electron ≥ 41 のとき、`createTextureBridge` は小数のディスプレイスケーリングで要求より 1〜2 px 大きい・小さいフレームを描くウィンドウ（1920×1080 に対して 1921×1081 など）のサイズを補正します。ウィンドウのサイズを自分で決めている場合は `createTextureBridge({ correctFrameSize: false })` で止めてください。英語版の [TROUBLESHOOTING](../TROUBLESHOOTING.md) を参照してください。
+
 ## 移行ガイド: Electron 42 / OSR デバイススケール
 
 Electron 42 でオフスクリーンレンダリングのデフォルトデバイススケールファクターが `1.0` に変更されました（[breaking change](https://www.electronjs.org/docs/latest/breaking-changes)）。この変更を含む texture-bridge のリリース以降（CHANGELOG 参照）、`createTextureBridge` は Electron ≥ 41 で `offscreen.deviceScaleFactor: 1` を固定するため、`width`/`height` はどのディスプレイでも正確なピクセル数を意味するようになります。
