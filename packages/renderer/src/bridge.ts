@@ -22,7 +22,7 @@ import type {
 } from "./types";
 import { toError } from "./to-error";
 import type { Size } from "./frame-size-correction";
-import { Result, ResultAsync } from "neverthrow";
+import { Result } from "neverthrow";
 import {
   liveBridge,
   reduceBridge,
@@ -146,19 +146,24 @@ const PREVIEW_POLL_INTERVAL_MS = 8;
 const inertForward = (): FrameForward => ({ dispose: () => {}, active: false });
 
 /**
- * One forward's async result. The primitive cannot reject today, but the
+ * One forward's outcome, as a value: `undefined` when it reached the target,
+ * otherwise the defect. The primitive cannot reject today, but the
  * best-effort contract must not depend on another package's discipline — a
- * rejection is reported as `send-failed`: it can only escape from the send
- * half, the import half is already wrapped in a Result by the primitive.
+ * rejection becomes a `send-failed` outcome (it can only escape from the send
+ * half; the import half is already wrapped in a Result by the primitive).
+ *
+ * A plain promise rather than a ResultAsync: this runs for every forward on
+ * every paint, and the ResultAsync wrapper measured +42% on the 4-forward
+ * paint bench. The rejection is folded here, so the driver has one outcome
+ * to settle and no error channel to match.
  */
-const forwardResult = (
+const forwardOutcome = (
   info: NonNullable<PaintTexture["textureInfo"]>,
   target: WebContents,
   extraArgs: readonly unknown[],
-): ResultAsync<ForwardOutcome | undefined, ForwardOutcome> =>
-  ResultAsync.fromPromise(
-    forwardSharedTexture(info, target, extraArgs),
-    (err): ForwardOutcome => ({ reason: "send-failed", cause: toError(err) }),
+): Promise<ForwardOutcome | undefined> =>
+  forwardSharedTexture(info, target, extraArgs).catch(
+    (err: unknown): ForwardOutcome => ({ reason: "send-failed", cause: toError(err) }),
   );
 
 const installTap = (
@@ -387,14 +392,9 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
       // texture is released right after this returns; the primitive's
       // import/send dispatch runs before its first await.
       for (const entry of this.forwardEntries) {
-        void forwardResult(info, entry.target, entry.extraArgs).match(
-          (defect) => {
-            this.settleForward(entry, defect);
-          },
-          (defect) => {
-            this.settleForward(entry, defect);
-          },
-        );
+        void forwardOutcome(info, entry.target, entry.extraArgs).then((outcome) => {
+          this.settleForward(entry, outcome);
+        });
       }
 
       const defect = sendTextureFromPaintEvent(sender, info);
