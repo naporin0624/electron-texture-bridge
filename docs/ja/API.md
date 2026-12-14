@@ -283,7 +283,7 @@ registry は preload のトップレベルで bind と並べて作り、同じ�
 
 ### `createSharedTextureReceiver(options): SharedTextureReceiverBridge`
 
-**ゼロコピー GPU** レシーバーブリッジを作成するファクトリ関数です。`TextureReceiver.receiveSharedTexture()` をポーリングし、各フレームを Electron の `sharedTexture.importSharedTexture` + `sendSharedTexture` のペア経由で対象の renderer に配送します。Windows（Spout）と macOS（Syphon Metal）の両方でエンドツーエンド検証済みです。
+**ゼロコピー GPU** レシーバーブリッジを作成するファクトリ関数です。ネイティブの `TextureReceiver` からフレームを受け取ります。`"push"` モード（macOS / Windows のデフォルト）では `TextureReceiver.onSharedTexture()` で push されたフレームを、`"poll"` モード（それ以外のデフォルト）では `pollIntervalMs` ごとに `TextureReceiver.receiveSharedTexture()` でポーリングしたフレームを受け取り、各フレームを Electron の `sharedTexture.importSharedTexture` + `sendSharedTexture` のペア経由で対象の renderer に配送します。Windows（Spout）と macOS（Syphon Metal）の両方でエンドツーエンド検証済みです。
 
 ```typescript
 interface SharedTextureReceiverOptions {
@@ -294,6 +294,7 @@ interface SharedTextureReceiverOptions {
   appName?: string;                   // （macOS のみ）アプリケーション名でフィルタ
   serverUuid?: string;                // （macOS のみ）サーバー UUID で接続
   extraArgs?: readonly unknown[];     // primary target のみ。sendSharedTexture(..., ...args) へ転送される
+  flipY?: boolean;                    // （macOS のみ）受信時に上下反転する。デフォルト true。Windows では何もしない
 }
 
 interface SharedTextureReceiverBridge {
@@ -301,10 +302,11 @@ interface SharedTextureReceiverBridge {
   on(event: "error", listener: (error: Error) => void): this;
   on(event: "disposed", listener: () => void): this;
 
-  start(): void;                      // ポーリングを開始
-  stop(): void;                       // ポーリングを一時停止（再度 start 可能）
+  start(): void;                      // 受信を開始（push の購読またはポーリングのタイマー）
+  stop(): void;                       // 受信を一時停止（再度 start 可能）
   dispose(): void;                    // 終端: stop + ネイティブレシーバーの release
   [Symbol.dispose](): void;           // dispose() と同じ
+  setFlipY(flip: boolean): void;      // レシーバーを作り直さずに flipY を切り替える
 
   // fan-out: 1 フレームにつきネイティブ受信 1 回・import 1 回で全 target へ送る
   forwardFrames(target: Electron.WebContents, options?: FrameForwardOptions): FrameForward;
@@ -312,6 +314,10 @@ interface SharedTextureReceiverBridge {
   readonly isDisposed: boolean;
 }
 ```
+
+`start()` で push フレームの購読に失敗すると、ブリッジは `"error"` に `FrameReceiveError` を発火し、ポーリングに切り替えます（以後は `pollIntervalMs` が使われます）。
+
+`flipY` は、macOS の受信経路が `importSharedTexture` 用にフレームを用意するときに上下反転するかどうかを決めます。push と poll のどちらのモードでも効きます。デフォルトは `true` で、Y-down の画像レイアウトを前提とするコンシューマー（`drawImage(VideoFrame)`、WebGPU の `importExternalTexture`）向けです。Syphon のソースがすでに `importSharedTexture` の期待する向きで publish している場合（例: 別の Electron ウィンドウがこのライブラリで publish している sender）は `false` を渡します。`flipY` を省くと、ブリッジはネイティブのデフォルトをそのまま使います。`setFlipY(flip)` は動作中に同じ意味で切り替えます。`dispose()` の後は何もしません。Windows ではどちらも何もしません。Spout の受信経路には反転の段がないためです。
 
 `dispose()` は終端かつ冪等です。`"error"` イベントが 10 回連続すると、ブリッジは自動的に停止し（サーキットブレーカー）、シャットダウン理由を説明する最終エラーを 1 回発火します。サーキットブレーカーが数えるのは、ブリッジが動いている間だけです。止まった時点（`stop()` でもブレーカーでも）で primary の `target` への送信がまだ終わっておらず、あとで失敗した場合、その失敗は `"error"` には届きますが数えません。そのため、止まっているブリッジが最終エラーを（もう一度）発火することはありません。
 
