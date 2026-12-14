@@ -47,7 +47,9 @@ export interface FrameSourcePlugin {
   readonly group: string;
   list(): readonly FrameSourcePluginItem[];
   /**
-   * Throws `FrameSourceNotFoundError` when `id` is unknown. A plugin may also
+   * A plugin that can tell an unknown `id` throws `FrameSourceNotFoundError`
+   * (the local plugin does; the sender plugin does not, and an unknown sender
+   * fails when its receiver is created instead). A plugin may also
    * refuse once its own `dispose()` ran (the sender plugin throws
    * `FrameSourceDisposedError`); the router passes that throw through.
    */
