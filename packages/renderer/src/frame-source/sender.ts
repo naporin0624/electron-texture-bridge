@@ -57,10 +57,12 @@ const toReceiverKey = (senderName: string, choice: FlipYChoice): string => {
       return `${senderName}\u0000${choice.flipY}`;
     case "platform-default":
       return `${senderName}\u0000default`;
+    // mutator-disable: exhaustive never default; FlipYChoice is module-private and built only by toFlipYChoice, and TS rejects a missing case
     default: {
       const _exhaustive: never = choice;
       throw new Error(`unhandled flipY choice: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -75,10 +77,12 @@ const toReceiverOptions = (
       return { senderName, pollIntervalMs, flipY: choice.flipY };
     case "platform-default":
       return { senderName, pollIntervalMs };
+    // mutator-disable: exhaustive never default; FlipYChoice is module-private and built only by toFlipYChoice, and TS rejects a missing case
     default: {
       const _exhaustive: never = choice;
       throw new Error(`unhandled flipY choice: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -170,10 +174,12 @@ class SenderFrameSource implements FrameSourcePlugin {
         return undefined;
       case "refuse-connect":
         throw new FrameSourceDisposedError(effect.ref);
+      // mutator-disable: exhaustive never default; SenderSourceEffect is built only by reduceSenderSource in sender-source-lifecycle.ts (not exported from the package entry points), and TS rejects a missing case
       default: {
         const _exhaustive: never = effect;
         throw new Error(`unhandled sender source effect: ${JSON.stringify(_exhaustive)}`);
       }
+      // mutator-enable
     }
   }
 }

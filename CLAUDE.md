@@ -47,6 +47,7 @@ Quint と mutator を使った spec 駆動で開発を進めること。
     - monorepo なので root ではなくパッケージで実行する（例: `pnpm --filter ./packages/renderer exec mutator --since origin/main`）。config は `packages/renderer/mutator.config.ts` のようにパッケージごとにある
     - renderer で mutator を実行する前に core をビルドする（`pnpm --filter ./packages/core build`）。ビルドしないと mutator の型検査が core の型を解決できず、型の合わない mutant が CompileError にならずに生き残りとして出る
     - 等価な mutant は `mutator accept <key> --reason "..."` で記録する
+    - 網羅的な switch の `default: { const _exhaustive: never = ...; throw ... }` は accept せず、`// mutator-disable: <理由>` と `// mutator-enable` で default 節を囲む。accept の key は行に紐づくので、ファイルを編集するたびに外れる。コメントはコードと一緒に動く。理由には、その union がどこで作られるか（公開の入力では作れないこと）と、TS が case の漏れを弾くことを書く
     - 手順は `mutator` / `mutation-test-loop` skill に従う。これらの skill は `mutator init-skill` のコピーなので直接編集しない。mutator を更新したら root の `.claude/skills` に取り直す（`pnpm --filter ./packages/core exec mutator init-skill --force --dir ../../.claude/skills`）
 - Rust（`packages/native`）の網羅性は cargo-mutants で見ること（mutator は TypeScript だけが対象）
     - `cargo install --locked cargo-mutants` で入れ、repo の root で `cargo mutants -j 4` を実行する。config は `.cargo/mutants.toml`

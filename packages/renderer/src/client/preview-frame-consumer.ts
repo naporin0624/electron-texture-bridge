@@ -80,10 +80,12 @@ const disposeSubscription = (phase: SubscriptionPhase): SubscriptionStep => {
       };
     case "disposed":
       return { next: phase, effects: [] };
+    // mutator-disable: exhaustive never default; the subscription phase is module-private and built only inside this module, and TS rejects a missing case
     default: {
       const _exhaustive: never = phase;
       throw new Error(`unhandled subscription phase: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 

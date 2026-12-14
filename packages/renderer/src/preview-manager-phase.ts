@@ -86,10 +86,12 @@ const nextLoadFailure = (current: PreviewLoadFailure, error: Error): FailingLoad
       return { kind: "failing", count: 1, error };
     case "failing":
       return { ...current, count: current.count + 1 };
+    // mutator-disable: exhaustive never default; preview phases, events, effects and failures are built only inside preview-manager.ts and preview-manager-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = current;
       throw new Error(`unhandled load failure: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -253,10 +255,12 @@ const reduceClosed = <W extends PreviewWindow, L, F>(
     case "preview-sent":
     case "preview-failed":
       return unchanged(phase);
+    // mutator-disable: exhaustive never default; preview phases, events, effects and failures are built only inside preview-manager.ts and preview-manager-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled preview event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -456,10 +460,12 @@ const reduceOpen = <W extends PreviewWindow, L, F>(
       return unchanged(clearFailure(phase, event.win));
     case "preview-failed":
       return recordFailure(phase, event);
+    // mutator-disable: exhaustive never default; preview phases, events, effects and failures are built only inside preview-manager.ts and preview-manager-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled preview event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -497,10 +503,12 @@ const reduceClosing = <W extends PreviewWindow, L, F>(
     case "preview-sent":
     case "preview-failed":
       return unchanged(phase);
+    // mutator-disable: exhaustive never default; preview phases, events, effects and failures are built only inside preview-manager.ts and preview-manager-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled preview event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -517,10 +525,12 @@ export const reducePreview = <W extends PreviewWindow, L, F>(
       return reduceOpen(phase, event);
     case "closing":
       return reduceClosing(phase, event);
+    // mutator-disable: exhaustive never default; preview phases, events, effects and failures are built only inside preview-manager.ts and preview-manager-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = phase;
       throw new Error(`unhandled preview phase: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -533,10 +543,12 @@ export const trackedWindow = <W extends PreviewWindow, L>(phase: PreviewPhase<W,
     case "closed":
     case "closing":
       return null;
+    // mutator-disable: exhaustive never default; preview phases, events, effects and failures are built only inside preview-manager.ts and preview-manager-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = phase;
       throw new Error(`unhandled preview phase: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -547,10 +559,12 @@ const failureError = (failure: PreviewFailure): Error | null => {
     case "import":
     case "send":
       return failure.error;
+    // mutator-disable: exhaustive never default; preview phases, events, effects and failures are built only inside preview-manager.ts and preview-manager-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = failure;
       throw new Error(`unhandled preview failure: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -560,10 +574,12 @@ const loadFailureError = (loadFailure: PreviewLoadFailure): Error | null => {
       return null;
     case "failing":
       return loadFailure.error;
+    // mutator-disable: exhaustive never default; preview phases, events, effects and failures are built only inside preview-manager.ts and preview-manager-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = loadFailure;
       throw new Error(`unhandled load failure: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -582,9 +598,11 @@ export const reportedFailure = <W extends PreviewWindow, L>(
     case "closed":
     case "closing":
       return null;
+    // mutator-disable: exhaustive never default; preview phases, events, effects and failures are built only inside preview-manager.ts and preview-manager-phase.ts (not exported from the package entry points), and TS rejects a missing case
     default: {
       const _exhaustive: never = phase;
       throw new Error(`unhandled preview phase: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };

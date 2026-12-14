@@ -137,10 +137,12 @@ const teardown = <V extends ReceiverValues>(phase: Running<V>): readonly Receive
         { kind: "release-handle", frame: phase.held },
         { kind: "drop-queues" },
       ];
+    // mutator-disable: exhaustive never default; receiver and slot phases and events are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = phase;
       throw new Error(`unhandled running phase: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -215,10 +217,12 @@ const reduceIdle = <V extends ReceiverValues>(
       return { next: phase, effects: [{ kind: "add-target", forward: event.forward }] };
     case "set-flip-y":
       return { next: phase, effects: [{ kind: "set-flip-y", flip: event.flip }] };
+    // mutator-disable: exhaustive never default; receiver and slot phases and events are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled receiver event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -257,10 +261,12 @@ const reducePolling = <V extends ReceiverValues>(
       return { next: phase, effects: [{ kind: "add-target", forward: event.forward }] };
     case "set-flip-y":
       return { next: phase, effects: [{ kind: "set-flip-y", flip: event.flip }] };
+    // mutator-disable: exhaustive never default; receiver and slot phases and events are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled receiver event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -328,10 +334,12 @@ const reducePushing = <V extends ReceiverValues>(
       return { next: phase, effects: [{ kind: "add-target", forward: event.forward }] };
     case "set-flip-y":
       return { next: phase, effects: [{ kind: "set-flip-y", flip: event.flip }] };
+    // mutator-disable: exhaustive never default; receiver and slot phases and events are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled receiver event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -373,10 +381,12 @@ const reduceTripped = <V extends ReceiverValues>(
       return { next: phase, effects: [{ kind: "add-target", forward: event.forward }] };
     case "set-flip-y":
       return { next: phase, effects: [{ kind: "set-flip-y", flip: event.flip }] };
+    // mutator-disable: exhaustive never default; receiver and slot phases and events are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled receiver event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -405,10 +415,12 @@ const reduceDisposed = <V extends ReceiverValues>(
       return { next: phase, effects: [{ kind: "release-handle", frame: event.frame }] };
     case "send-settled":
       return { next: phase, effects: [{ kind: "finish-slot", slot: event.slot }] };
+    // mutator-disable: exhaustive never default; receiver and slot phases and events are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled receiver event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -428,10 +440,12 @@ export const reduceReceiver = <V extends ReceiverValues>(
       return reduceTripped(phase, event);
     case "disposed":
       return reduceDisposed(phase, event);
+    // mutator-disable: exhaustive never default; receiver and slot phases and events are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = phase;
       throw new Error(`unhandled receiver phase: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -490,10 +504,12 @@ const reduceSending = <S>(
       };
     case "finish":
       return { next: IDLE_SLOT, effects: releasing(slot.queued) };
+    // mutator-disable: exhaustive never default; receiver and slot phases and events are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled slot event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -512,10 +528,12 @@ const reduceIdleSlot = <S>(
     case "finish":
       // No-op rows: an idle slot has no queued frame to drop, send or release.
       return { next: slot, effects: [] };
+    // mutator-disable: exhaustive never default; receiver and slot phases and events are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled slot event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -526,9 +544,11 @@ export const reduceSlot = <S>(slot: SlotPhase<S>, event: SlotEvent<S>): SlotStep
       return reduceIdleSlot(slot, event);
     case "sending":
       return reduceSending(slot, event);
+    // mutator-disable: exhaustive never default; receiver and slot phases and events are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts, never from public input, and TS rejects a missing case
     default: {
       const _exhaustive: never = slot;
       throw new Error(`unhandled slot phase: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };

@@ -233,10 +233,12 @@ export class PreviewManager {
       case "remove-listener":
         ipcMain.removeListener("preview-ready", effect.listener);
         return;
+      // mutator-disable: exhaustive never default; PreviewEffect is built only by the reducer in preview-manager-phase.ts (PreviewManager is not exported from the package entry points), and TS rejects a missing case
       default: {
         const _exhaustive: never = effect;
         throw new Error(`unhandled preview effect: ${JSON.stringify(_exhaustive)}`);
       }
+      // mutator-enable
     }
   }
 

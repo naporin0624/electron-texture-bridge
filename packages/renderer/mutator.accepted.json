@@ -17,7 +17,7 @@
   },
   "11lti1cvkdb": {
     "reason": "exhaustive never default: SenderSourceEffect values are built only by reduceSenderSource inside the package, never from public input, so no runtime value can reach it",
-    "where": "src/frame-source/sender.ts:173:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+    "where": "src/frame-source/sender.ts:173:16 { const _exhaustive: never = effect; throw new Error(`unhan\u2026 -> {}"
   },
   "11nr1ddx4d7": {
     "reason": "label passed to notifyForwardObserver only appears in the console.error text of a throwing observer; no behavior depends on it",
@@ -25,7 +25,7 @@
   },
   "11tngjdshu3": {
     "reason": "exhaustive never default message: same as 11lti1cvkdb, unreachable for internally built effects",
-    "where": "src/frame-source/sender.ts:175:25 `unhandled sender source effect: ${JSON.stringify(_exhausti… -> ``"
+    "where": "src/frame-source/sender.ts:175:25 `unhandled sender source effect: ${JSON.stringify(_exhausti\u2026 -> ``"
   },
   "128my9hvgxf": {
     "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
@@ -97,7 +97,7 @@
   },
   "1gt2fd9h466": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/frame-source/shared-receiver.ts:496:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+    "where": "src/frame-source/shared-receiver.ts:496:16 { const _exhaustive: never = effect; throw new Error(`unhan\u2026 -> {}"
   },
   "1kilv0i970y": {
     "reason": "exhaustive never default in the discovery reducer/driver: phases, events and effects are only built inside discovery.ts / discovery-phase.ts (public methods map to fixed event kinds; start(intervalMs) only supplies a number), so no public or runtime input can reach an unknown kind",
@@ -109,7 +109,7 @@
   },
   "1nqxdzviy9e": {
     "reason": "exhaustive never default in the discovery reducer/driver: phases, events and effects are only built inside discovery.ts / discovery-phase.ts (public methods map to fixed event kinds; start(intervalMs) only supplies a number), so no public or runtime input can reach an unknown kind",
-    "where": "src/discovery.ts:77:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+    "where": "src/discovery.ts:77:16 { const _exhaustive: never = effect; throw new Error(`unhan\u2026 -> {}"
   },
   "1oqvhonsecp": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
@@ -117,7 +117,7 @@
   },
   "1rbcgw6lznz": {
     "reason": "exhaustive never default over `mode` (#266 check: public input, validated at runtime): createSharedTextureReceiver throws a TypeError for any mode other than \"push\" / \"poll\" before the bridge exists (#214, tested), so only those two values reach this switch",
-    "where": "src/shared-texture-receiver.ts:624:16 { const _exhaustive: never = this.mode; throw new Error(`un… -> {}"
+    "where": "src/shared-texture-receiver.ts:624:16 { const _exhaustive: never = this.mode; throw new Error(`un\u2026 -> {}"
   },
   "1rq139lkka0": {
     "reason": "machine name only appears in UnmatchedTransitionError; the receiver table has a row for every (phase, event) pair (4 phases x 8 events), so the reducer never throws",
@@ -125,7 +125,7 @@
   },
   "1tlu5n18p8h": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver.ts:585:18 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+    "where": "src/shared-texture-receiver.ts:585:18 { const _exhaustive: never = effect; throw new Error(`unhan\u2026 -> {}"
   },
   "1tm2rf3o6gk": {
     "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
@@ -141,7 +141,7 @@
   },
   "1vel3w0g8kz": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver.ts:854:20 { const _exhaustive: never = slot; throw new Error(`unhandl… -> {}"
+    "where": "src/shared-texture-receiver.ts:854:20 { const _exhaustive: never = slot; throw new Error(`unhandl\u2026 -> {}"
   },
   "1xj40d3gkd2": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
@@ -185,7 +185,7 @@
   },
   "27u3ofi8rls": {
     "reason": "never-default: BridgeEffect values are built only by reduceBridge; not reachable from public input",
-    "where": "src/bridge.ts:774:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+    "where": "src/bridge.ts:774:16 { const _exhaustive: never = effect; throw new Error(`unhan\u2026 -> {}"
   },
   "282fpzhad5": {
     "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
@@ -193,7 +193,7 @@
   },
   "2f2fnglqhl7": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver.ts:840:20 { const _exhaustive: never = result; throw new Error(`unhan… -> {}"
+    "where": "src/shared-texture-receiver.ts:840:20 { const _exhaustive: never = result; throw new Error(`unhan\u2026 -> {}"
   },
   "2fh8m7ggpw": {
     "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
@@ -233,7 +233,7 @@
   },
   "bdg3n6fwuf": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/frame-source/sender-connection.ts:193:25 `unhandled connection effect: ${JSON.stringify(_exhaustive)… -> ``"
+    "where": "src/frame-source/sender-connection.ts:193:25 `unhandled connection effect: ${JSON.stringify(_exhaustive)\u2026 -> ``"
   },
   "ce3ssn9uho": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
@@ -241,7 +241,7 @@
   },
   "cz75xt5l59": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver.ts:566:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+    "where": "src/shared-texture-receiver.ts:566:16 { const _exhaustive: never = effect; throw new Error(`unhan\u2026 -> {}"
   },
   "dh5ncirit8": {
     "reason": "machine name only appears in UnmatchedTransitionError; the sender source table has a row for every (phase, event) pair (2 phases x 4 events), so the reducer never throws",
@@ -249,7 +249,7 @@
   },
   "e0ek203dv1": {
     "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",
-    "where": "src/client/shared-texture-consumer.ts:224:14 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+    "where": "src/client/shared-texture-consumer.ts:224:14 { const _exhaustive: never = effect; throw new Error(`unhan\u2026 -> {}"
   },
   "eaqf8c0lap": {
     "reason": "exhaustive never default in the discovery reducer/driver: phases, events and effects are only built inside discovery.ts / discovery-phase.ts (public methods map to fixed event kinds; start(intervalMs) only supplies a number), so no public or runtime input can reach an unknown kind",
@@ -265,7 +265,7 @@
   },
   "ikzhbcrvdz": {
     "reason": "exhaustive never default (#266 check: not public input): ReceiverPhase / ReceiverEvent / ReceiverEffect, SlotPhase / SlotEvent / SlotEffect, FrameRoute, the send result and the TargetSlot kind are built only inside shared-texture-receiver.ts and shared-texture-receiver-phase.ts; no public option or callback argument carries them, so no runtime value reaches this branch",
-    "where": "src/shared-texture-receiver.ts:755:16 { const _exhaustive: never = route; throw new Error(`unhand… -> {}"
+    "where": "src/shared-texture-receiver.ts:755:16 { const _exhaustive: never = route; throw new Error(`unhand\u2026 -> {}"
   },
   "j9qjd4fdge": {
     "reason": "exhaustive never default: PreviewPhase / PreviewEvent / PreviewEffect values are built only inside preview-manager.ts and preview-manager-phase.ts (PreviewManager is not exported from the package entry points index / client / worker-protocol), so no public input can carry an unknown kind (#266); unreachable for every typed value",
@@ -285,7 +285,7 @@
   },
   "mpdpzxnaob": {
     "reason": "exhaustive never default of the receiver reducer/driver: ReceiverPhase, ReceiverEvent and ReceiverEffect values are built only inside receiver.ts and receiver-lifecycle.ts (no public input carries them), so no runtime value reaches this branch",
-    "where": "src/receiver.ts:135:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+    "where": "src/receiver.ts:135:16 { const _exhaustive: never = effect; throw new Error(`unhan\u2026 -> {}"
   },
   "mrecazlyy0": {
     "reason": "never-default: BridgePhase / PreviewTap / SenderAttempt / ForwardRequest / BridgeEvent are built only by bridge-phase.ts and the TextureBridgeImpl driver (ForwardRequest.kind is set inside forwardFrames / forwardPreviewFrames); not reachable from public input",
@@ -325,7 +325,7 @@
   },
   "vk42s07k1l": {
     "reason": "exhaustive never default: unreachable for every typed value (TS rejects a missing case), so no test input can reach it",
-    "where": "src/frame-source/sender-connection.ts:191:16 { const _exhaustive: never = effect; throw new Error(`unhan… -> {}"
+    "where": "src/frame-source/sender-connection.ts:191:16 { const _exhaustive: never = effect; throw new Error(`unhan\u2026 -> {}"
   },
   "vxk6osy1yg": {
     "reason": "exhaustive never default in the discovery reducer/driver: phases, events and effects are only built inside discovery.ts / discovery-phase.ts (public methods map to fixed event kinds; start(intervalMs) only supplies a number), so no public or runtime input can reach an unknown kind",
@@ -341,6 +341,6 @@
   },
   "yjz0mcl9kb": {
     "reason": "exhaustive never default over module-private lifecycle state: the value is only ever built inside this module (no public input can supply it), and TS rejects a missing case, so no runtime value reaches this branch",
-    "where": "src/client/preview-frame-consumer.ts:85:23 `unhandled subscription phase: ${JSON.stringify(_exhaustive… -> ``"
+    "where": "src/client/preview-frame-consumer.ts:85:23 `unhandled subscription phase: ${JSON.stringify(_exhaustive\u2026 -> ``"
   }
 }

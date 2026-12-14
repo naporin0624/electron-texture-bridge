@@ -247,10 +247,12 @@ const disposeBinding = (phase: BindingPhase): DisposeStep => {
       };
     case "disposed":
       return { next: phase, effects: [] };
+    // mutator-disable: exhaustive never default; the binding phase and dispose effect are module-private and built only inside this module, and TS rejects a missing case
     default: {
       const _exhaustive: never = phase;
       throw new Error(`unhandled binding phase: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -266,10 +268,12 @@ const runDisposeEffect = (
     case "reset-pool":
       effect.dispatcher.reset();
       return;
+    // mutator-disable: exhaustive never default; the binding phase and dispose effect are module-private and built only inside this module, and TS rejects a missing case
     default: {
       const _exhaustive: never = effect;
       throw new Error(`unhandled dispose effect: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -283,10 +287,12 @@ const consumeOn = (
       return registerConsumer(phase.dispatcher, handlers);
     case "disposed":
       throw new SharedTextureReceiverDisposedError();
+    // mutator-disable: exhaustive never default; the binding phase and dispose effect are module-private and built only inside this module, and TS rejects a missing case
     default: {
       const _exhaustive: never = phase;
       throw new Error(`unhandled binding phase: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 

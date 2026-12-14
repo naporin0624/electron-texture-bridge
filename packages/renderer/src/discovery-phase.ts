@@ -96,10 +96,12 @@ const reduceIdle = (
         next: { kind: "disposed", senders: phase.senders },
         effects: [{ kind: "remove-all-listeners" }],
       };
+    // mutator-disable: exhaustive never default; discovery phases and events are built only inside discovery.ts and discovery-phase.ts; public methods map to fixed event kinds, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled discovery event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -130,10 +132,12 @@ const reducePolling = (
       };
     case "list-failed":
       return { next: phase, effects: [{ kind: "emit-error", error: event.error }] };
+    // mutator-disable: exhaustive never default; discovery phases and events are built only inside discovery.ts and discovery-phase.ts; public methods map to fixed event kinds, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled discovery event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -151,10 +155,12 @@ const reduceDisposed = (
     case "listed":
     case "list-failed":
       return stay(phase);
+    // mutator-disable: exhaustive never default; discovery phases and events are built only inside discovery.ts and discovery-phase.ts; public methods map to fixed event kinds, and TS rejects a missing case
     default: {
       const _exhaustive: never = event;
       throw new Error(`unhandled discovery event: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
 
@@ -167,9 +173,11 @@ export const reduceDiscovery = (phase: DiscoveryPhase, event: DiscoveryEvent): D
       return reducePolling(phase, event);
     case "disposed":
       return reduceDisposed(phase, event);
+    // mutator-disable: exhaustive never default; discovery phases and events are built only inside discovery.ts and discovery-phase.ts; public methods map to fixed event kinds, and TS rejects a missing case
     default: {
       const _exhaustive: never = phase;
       throw new Error(`unhandled discovery phase: ${JSON.stringify(_exhaustive)}`);
     }
+    // mutator-enable
   }
 };
