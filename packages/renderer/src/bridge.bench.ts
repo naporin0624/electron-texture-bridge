@@ -74,6 +74,8 @@ const makeWindow = (webContents: EventEmitter): BrowserWindow => {
     webContents: Object.assign(webContents, { setFrameRate: (): void => {} }),
     loadURL: async (): Promise<void> => {},
     loadFile: async (): Promise<void> => {},
+    // The factory sizes the window again right after creating it (#102).
+    setSize: (): void => {},
     isDestroyed: (): boolean => false,
     destroy: (): void => {},
   };
