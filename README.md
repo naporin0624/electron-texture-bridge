@@ -307,10 +307,10 @@ Look for "ElectronVJ-ThreeJS" in your Syphon/Spout receiver application.
 
 ### Multi-Receiver Grid (multiviewer)
 
-The example also includes a second window that exercises `forwardFrames` end-to-end: **4 decks** (480×270 canvases) plus a **2×2 composite preview** (960×540) monitoring up to 4 sources at once. Each deck is independently assignable to one of two routes:
+The example also includes a second window that exercises `forwardFrames` end-to-end: **4 decks** (480×270 canvases) plus a **2×2 composite preview** (960×540) monitoring up to 4 sources at once. Sources are listed and connected through `createFrameSourceRouter([createLocalFrameSource(localBridges), createSenderFrameSource()])` — `router.list()` fills each deck's picker, and `router.connect(ref, multiviewerWindow.webContents, { extraArgs: [slot], flipY })` connects it. Each deck is independently assignable to one of two routes:
 
-- **`[local]`** — an in-process bridge forwarded via `bridge.forwardFrames(multiviewerWindow.webContents, { extraArgs: [slot] })`, the new zero-copy renderer→renderer path this feature adds.
-- **`[syphon]`** — an external Syphon/Spout sender received via the existing `createSharedTextureReceiver({ senderName, target, extraArgs: [slot] })` path.
+- **`[local]`** (`"local:<name>"`) — an in-process bridge forwarded via `bridge.forwardFrames(multiviewerWindow.webContents, { extraArgs: [slot] })`, the zero-copy renderer→renderer path.
+- **`[sender]`** (`"sender:<name>"`) — an external Syphon/Spout sender, received by one `createSharedTextureReceiver({ senderName })` shared by every deck showing that sender (per `flipY`) and delivered to the window with `receiver.forwardFrames(multiviewerWindow.webContents, { extraArgs: [slot] })`.
 
 The same source can be assigned to both routes at once (once forwarded directly, once round-tripped through Syphon/Spout) for side-by-side comparison. Four local sources ship out of the box so all 4 slots can be filled without any external sender: the example's own `ElectronVJ-ThreeJS` raymarching bridge, plus three lightweight `Grid-Demo-A/B/C` bridges (960×540, 30 fps, distinct hues). To iterate on the multiviewer alone, skip the heavy VJ bridge and the receiver-test window with `pnpm --filter @napolab/texture-bridge-example dev:multiviewer` (or `MULTIVIEWER_ONLY=1 electron-vite dev`) — the 3 `Grid-Demo-*` sources still fill the grid.
 
@@ -343,7 +343,7 @@ pnpm --filter @napolab/texture-bridge-example run build:win
 | [docs/RECEIVING.md](docs/RECEIVING.md) | Both receive paths, `createSharedTextureReceiver`, `createSharedTextureBindingRegistry` / `bindSharedTextureReceiver` / `receiver.consume`, handle ownership, renderer context isolation |
 | [docs/API.md](docs/API.md) | Full API reference for every exported symbol in all three packages |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Black output, paint events not firing, freezing, receiver problems per platform |
-| [docs/MIGRATION.md](docs/MIGRATION.md) | Electron 42 / OSR device scale, synchronous dispose (v0.14+), explicit disposal (v0.6+) |
+| [docs/MIGRATION.md](docs/MIGRATION.md) | Shared texture binding registry (v0.19+), Electron 42 / OSR device scale, synchronous dispose (v0.14+), explicit disposal (v0.6+) |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Repository layout and CI |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Mermaid diagrams of the current architecture: package/process map, send path, receive path and handle ownership, `forwardFrames` fan-out, native layers and threads |
 

@@ -57,6 +57,7 @@ npx skills add naporin0624/electron-texture-bridge@receiving-shared-textures
 npx skills add naporin0624/electron-texture-bridge@managing-frame-forward-lifecycle
 npx skills add naporin0624/electron-texture-bridge@delivering-imported-textures
 npx skills add naporin0624/electron-texture-bridge@handling-texture-bridge-failures
+npx skills add naporin0624/electron-texture-bridge@diagnosing-dead-frame-forwards
 ```
 
 グローバルにインストールする場合は `-g` を付けてください。
@@ -76,6 +77,7 @@ npx skills add naporin0624/electron-texture-bridge@handling-texture-bridge-failu
 | `managing-frame-forward-lifecycle` | `forwardFrames` ターゲットの登録・解除: 開閉を繰り返すモニターウィンドウ、繰り返される接続/切断、`MaxListenersExceededWarning`、転送まわりのリーク |
 | `delivering-imported-textures` | main からレンダラーへのテクスチャ配送: `importSharedTexture` / `sendSharedTexture` / `release()` を手動で扱う、`release()` をどこに置くべきか、`sendImportedTexture` vs `forwardSharedTexture` |
 | `handling-texture-bridge-failures` | エラーハンドリングとテレメトリ: どの呼び出しが throw/reject するか、defect としてモデル化されるか、emit されるか — `Result.fromThrowable` で何を包むべきか、無音の黒画面、ブリッジ呼び出しによる main プロセスのクラッシュ |
+| `diagnosing-dead-frame-forwards` | 転送したプレビュー/モニターが黒くなった、最後のフレームで固まった、"no signal" を出している — ログに何も出ないまま死んだプレビューや、Syphon/Spout は動いているのに一部のターゲットだけが死ぬ場合 |
 
 ## クイックスタート
 
@@ -305,10 +307,10 @@ Syphon/Spout レシーバーアプリで「ElectronVJ-ThreeJS」が表示され�
 
 ### Multi-Receiver Grid（マルチビューア）
 
-サンプルには、`forwardFrames` をエンドツーエンドで実演するもう 1 つのウィンドウも含まれています。**デッキ 4 面**（480×270 のキャンバス）と **2×2 の合成プレビュー**（960×540）で、最大 4 ソースを同時に監視できます。各デッキは 2 つの経路のどちらかを個別に割り当て可能です:
+サンプルには、`forwardFrames` をエンドツーエンドで実演するもう 1 つのウィンドウも含まれています。**デッキ 4 面**（480×270 のキャンバス）と **2×2 の合成プレビュー**（960×540）で、最大 4 ソースを同時に監視できます。ソースは `createFrameSourceRouter([createLocalFrameSource(localBridges), createSenderFrameSource()])` で一覧・接続します — `router.list()` が各デッキの選択肢を埋め、`router.connect(ref, multiviewerWindow.webContents, { extraArgs: [slot], flipY })` でつなぎます。各デッキは 2 つの経路のどちらかを個別に割り当て可能です:
 
-- **`[local]`** — 自プロセス内の bridge を `bridge.forwardFrames(multiviewerWindow.webContents, { extraArgs: [slot] })` で転送する経路。この機能で新たに追加された、ゼロコピーの renderer→renderer 経路の実証です。
-- **`[syphon]`** — 既存の `createSharedTextureReceiver({ senderName, target, extraArgs: [slot] })` で外部 Syphon/Spout sender を受信する経路。
+- **`[local]`**（`"local:<name>"`） — 自プロセス内の bridge を `bridge.forwardFrames(multiviewerWindow.webContents, { extraArgs: [slot] })` で転送する経路。ゼロコピーの renderer→renderer 経路です。
+- **`[sender]`**（`"sender:<name>"`） — 外部の Syphon/Spout sender を、その sender を表示するすべてのデッキで共有する 1 つの `createSharedTextureReceiver({ senderName })`（`flipY` ごと）で受信し、`receiver.forwardFrames(multiviewerWindow.webContents, { extraArgs: [slot] })` でウィンドウへ届ける経路。
 
 同じソースを両方の経路に同時に割り当てることもでき（一方は直接転送、もう一方は Syphon/Spout を経由した往復）、その場で挙動を比較できます。外部 sender がなくても 4 スロットすべて埋まるよう、ローカルソースを 4 本標準で用意しています: サンプル本体の `ElectronVJ-ThreeJS`（レイマーチング）bridge に加え、色相違いの軽量な `Grid-Demo-A/B/C` bridge（960×540・30fps）3 本です。マルチビューアだけを手早く確認したい場合は、重い VJ bridge と receiver-test ウィンドウを省く `pnpm --filter @napolab/texture-bridge-example dev:multiviewer`（`MULTIVIEWER_ONLY=1 electron-vite dev` 相当）で起動できます — グリッドは `Grid-Demo-*` の 3 本だけで埋まります。
 
@@ -341,7 +343,7 @@ pnpm --filter @napolab/texture-bridge-example run build:win
 | [docs/ja/RECEIVING.md](../../docs/ja/RECEIVING.md) | 2 つの受信経路、`createSharedTextureReceiver`、`createSharedTextureBindingRegistry` / `bindSharedTextureReceiver` / `receiver.consume`、ハンドルの所有権、レンダラーのコンテキスト分離 |
 | [docs/ja/API.md](../../docs/ja/API.md) | 3 パッケージすべてのエクスポートシンボルの完全な API リファレンス |
 | [docs/ja/TROUBLESHOOTING.md](../../docs/ja/TROUBLESHOOTING.md) | 黒画面、paint イベントが発火しない、フリーズ、プラットフォームごとのレシーバー問題 |
-| [docs/ja/MIGRATION.md](../../docs/ja/MIGRATION.md) | Electron 42 / OSR デバイススケール、同期的な dispose（v0.14+）、明示的な破棄（v0.6+） |
+| [docs/ja/MIGRATION.md](../../docs/ja/MIGRATION.md) | shared texture のバインド registry（v0.19+）、Electron 42 / OSR デバイススケール、同期的な dispose（v0.14+）、明示的な破棄（v0.6+） |
 | [docs/ja/DEVELOPMENT.md](../../docs/ja/DEVELOPMENT.md) | リポジトリ構成と CI |
 | [docs/ja/ARCHITECTURE.md](../../docs/ja/ARCHITECTURE.md) | 現在のアーキテクチャの Mermaid 図: パッケージとプロセスの対応、送信経路、受信経路とハンドルの所有権、`forwardFrames` のファンアウト、ネイティブのレイヤーとスレッド |
 
