@@ -22,6 +22,13 @@ import type {
 } from "./types";
 import { toError } from "./to-error";
 import {
+  SETTLE_FRAMES,
+  startSizeCorrection,
+  stepSizeCorrection,
+  type Size,
+  type SizeCorrectionState,
+} from "./frame-size-correction";
+import {
   notifyForwardObserver,
   toForwardStatus,
   unhookDestroyedListener,
@@ -183,11 +190,15 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
   private appliedPreview: AppliedPreview | null = null;
   private readonly previewPolling: boolean;
   private previewPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private sizeCorrection: SizeCorrectionState;
+  private readonly sizeCorrectionEnabled: boolean;
 
   /**
    * @param previewPolling Whether the native preview tap needs
    *   `sender.pollPreview()` to deliver a readback without a following send.
    *   Only D3D11 (Windows) does; on macOS the poll is never scheduled.
+   * @param platform Where the bridge runs; the frame size correction (#111)
+   *   only runs on `"win32"`.
    */
   constructor(
     renderWindow: BrowserWindow,
@@ -198,6 +209,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     createSender: TextureBridgeDeps["createSender"] = (name, width, height) =>
       new TextureSender(name, width, height),
     previewPolling: boolean = process.platform === "win32",
+    platform: NodeJS.Platform = process.platform,
   ) {
     super();
     this.previewPolling = previewPolling;
@@ -207,6 +219,9 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     this.options = options;
     this.policy = policy;
     this.createSender = createSender;
+    this.sizeCorrection = startSizeCorrection({ width: options.width, height: options.height });
+    this.sizeCorrectionEnabled =
+      options.correctFrameSize !== false && policy === "unit-scale" && platform === "win32";
   }
 
   get renderWindow(): BrowserWindow {
@@ -280,6 +295,10 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
       return;
     }
 
+    // Read before the release below; the correction runs last so a throwing
+    // setSize can neither leak the texture nor skip the fps tick.
+    const coded = texture.textureInfo.codedSize;
+
     try {
       // Best-effort monitors: the primitive reports defects, this driver
       // turns them into `forwardStatus` transitions instead of dropping them
@@ -324,6 +343,30 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
     if (fps !== null) {
       this.emit("fps", fps);
     }
+    this.correctFrameSize(coded);
+  }
+
+  /**
+   * On Windows under `"unit-scale"` (DIP == px), unless
+   * `correctFrameSize: false`, nudge the window by the difference between the
+   * painted and the requested size (#111: Windows at 150% paints 1921x1081
+   * for a 1920x1080 window). The rule and its bounds are in
+   * `frame-size-correction.ts`; the frame itself is still sent as painted.
+   */
+  private correctFrameSize(coded: Size | undefined): void {
+    if (!this.sizeCorrectionEnabled || coded === undefined) return;
+    const step = stepSizeCorrection(this.sizeCorrection, coded);
+    this.sizeCorrection = step.state;
+    if (step.setSize === null || this._renderWindow.isDestroyed()) return;
+    this._renderWindow.setSize(step.setSize.width, step.setSize.height);
+  }
+
+  /** Start correcting toward the size `resize()` or its rollback just set. */
+  private restartSizeCorrection(): void {
+    this.sizeCorrection = startSizeCorrection(
+      { width: this.options.width, height: this.options.height },
+      SETTLE_FRAMES,
+    );
   }
 
   openPreview(): void {
@@ -572,6 +615,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
       screen.getPrimaryDisplay().scaleFactor,
     );
     this._renderWindow.setSize(dip.width, dip.height);
+    this.restartSizeCorrection();
 
     // 2. Recreate native sender with new dimensions.
     //    Must stop the old sender first — Spout requires unique sender names.
@@ -606,6 +650,7 @@ export class TextureBridgeImpl extends EventEmitter implements TextureBridge {
       screen.getPrimaryDisplay().scaleFactor,
     );
     this._renderWindow.setSize(prevDip.width, prevDip.height);
+    this.restartSizeCorrection();
     try {
       this.sender = this.createSender(prevOpts.name, prevOpts.width, prevOpts.height);
     } catch (rollbackError) {
