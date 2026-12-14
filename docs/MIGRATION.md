@@ -2,6 +2,37 @@
 
 Breaking changes and how to move across them, newest first.
 
+## Migration: shared texture binding registry (v0.19+)
+
+### Breaking: `bindSharedTextureReceiver` needs a `{ registry }`
+
+`bindSharedTextureReceiver(sharedTexture)` now requires a second argument. Earlier versions tracked live bindings in a hidden module-level set; that set is now a registry you create and pass in.
+
+```diff
+-import { bindSharedTextureReceiver } from "@napolab/texture-bridge-renderer/client";
+-const receiver = bindSharedTextureReceiver(sharedTexture);
++import {
++  bindSharedTextureReceiver,
++  createSharedTextureBindingRegistry,
++} from "@napolab/texture-bridge-renderer/client";
++const registry = createSharedTextureBindingRegistry();
++const receiver = bindSharedTextureReceiver(sharedTexture, { registry });
+```
+
+- Create the registry once at the top level of the preload, next to the bind, and reuse it for any later re-bind in the same renderer process.
+- TypeScript callers get a type error if they omit it. Plain JS callers that omit it, or pass `{}`, get a `TypeError` ("options.registry is required") at the call, and nothing is installed on the target.
+- Binding a `sharedTexture` that already has a live binding in the same registry throws `SharedTextureReceiverAlreadyBoundError`; `dispose()` the existing binding first.
+
+Full reference: [Migrating from `bindSharedTextureReceiver(sharedTexture)`](API.md#migrating-from-bindsharedtexturereceiversharedtexture).
+
+### Also new in 0.19 (no code change required)
+
+- **Natively dropped push frames are reported.** In push mode, a `createSharedTextureReceiver` bridge now emits frames the native receiver drops (unsupported pixel format, unresolvable multisampled Spout texture, failed GPU copy) on `"error"` as a `FrameReceiveError`, once per state change, with the native `code` (`"UNSUPPORTED_PIXEL_FORMAT"`, `"UNRESOLVABLE_MULTISAMPLE"`, `"COPY_FAILED"`) on its `cause`. They count toward the circuit breaker. If you call the native `TextureReceiver.onSharedTexture(callback, onError?)` directly, pass `onError` to receive them. See [`createSharedTextureReceiver`](API.md#createsharedtexturereceiveroptions-sharedtexturereceiverbridge).
+- **Preview failures are reported.** The bridge emits `"previewError"` (`TextureImportError`, `TextureDeliveryError` or `PreviewLoadError`) once per failure streak, and `bridge.previewFailure` holds the current one. They never surface as `"error"` and never stop the Syphon/Spout output. See [`TextureBridge`](API.md#texturebridge).
+- **`[Symbol.dispose]` comes from the native addon.** `TextureSender` and `TextureReceiver` define it themselves (same as `stop()`), so `using` works without importing core first. It needs a runtime with `Symbol.dispose` (Node.js 18.18+ / 20.4+, Electron 29+); on an older runtime the method is not defined. See [Resource Lifecycle](API.md#resource-lifecycle).
+- **Frame source router.** `createFrameSourceRouter([createLocalFrameSource(bridges), createSenderFrameSource()])` lists local bridges and external senders and connects one by ref (`"local:<name>"`, `"sender:<name>"`). See [Frame source plugins](API.md#frame-source-plugins-createframesourcerouterplugins-options).
+- **Windows frame size correction.** On Windows with Electron ≥ 41, `createTextureBridge` corrects a window that paints 1–2 px larger or smaller than requested at fractional display scaling (e.g. 1921×1081 for 1920×1080). If you size the window yourself, turn it off with `createTextureBridge({ correctFrameSize: false })`. See [TROUBLESHOOTING](TROUBLESHOOTING.md).
+
 ## Migration: Electron 42 / OSR device scale
 
 Electron 42 changed offscreen rendering's default device scale factor to `1.0`

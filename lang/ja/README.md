@@ -235,7 +235,8 @@ GPU→CPU リードバック（Metal blit / D3D11 staging）に加え、ArrayBuf
 - **クロスプラットフォーム**: macOS は Syphon Metal、Windows は Spout
 - **Electron ネイティブ対応**: Electron 40+ の `useSharedTexture` paint イベントと `sharedTexture` モジュール向けに構築
 - **WebGPU プレビュー**: `importExternalTexture` を使用したゼロコピープレビューウィンドウ（オプション）
-- **フレームソースのルーター**: `createFrameSourceRouter([createLocalFrameSource(bridges), createSenderFrameSource()])` で、モニター用のウィンドウがローカルの bridge と外部の Syphon/Spout センダーを一覧し、ref（`"local:Deck-A"`、`"sender:Resolume"`）で 1 つにつなげる。ソースの種類は plugin を 1 つ書けば足せる
+- **ネイティブのサムネイル**: `bridge.forwardPreviewFrames()` は、Syphon/Spout への送信と同じ GPU の submission の中で各フレームを縮小し、小さな RGBA フレームを任意のウィンドウへ届ける。サムネイルを出すだけなら、フル解像度の共有テクスチャを転送するよりずっと軽い（[docs/ja/API.md](../../docs/ja/API.md#texturebridgeforwardpreviewframestarget-options) を参照）
+- **フレームソースのルーター**: `createFrameSourceRouter([createLocalFrameSource(bridges), createSenderFrameSource()])` で、モニター用のウィンドウがローカルの bridge と外部の Syphon/Spout センダーを一覧し、ref（`"local:Deck-A"`、`"sender:Resolume"`）で 1 つにつなげる。ソースの種類は plugin を 1 つ書けば足せる（[docs/ja/API.md](../../docs/ja/API.md#frame-source-plugin-createframesourcerouterplugins-options) を参照）
 - **プレビューの失敗の通知**: プレビューの import・配送・ページ読み込みの失敗（`TextureImportError` / `TextureDeliveryError` / `PreviewLoadError`）は bridge の `"previewError"` イベントで失敗の続く間に 1 回だけ届き、今の失敗は `bridge.previewFailure` で読める。Syphon/Spout の出力は止まらない
 - **ファクトリ API**: 送信用の `createTextureBridge()`、RGBA readback 用の `createTextureReceiver()`、ゼロコピー GPU 配送用の `createSharedTextureReceiver()` — 定型処理をすべて肩代わり
 - **低レベル API**: `sendTextureFromPaintEvent()`、`TextureReceiver`、`closeNativeHandle()` による完全な制御。`TextureSender` と `TextureReceiver` は `[Symbol.dispose]` を持つので、`using sender = new TextureSender(...)` でスコープを抜けるときに止まる
@@ -314,6 +315,10 @@ Syphon/Spout レシーバーアプリで「ElectronVJ-ThreeJS」が表示され�
 各デッキは直近に到着した 1 フレームのみを保持し、`requestAnimationFrame` ループが毎ティック、保持中のフレームをデッキキャンバスと合成キャンバスの該当象限へ描画します。そのため描画コストはディスプレイのリフレッシュレートに固定され、接続スロット数や各ソースの fps には比例しません。到着 fps（`onFrame` の呼び出し頻度）と描画 fps（`rAF` での実描画頻度）はデッキごとに分けて計測・表示します — ソースの fps とディスプレイのリフレッシュレートが一致しない場合、両者は乖離するためです。
 
 合成キャンバス自体が「renderer 側のアトラス」であり、4 ソースを転送前に GPU 上で 1 枚のテクスチャへアトラス化することはあえてしていません。アトラス化で節約できるのはフレームあたり数回の import/IPC 呼び出しだけ（この規模ではボトルネックになりません）で、代わりに main プロセス側の合成パスと 1 フレーム分の遅延が必要になり、低レイテンシなマルチビューアという目的には本末転倒だからです。
+
+### Preview Strip（`forwardPreviewFrames`）
+
+3 つ目のウィンドウは、すべてのローカルの bridge を、`bridge.forwardPreviewFrames(...)` から届く 384×216 以内のサムネイルとして並べ、それぞれの下にサイズ、到着 fps、`onStatus` の状態を表示します。デモ用の受信ウィンドウとは違い `contextIsolation` を有効にしたままです。`src/preload/preview-strip.ts` が `consumePreviewFrames(ipcRenderer)` でフレームを受け取り、バイト列をページへ transfer し、ページが `putImageData` で描画します。アプリに取り込むときはこの形をそのまま使えます。省くときは `PREVIEW_STRIP=0` を設定してください。
 
 ### サンプルアプリのパッケージング
 
