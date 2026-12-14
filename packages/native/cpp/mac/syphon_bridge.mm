@@ -8,6 +8,7 @@
 #import <condition_variable>
 #import <memory>
 #import <mutex>
+#import <unordered_set>
 #import <vector>
 
 // Syphon Metal Server のヘッダー（framework 内）
@@ -820,6 +821,9 @@ struct SyphonReceiverBridge {
     uint32_t            lastWidth;
     uint32_t            lastHeight;
     std::atomic<bool>   hasNewFrameFlag{false};
+    // Test support: identity of this receiver in the live-receiver registry
+    // (`syphon_debug_receiver_id_is_live`). Never reused, unlike the address.
+    uint64_t            debugId = 0;
 
     // CPU readback path: shared MTLBuffer reused per-frame.
     id<MTLBuffer>       stagingBuffer;
@@ -1296,6 +1300,26 @@ static void stage_push_frame(SyphonReceiverBridge* bridge,
     }
 }
 
+// Test support: the ids of receivers that were created and not yet destroyed,
+// so a test can observe that dropping a Rust `Receiver` really destroyed the
+// native one (#322). Touched only on create/destroy, never per frame. Ids are
+// never reused, so a receiver created later at the same address cannot make a
+// destroyed one look live.
+static std::mutex gLiveReceiversMutex;
+static std::unordered_set<uint64_t> gLiveReceivers;
+static std::atomic<uint64_t> gNextReceiverId{1};
+
+static void register_live_receiver(SyphonReceiverBridge* bridge) {
+    bridge->debugId = gNextReceiverId.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(gLiveReceiversMutex);
+    gLiveReceivers.insert(bridge->debugId);
+}
+
+static void unregister_live_receiver(const SyphonReceiverBridge* bridge) {
+    std::lock_guard<std::mutex> lock(gLiveReceiversMutex);
+    gLiveReceivers.erase(bridge->debugId);
+}
+
 // Build a receiver connected to the server `serverDesc` describes. Shared by
 // the directory lookup below and the in-process test hook.
 static SyphonReceiverHandle create_receiver_for_description(NSDictionary* serverDesc) {
@@ -1347,6 +1371,7 @@ static SyphonReceiverHandle create_receiver_for_description(NSDictionary* server
             return nullptr;
         }
 
+        register_live_receiver(bridge);
         return static_cast<SyphonReceiverHandle>(bridge);
     }
 }
@@ -1405,6 +1430,19 @@ SyphonReceiverHandle syphon_debug_receiver_create_for_server(SyphonBridgeHandle 
     }
 }
 
+// Test support (#322): the registry id of a live receiver, 0 for null.
+uint64_t syphon_debug_receiver_id(SyphonReceiverHandle handle) {
+    if (!handle) return 0;
+    return static_cast<SyphonReceiverBridge*>(handle)->debugId;
+}
+
+// Test support (#322): 1 while the receiver with this id has not been
+// destroyed, 0 after `syphon_receiver_destroy` (or for an unknown id).
+int syphon_debug_receiver_id_is_live(uint64_t id) {
+    std::lock_guard<std::mutex> lock(gLiveReceiversMutex);
+    return gLiveReceivers.count(id) ? 1 : 0;
+}
+
 void syphon_receiver_destroy(SyphonReceiverHandle handle) {
     if (!handle) return;
     @autoreleasepool {
@@ -1461,6 +1499,7 @@ void syphon_receiver_destroy(SyphonReceiverHandle handle) {
 
         bridge->commandQueue  = nil;
         bridge->device        = nil;
+        unregister_live_receiver(bridge);
         delete bridge;
     }
 }

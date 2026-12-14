@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Listener = (...args: never[]) => void;
 
-const ipcListeners: Array<(event: { sender: { id: number } }) => void> = [];
+const ipcListeners: Array<(event: { sender: { id: number } }, token?: unknown) => void> = [];
 const windows: MockWindow[] = [];
 const pendingLoad = { resolve: (): void => {} };
 
@@ -125,7 +125,8 @@ const paint = (): void => {
 const ackPreview = (): void => {
   const listener = ipcListeners.at(-1);
   if (!listener) throw new Error("expected a preview-ready listener");
-  listener({ sender: { id: windowAt(1).webContents.id } });
+  // The preview window's first page carries token 1 (#291).
+  listener({ sender: { id: windowAt(1).webContents.id } }, 1);
 };
 
 /** Start creating a bridge with a preview, and fail one preview import before it resolves. */

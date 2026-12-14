@@ -11,7 +11,8 @@
  * `SlotPhase`, driven the same way by `reduceSlot`.
  *
  * - `idle`: stopped, below the breaker threshold. `errors` survives `stop()`
- *   (only `start()` and a delivered send reset it).
+ *   (only `start()` and a delivered send reset it); failures are not counted
+ *   while stopped.
  * - `polling` / `pushing`: running, with the frame source that phase owns.
  *   `pushing.held` is the newest native frame that arrived while every live
  *   target was busy, kept unimported.
@@ -28,8 +29,9 @@
  *   (i)   `stop` while tripped is a no-op row: the phase stays tripped.
  *   (ii)  a primary send still in flight at the trip that settles
  *         `delivered` goes to idle with the count at 0.
- *   (iii) a late `failed` primary send is counted in idle and tripped, and
- *         can trip the stopped receiver again (#287).
+ *   (iii) a late `failed` primary send in idle or tripped is emitted but
+ *         not counted: the breaker only trips a running receiver, so a
+ *         stopped one never announces `ReceiverStoppedError` (#287).
  */
 
 /**
@@ -150,7 +152,7 @@ const teardown = <V extends ReceiverValues>(phase: Running<V>): readonly Receive
  * after it (#176).
  */
 const countFailure = <V extends ReceiverValues>(
-  phase: Phase<V, "idle" | "polling" | "pushing">,
+  phase: Running<V>,
   error: Error,
   stopping: readonly ReceiverEffect<V>[],
 ): ReceiverStep<V> => {
@@ -203,8 +205,8 @@ const reduceIdle = <V extends ReceiverValues>(
     case "frame-held":
       return { next: phase, effects: [{ kind: "release-handle", frame: event.frame }] };
     case "failed":
-      // #287: a late primary send failure still counts on a stopped receiver.
-      return countFailure(phase, event.error, []);
+      // (iii), #287: a late primary send failure is reported, not counted.
+      return { next: phase, effects: [{ kind: "emit-error", error: event.error }] };
     case "delivered":
       return resetCount(phase, event.shared);
     case "send-settled":
@@ -357,8 +359,8 @@ const reduceTripped = <V extends ReceiverValues>(
     case "frame-held":
       return { next: phase, effects: [{ kind: "release-handle", frame: event.frame }] };
     case "failed":
-      // (iii), #287: a late primary send failure trips the stopped receiver again.
-      return { next: phase, effects: [{ kind: "trip", error: event.error }] };
+      // (iii), #287: a late primary send failure is reported without tripping again.
+      return { next: phase, effects: [{ kind: "emit-error", error: event.error }] };
     case "delivered":
       // (ii): a send in flight at the trip that lands resets the count.
       return {
@@ -495,15 +497,33 @@ const reduceSending = <S>(
   }
 };
 
-/** Pure: no I/O, no mutation. */
-export const reduceSlot = <S>(slot: SlotPhase<S>, event: SlotEvent<S>): SlotStep<S> => {
-  switch (slot.phase) {
-    case "idle":
-      if (event.kind !== "offer") return { next: slot, effects: [] };
+const reduceIdleSlot = <S>(
+  slot: Extract<SlotPhase<S>, { phase: "idle" }>,
+  event: SlotEvent<S>,
+): SlotStep<S> => {
+  switch (event.kind) {
+    case "offer":
       return {
         next: { phase: "sending", queued: null },
         effects: [{ kind: "send", shared: event.shared }],
       };
+    case "drop":
+    case "advance":
+    case "finish":
+      // No-op rows: an idle slot has no queued frame to drop, send or release.
+      return { next: slot, effects: [] };
+    default: {
+      const _exhaustive: never = event;
+      throw new Error(`unhandled slot event: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+};
+
+/** Pure: no I/O, no mutation. */
+export const reduceSlot = <S>(slot: SlotPhase<S>, event: SlotEvent<S>): SlotStep<S> => {
+  switch (slot.phase) {
+    case "idle":
+      return reduceIdleSlot(slot, event);
     case "sending":
       return reduceSending(slot, event);
     default: {

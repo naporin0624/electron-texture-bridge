@@ -97,6 +97,16 @@ extern "C" {
         share_handle: u64,
         format: u32,
     ) -> *mut std::ffi::c_void;
+    /// Test-only (#331): never-reused id of a live receiver (0 for null), and
+    /// whether the receiver with that id has not been destroyed (1 / 0).
+    #[cfg(test)]
+    pub fn spout_debug_receiver_id(handle: SpoutReceiverHandle) -> u64;
+    #[cfg(test)]
+    pub fn spout_debug_receiver_id_is_live(id: u64) -> i32;
+    /// Test-only (#332): hold (1) / release (0) pending preview readbacks in
+    /// `spout_bridge_poll_preview`. -1 for a null handle.
+    #[cfg(test)]
+    pub fn spout_debug_hold_preview(handle: SpoutBridgeHandle, hold: i32) -> i32;
     #[cfg(test)]
     pub fn spout_debug_unpublish_sender(
         publication: *mut std::ffi::c_void,

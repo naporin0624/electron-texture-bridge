@@ -46,7 +46,11 @@ export interface FrameSourcePlugin {
   readonly prefix: string;
   readonly group: string;
   list(): readonly FrameSourcePluginItem[];
-  /** Throws `FrameSourceNotFoundError` when `id` is unknown */
+  /**
+   * Throws `FrameSourceNotFoundError` when `id` is unknown. A plugin may also
+   * refuse once its own `dispose()` ran (the sender plugin throws
+   * `FrameSourceDisposedError`); the router passes that throw through.
+   */
   connect(id: string, target: WebContents, options: FrameSourceConnectOptions): FrameForward;
   /** Release the plugin's resources (shared receivers, ...). Idempotent */
   dispose?(): void;

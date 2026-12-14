@@ -77,17 +77,36 @@ const refuseConnectWhenDisposed = defineTransition({
   }),
 });
 
-/** Add the receiver the driver built to the registry, and use it. */
+/**
+ * Add the receiver the driver built to the registry, and use it. If the key
+ * is already registered — the receiver factory re-entered `connect()` for
+ * the same key, and that inner connect registered first (#292) — keep the
+ * registered receiver: release the newcomer (it is idle, nothing uses it)
+ * and use the registered one, so every live receiver stays reachable from
+ * the registry and `dispose()` still releases it.
+ */
 const registerWhileOpen = defineTransition({
   from: "open",
   on: "register",
-  to: (state, event): SenderSourceStep => ({
-    next: {
-      phase: "open",
-      receivers: new Map([...state.receivers, [event.shared.key, event.shared]]),
-    },
-    effects: [{ kind: "use-receiver", shared: event.shared }],
-  }),
+  to: (state, event): SenderSourceStep => {
+    const registered = state.receivers.get(event.shared.key);
+    if (registered) {
+      return {
+        next: state,
+        effects: [
+          { kind: "release-receiver", shared: event.shared },
+          { kind: "use-receiver", shared: registered },
+        ],
+      };
+    }
+    return {
+      next: {
+        phase: "open",
+        receivers: new Map([...state.receivers, [event.shared.key, event.shared]]),
+      },
+      effects: [{ kind: "use-receiver", shared: event.shared }],
+    };
+  },
 });
 
 /**

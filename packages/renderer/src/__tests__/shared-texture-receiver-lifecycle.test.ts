@@ -1248,7 +1248,7 @@ describe("SharedTextureReceiverBridge edges out of a stopped breaker (#255)", ()
   const stopNotices = (errors: ReturnType<typeof vi.fn>): number =>
     errors.mock.calls.filter(([e]) => e instanceof ReceiverStoppedError).length;
 
-  it("(i) a stop() after the trip keeps it tripped: a late primary failure announces the stop again", async () => {
+  it("(i) a stop() after the trip keeps it tripped: a late primary failure is reported, not announced as a stop (#287)", async () => {
     const { primary, errors, bridge } = await startWithSendsInFlight();
     await rejectPushes(10);
     expect(stopNotices(errors)).toBe(1);
@@ -1257,8 +1257,21 @@ describe("SharedTextureReceiverBridge edges out of a stopped breaker (#255)", ()
     sendAt(sendsTo(primary), 0).reject(new Error("late send failure"));
     await flushPromises();
 
-    expect(errors.mock.calls.at(-2)?.[0]).toBeInstanceOf(TextureDeliveryError);
-    expect(stopNotices(errors)).toBe(2);
+    expect(errors.mock.calls.at(-1)?.[0]).toBeInstanceOf(TextureDeliveryError);
+    expect(stopNotices(errors)).toBe(1);
+    bridge.dispose();
+  });
+
+  it("#287: after a breaker trip, a late primary failure does not announce a second stop", async () => {
+    const { primary, errors, bridge } = await startWithSendsInFlight();
+    await rejectPushes(10);
+    expect(stopNotices(errors)).toBe(1);
+
+    sendAt(sendsTo(primary), 0).reject(new Error("late send failure"));
+    await flushPromises();
+
+    expect(errors.mock.calls.at(-1)?.[0]).toBeInstanceOf(TextureDeliveryError);
+    expect(stopNotices(errors)).toBe(1);
     bridge.dispose();
   });
 
@@ -1276,7 +1289,7 @@ describe("SharedTextureReceiverBridge edges out of a stopped breaker (#255)", ()
     bridge.dispose();
   });
 
-  it("(iii) #287: a late primary failure trips a receiver stopped one failure short", async () => {
+  it("(iii) #287: a late primary failure on a receiver stopped one failure short is reported, not counted", async () => {
     const { primary, errors, bridge } = await startWithSendsInFlight();
     await rejectPushes(9);
     bridge.stop();
@@ -1285,7 +1298,8 @@ describe("SharedTextureReceiverBridge edges out of a stopped breaker (#255)", ()
     sendAt(sendsTo(primary), 0).reject(new Error("late send failure"));
     await flushPromises();
 
-    expect(stopNotices(errors)).toBe(1);
+    expect(errors.mock.calls.at(-1)?.[0]).toBeInstanceOf(TextureDeliveryError);
+    expect(stopNotices(errors)).toBe(0);
     expect(unsubscribeCount()).toBe(1);
     bridge.dispose();
   });
