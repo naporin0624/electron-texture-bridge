@@ -1,0 +1,177 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Preview Check</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 12px;
+        background: #111;
+        color: #ddd;
+        font:
+          13px/1.5 ui-monospace,
+          monospace;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 16px;
+      }
+      h2 {
+        margin: 12px 0 4px;
+        font-size: 14px;
+      }
+      #verdict {
+        padding: 4px 8px;
+        font-weight: bold;
+      }
+      .pass {
+        color: #4ade80;
+      }
+      .fail {
+        color: #f87171;
+      }
+      .views {
+        display: flex;
+        gap: 16px;
+      }
+      figure {
+        margin: 0;
+      }
+      canvas {
+        display: block;
+        width: 480px;
+        border: 1px solid #444;
+        image-rendering: pixelated;
+        background: repeating-conic-gradient(#222 0 25%, #2a2a2a 0 50%) 0 0 / 16px 16px;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: max-content auto;
+        gap: 0 16px;
+        margin: 0;
+      }
+      dd {
+        margin: 0;
+      }
+      table {
+        border-collapse: collapse;
+      }
+      td,
+      th {
+        padding: 1px 8px;
+        border-bottom: 1px solid #333;
+        text-align: left;
+      }
+      .swatch {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border: 1px solid #666;
+        vertical-align: middle;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 16px;
+        align-items: center;
+      }
+      #log {
+        max-height: 180px;
+        overflow-y: auto;
+        margin: 0;
+        padding-left: 20px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Preview check: forwardPreviewFrames <span id="verdict">waiting for frames</span></h1>
+
+      <section>
+        <h2>Thumbnail and expected pattern</h2>
+        <div class="views">
+          <figure>
+            <canvas id="thumbnail" width="1" height="1"></canvas>
+            <figcaption>forwardPreviewFrames thumbnail</figcaption>
+          </figure>
+          <figure>
+            <canvas id="reference" width="1" height="1"></canvas>
+            <figcaption>expected (drawn here, same size)</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section>
+        <h2>Numbers</h2>
+        <dl>
+          <dt>platform</dt>
+          <dd id="platform">-</dd>
+          <dt>source bridge</dt>
+          <dd id="source">-</dd>
+          <dt>preview bounds</dt>
+          <dd id="bounds">-</dd>
+          <dt>expected size</dt>
+          <dd id="expected">-</dd>
+          <dt>received size</dt>
+          <dd id="received">-</dd>
+          <dt>frames</dt>
+          <dd id="frames">0</dd>
+          <dt>fps</dt>
+          <dd id="fps">0</dd>
+        </dl>
+      </section>
+
+      <section>
+        <h2>Probes</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>check</th>
+              <th>expected</th>
+              <th>actual</th>
+              <th>result</th>
+            </tr>
+          </thead>
+          <tbody id="probes"></tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>Controls</h2>
+        <div class="controls">
+          <label>
+            source
+            <select id="source-size">
+              <option>1280x720</option>
+              <option>1920x1080</option>
+              <option>2560x1440</option>
+              <option>640x480</option>
+              <option>721x403</option>
+            </select>
+          </label>
+          <button id="apply-source" type="button">Resize source</button>
+          <label>
+            bounds
+            <select id="bounds-size">
+              <option>384x216</option>
+              <option>160x90</option>
+              <option>512x512</option>
+              <option>64x64</option>
+              <option>4096x4096</option>
+            </select>
+          </label>
+          <button id="apply-bounds" type="button">Set bounds</button>
+          <button id="reopen" type="button">Close and reopen window</button>
+          <span id="control-result"></span>
+        </div>
+      </section>
+
+      <section>
+        <h2>Status log (newest first)</h2>
+        <ol id="log"></ol>
+      </section>
+    </main>
+    <script type="module" src="./preview-check.ts"></script>
+  </body>
+</html>

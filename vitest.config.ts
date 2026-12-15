@@ -23,6 +23,15 @@ export default defineConfig({
     projects: [
       "packages/core",
       "packages/renderer",
+      // Pure logic of the example app (no Electron, no addon).
+      {
+        test: {
+          name: "example",
+          root,
+          environment: "node",
+          include: ["packages/example/src/**/*.test.ts"],
+        },
+      },
       // Loads the real addon (packages/native/index.js); skipped where it is not built.
       {
         test: {
