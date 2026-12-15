@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "electron-vite dev",
     "dev:multiviewer": "cross-env MULTIVIEWER_ONLY=1 electron-vite dev",
+    "dev:preview-check": "cross-env PREVIEW_CHECK=1 electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "postinstall": "electron-builder install-app-deps",

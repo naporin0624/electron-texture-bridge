@@ -17,6 +17,7 @@ import {
 } from "@napolab/texture-bridge-renderer";
 import { listSenders } from "@napolab/texture-bridge";
 import type { ForwardStatus, TextureBridge } from "@napolab/texture-bridge-renderer";
+import { runPreviewCheck } from "./preview-check";
 
 // GPU acceleration flags
 app.commandLine.appendSwitch("enable-features", "SharedArrayBuffer");
@@ -29,6 +30,8 @@ let activeBridge: TextureBridge | null = null;
 // Same rationale as `activeBridge` — the three `Grid-Demo-*` multiviewer
 // demo sources must be disposed on `before-quit` too.
 let activeDemoBridges: TextureBridge[] = [];
+// Teardown of the preview check mode (`PREVIEW_CHECK=1`), run on `before-quit`.
+let stopPreviewCheck: (() => void) | null = null;
 
 const getRendererUrl = (): string => {
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -138,6 +141,14 @@ const bootstrap = async (): Promise<void> => {
     if (!focused) return;
     focused.webContents.toggleDevTools();
   });
+
+  // Preview check mode (#355) runs alone: one test-pattern bridge and the
+  // check window, nothing else (see src/main/preview-check.ts).
+  if (process.env.PREVIEW_CHECK === "1") {
+    console.log("[example] preview check mode");
+    stopPreviewCheck = await runPreviewCheck();
+    return;
+  }
 
   const localBridges = new Map<string, { label: string; bridge: TextureBridge }>();
 
@@ -507,6 +518,10 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", () => {
   globalShortcut.unregisterAll();
+  if (stopPreviewCheck) {
+    stopPreviewCheck();
+    stopPreviewCheck = null;
+  }
   if (activeBridge) {
     activeBridge.dispose();
     activeBridge = null;
