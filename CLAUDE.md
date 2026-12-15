@@ -17,7 +17,7 @@
 - review で繰り返し受けた内容は rules, skills にすることで永続化して
     - review の内容はまず memory に記憶して繰り返し指摘されるものは skills にすること
 - electron app を起動したら必ず process kill すること
-- user がやりたいことを @docs/task.md にかいていく
+- user がやりたいことは GitHub issue に書いていく（`filing-issues` skill）。`tasks.md` / `docs/task.md` は廃止した
 
 
 ## coding rules
@@ -146,5 +146,5 @@ JavaScript API (packages/native/src/lib.rs via napi-rs)
 
 ## Workflow: Before Starting Implementation
 
-Before writing any new code, check [`tasks.md`](tasks.md) for pending implementation plans. Each task links to a detailed plan document in `docs/superpowers/plans/`. If the work you're about to do is already planned there, follow the existing plan rather than designing from scratch.
+Before writing any new code, check the open GitHub issues (`gh issue list`) for planned work. An issue may link to a detailed plan document in `docs/superpowers/plans/`. If the work you're about to do is already planned there, follow the existing plan rather than designing from scratch. New work and wishes go into issues, not into a task file.
 
