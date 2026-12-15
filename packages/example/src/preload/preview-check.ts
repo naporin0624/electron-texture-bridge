@@ -36,6 +36,7 @@ ipcRenderer.on(PREVIEW_CHECK_CHANNEL.status, (_event, entry) => {
 
 const api: PreviewCheckApi = {
   getConfig: () => ipcRenderer.invoke(PREVIEW_CHECK_CHANNEL.getConfig),
+  getLog: () => ipcRenderer.invoke(PREVIEW_CHECK_CHANNEL.getLog),
   resizeSource: (size: Size) => ipcRenderer.invoke(PREVIEW_CHECK_CHANNEL.resizeSource, size),
   setBounds: (size: Size) => ipcRenderer.invoke(PREVIEW_CHECK_CHANNEL.setBounds, size),
   reopen: () => ipcRenderer.invoke(PREVIEW_CHECK_CHANNEL.reopen),

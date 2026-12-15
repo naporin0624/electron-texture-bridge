@@ -10,7 +10,9 @@ import {
   pickMipSize,
   probeFrame,
   rectToPixels,
-  sizeMatches,
+  expectedPreviewSizes,
+  latestStatus,
+  sameSize,
 } from "./preview-check";
 
 import type { RGB, RGBAFrame, Size } from "./preview-check";
@@ -73,7 +75,7 @@ describe("probeFrame", () => {
     }
   });
 
-  it("catches a BGRA swap in the red and blue quadrants", () => {
+  it("fails exactly the red, blue and bottom-left corner probes on a BGRA swap", () => {
     expect(failures(swapRedBlue(paintPattern({ width: 320, height: 180 })))).toEqual([
       "top-left quadrant is red",
       "bottom-left quadrant is blue",
@@ -81,17 +83,22 @@ describe("probeFrame", () => {
     ]);
   });
 
-  it("catches a vertical flip", () => {
+  it("fails every probe on a vertical flip", () => {
     const frame = paintPattern({ width: 320, height: 180 });
     const flipped = mapPixels(frame, (x, y) => [x, frame.height - 1 - y]);
-    expect(failures(flipped)).toContain("marker is in the top-left corner");
-    expect(failures(flipped)).toContain("no marker in the bottom-left corner");
+    expect(failures(flipped)).toEqual(PATTERN_PROBES.map((probe) => probe.name));
   });
 
-  it("catches a horizontal mirror", () => {
+  it("fails every probe on a horizontal mirror", () => {
     const frame = paintPattern({ width: 320, height: 180 });
     const mirrored = mapPixels(frame, (x, y) => [frame.width - 1 - x, y]);
-    expect(failures(mirrored)).toContain("no marker in the top-right corner");
+    expect(failures(mirrored)).toEqual(PATTERN_PROBES.map((probe) => probe.name));
+  });
+
+  it("fails every probe on a 180° rotation", () => {
+    const frame = paintPattern({ width: 320, height: 180 });
+    const rotated = mapPixels(frame, (x, y) => [frame.width - 1 - x, frame.height - 1 - y]);
+    expect(failures(rotated)).toEqual(PATTERN_PROBES.map((probe) => probe.name));
   });
 
   it("reports the color it read and allows the tolerance per channel", () => {
@@ -254,12 +261,71 @@ describe("isPreviewCheckMessage", () => {
   });
 });
 
-describe("sizeMatches", () => {
-  it("allows the slack on each axis and no more", () => {
-    const expected = { width: 160, height: 90 };
-    expect(sizeMatches(expected, { width: 160, height: 90 }, 0)).toBe(true);
-    expect(sizeMatches(expected, { width: 161, height: 89 }, 1)).toBe(true);
-    expect(sizeMatches(expected, { width: 162, height: 90 }, 1)).toBe(false);
-    expect(sizeMatches(expected, { width: 160, height: 88 }, 1)).toBe(false);
+describe("expectedPreviewSizes", () => {
+  it("covers a source painted 1 px off, which can move the Windows mip a whole level", () => {
+    const sizes = expectedPreviewSizes(
+      "win32",
+      { width: 1280, height: 720 },
+      { width: 160, height: 90 },
+    );
+    expect(sizes?.[0]).toEqual({ width: 160, height: 90 });
+    expect(sizes).toContainEqual({ width: 319, height: 180 });
+    expect(pickMipSize({ width: 1279, height: 720 }, { width: 160, height: 90 })).toEqual({
+      width: 319,
+      height: 180,
+    });
+  });
+
+  it("covers the 722x404 frames a 721x403 pixelExact source paints on a 2x display", () => {
+    expect(
+      expectedPreviewSizes("darwin", { width: 721, height: 403 }, { width: 4096, height: 4096 }),
+    ).toContainEqual({ width: 722, height: 404 });
+  });
+
+  it("lists each size once, the exact one first", () => {
+    const sizes =
+      expectedPreviewSizes("darwin", { width: 1280, height: 720 }, { width: 4096, height: 4096 }) ??
+      [];
+    expect(sizes[0]).toEqual({ width: 1280, height: 720 });
+    expect(sizes).toHaveLength(9);
+    expect(sizes.filter((size) => sameSize(size, { width: 1280, height: 720 }))).toHaveLength(1);
+  });
+
+  it("does not accept a size 2 px off", () => {
+    const sizes =
+      expectedPreviewSizes("darwin", { width: 1280, height: 720 }, { width: 4096, height: 4096 }) ??
+      [];
+    expect(sizes.some((size) => sameSize(size, { width: 1282, height: 720 }))).toBe(false);
+  });
+
+  it("clamps the candidates at 1 px", () => {
+    expect(
+      expectedPreviewSizes("darwin", { width: 1, height: 1 }, { width: 64, height: 64 }),
+    ).toEqual([
+      { width: 1, height: 1 },
+      { width: 2, height: 1 },
+      { width: 1, height: 2 },
+      { width: 2, height: 2 },
+    ]);
+  });
+
+  it("is undefined where there is no native preview tap", () => {
+    expect(
+      expectedPreviewSizes("linux", { width: 1280, height: 720 }, { width: 160, height: 90 }),
+    ).toBeUndefined();
+  });
+});
+
+describe("latestStatus", () => {
+  it("is the newest status entry, skipping other events", () => {
+    const log = [
+      { at: "3", text: "source resized to 640x480" },
+      { at: "2", text: "status: preview-unavailable" },
+      { at: "1", text: "status: ok" },
+    ];
+    expect(latestStatus(log)).toEqual({ at: "2", text: "status: preview-unavailable" });
+    expect(
+      latestStatus([{ at: "1", text: "registered preview 384x216 (active: true)" }]),
+    ).toBeUndefined();
   });
 });

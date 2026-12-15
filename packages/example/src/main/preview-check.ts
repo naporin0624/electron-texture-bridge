@@ -15,10 +15,12 @@ import type { ForwardStatus, FrameForward, TextureBridge } from "@napolab/textur
 
 import { PREVIEW_CHECK_CHANNEL, toSize } from "../shared/preview-check-ipc";
 import type { PreviewCheckConfig } from "../shared/preview-check-ipc";
+import { appendStatusLog } from "../shared/preview-check";
 import type { Size, StatusLogEntry } from "../shared/preview-check";
 
 const INITIAL_SOURCE: Size = { width: 1280, height: 720 };
 const INITIAL_BOUNDS: Size = { width: 384, height: 216 };
+const LOG_LIMIT = 200;
 
 const rendererUrl = (page: string): string => {
   if (process.env.ELECTRON_RENDERER_URL) return `${process.env.ELECTRON_RENDERER_URL}/${page}`;
@@ -44,6 +46,8 @@ interface CheckState {
   window: BrowserWindow | undefined;
   forward: FrameForward | undefined;
   reopening: boolean;
+  /** Newest first. Kept here so a page that loads late, or reopens, sees it all. */
+  log: readonly StatusLogEntry[];
 }
 
 const configOf = (state: CheckState): PreviewCheckConfig => ({
@@ -60,7 +64,9 @@ const sendToWindow = (state: CheckState, channel: string, payload: unknown): voi
 
 const log = (state: CheckState, text: string): void => {
   console.log(`[preview-check] ${text}`);
-  sendToWindow(state, PREVIEW_CHECK_CHANNEL.status, logEntry(text));
+  const entry = logEntry(text);
+  state.log = appendStatusLog(state.log, entry, LOG_LIMIT);
+  sendToWindow(state, PREVIEW_CHECK_CHANNEL.status, entry);
 };
 
 /** Drops the current registration (if any) and registers one with `state.bounds`. */
@@ -101,6 +107,8 @@ const openCheckWindow = (state: CheckState, bridge: TextureBridge): void => {
   void win.loadURL(rendererUrl("preview-check.html"));
   // Registration is safe before the page loads: frames sent before the
   // preload listens are dropped, and the next frame follows a tick later.
+  // Log entries sent that early are dropped too (the first status is never
+  // repeated), so the page reads the whole log from `getLog` once it loads.
   registerPreview(state, bridge);
 
   win.on("closed", () => {
@@ -119,6 +127,7 @@ const openCheckWindow = (state: CheckState, bridge: TextureBridge): void => {
 
 const registerHandlers = (state: CheckState, bridge: TextureBridge): void => {
   ipcMain.handle(PREVIEW_CHECK_CHANNEL.getConfig, () => configOf(state));
+  ipcMain.handle(PREVIEW_CHECK_CHANNEL.getLog, () => state.log);
 
   ipcMain.handle(PREVIEW_CHECK_CHANNEL.resizeSource, (_event, value: unknown) => {
     const size = toSize(value);
@@ -175,6 +184,7 @@ export const runPreviewCheck = async (): Promise<() => void> => {
     window: undefined,
     forward: undefined,
     reopening: false,
+    log: [],
   };
   registerHandlers(state, bridge);
   openCheckWindow(state, bridge);

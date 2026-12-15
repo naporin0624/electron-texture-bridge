@@ -207,15 +207,39 @@ export const expectedPreviewSize = (
   }
 };
 
+/** Whether two sizes are equal. */
+export const sameSize = (a: Size, b: Size): boolean => a.width === b.width && a.height === b.height;
+
+const OFFSETS = [-1, 0, 1] as const;
+
 /**
- * Whether a received preview size matches the expected one, allowing `slack`
- * pixels per axis: at fractional display scaling the offscreen window can
- * paint a frame 1 px off the requested size, which moves the fit (and the
- * mip level size) by up to 1 px.
+ * Every preview size the native tap may deliver when the source paints up to
+ * 1 px off the requested size on each axis, which happens at fractional
+ * display scaling (e.g. 1279x720 for 1280x720 at 150%). One pixel can move
+ * the Windows mip pick a whole level (1280x720 → 160x90, 1279x720 → 319x180
+ * for 160x90 bounds), so the check compares against each candidate instead of
+ * allowing a fixed slack. Unique, with the exact requested size first;
+ * `undefined` where there is no native preview tap.
  */
-export const sizeMatches = (expected: Size, actual: Size, slack: number): boolean =>
-  Math.abs(expected.width - actual.width) <= slack &&
-  Math.abs(expected.height - actual.height) <= slack;
+export const expectedPreviewSizes = (
+  platform: string,
+  source: Size,
+  bounds: Size,
+): readonly Size[] | undefined => {
+  const sources = OFFSETS.flatMap((dh) =>
+    OFFSETS.map((dw) => ({
+      width: Math.max(1, source.width + dw),
+      height: Math.max(1, source.height + dh),
+    })),
+  );
+  const ordered = [source, ...sources];
+  const sizes = ordered.flatMap((candidate) => {
+    const size = expectedPreviewSize(platform, candidate, bounds);
+    return size ? [size] : [];
+  });
+  if (sizes.length === 0) return undefined;
+  return sizes.filter((size, i) => sizes.findIndex((other) => sameSize(other, size)) === i);
+};
 
 export interface StatusLogEntry {
   readonly at: string;
@@ -228,6 +252,10 @@ export const appendStatusLog = (
   entry: StatusLogEntry,
   limit: number,
 ): readonly StatusLogEntry[] => [entry, ...log].slice(0, Math.max(0, limit));
+
+/** The most recent `status: …` entry of a newest-first log, if any. */
+export const latestStatus = (log: readonly StatusLogEntry[]): StatusLogEntry | undefined =>
+  log.find((entry) => entry.text.startsWith("status: "));
 
 /** Parses a `"<width>x<height>"` preset, such as a `<select>` value. */
 export const parseSize = (value: string): Size | undefined => {

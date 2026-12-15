@@ -4,11 +4,12 @@
 
 import {
   appendStatusLog,
-  expectedPreviewSize,
+  expectedPreviewSizes,
+  latestStatus,
   parseSize,
   PATTERN_PROBES,
   probeFrame,
-  sizeMatches,
+  sameSize,
 } from "../shared/preview-check";
 import { isPreviewCheckMessage } from "../shared/preview-check-ipc";
 import { drawPattern } from "./draw-pattern";
@@ -25,8 +26,6 @@ declare global {
 /** Per-channel tolerance for color management and mip filtering. */
 const PROBE_TOLERANCE = 40;
 const LOG_LIMIT = 200;
-/** Pixels per axis a received size may differ by (fractional display scaling). */
-const SIZE_SLACK = 1;
 
 const element = <T extends HTMLElement>(id: string, type: new () => T): T => {
   const found = document.getElementById(id);
@@ -45,6 +44,7 @@ const ui = {
   received: element("received", HTMLElement),
   frames: element("frames", HTMLElement),
   fps: element("fps", HTMLElement),
+  status: element("status", HTMLElement),
   probes: element("probes", HTMLTableSectionElement),
   sourceSize: element("source-size", HTMLSelectElement),
   boundsSize: element("bounds-size", HTMLSelectElement),
@@ -66,10 +66,11 @@ const state: {
 const formatSize = (size: Size | undefined): string =>
   size ? `${size.width}x${size.height}` : "-";
 
-const expectedSize = (): Size | undefined => {
+/** The exact expected size first, then those for a source painted 1 px off. */
+const expectedSizes = (): readonly Size[] | undefined => {
   const { config } = state;
   if (!config) return undefined;
-  return expectedPreviewSize(config.platform, config.source, config.bounds);
+  return expectedPreviewSizes(config.platform, config.source, config.bounds);
 };
 
 const swatch = (color: RGB): HTMLSpanElement => {
@@ -129,8 +130,8 @@ const renderChecks = (): void => {
   if (!frame) return;
   const results = probeFrame(frame, PATTERN_PROBES, PROBE_TOLERANCE);
   ui.probes.replaceChildren(...results.map(probeRow));
-  const expected = expectedSize();
-  const sizeOk = expected ? sizeMatches(expected, frame, SIZE_SLACK) : undefined;
+  const expected = expectedSizes();
+  const sizeOk = expected ? expected.some((size) => sameSize(size, frame)) : undefined;
   ui.received.textContent = `${formatSize(frame)}${sizeOk === false ? " (does not match)" : ""}`;
   ui.received.className = sizeOk === false ? "fail" : "";
   renderVerdict(
@@ -144,9 +145,17 @@ const renderConfig = (config: PreviewCheckConfig): void => {
   ui.platform.textContent = config.platform;
   ui.source.textContent = formatSize(config.source);
   ui.bounds.textContent = formatSize(config.bounds);
-  const expected = expectedSize();
-  ui.expected.textContent = expected ? formatSize(expected) : "no native preview on this platform";
+  const [exact, ...nearby] = expectedSizes() ?? [];
+  ui.expected.textContent = exact
+    ? `${formatSize(exact)}${nearby.length > 0 ? ` (source ±1 px: ${nearby.map(formatSize).join(", ")})` : ""}`
+    : "no native preview on this platform";
   renderChecks();
+};
+
+const renderStatus = (): void => {
+  const entry = latestStatus(state.log);
+  ui.status.textContent = entry ? `${entry.text.slice("status: ".length)} (${entry.at})` : "-";
+  ui.status.className = entry && entry.text !== "status: ok" ? "fail" : "";
 };
 
 const renderLog = (): void => {
@@ -163,6 +172,7 @@ const renderLog = (): void => {
 const addLog = (entry: StatusLogEntry): void => {
   state.log = appendStatusLog(state.log, entry, LOG_LIMIT);
   renderLog();
+  renderStatus();
 };
 
 const onFrame = (frame: RGBAFrame): void => {
@@ -225,8 +235,15 @@ setInterval(() => {
   renderChecks();
 }, 1000);
 
-const loadConfig = async (): Promise<void> => {
+// The registration and its first status are logged before this page listens
+// (and the bridge never repeats a status), so start from main's copy of the
+// log. Entries that streamed in before the reply are part of that copy:
+// replace rather than merge, so none shows twice.
+const load = async (): Promise<void> => {
   renderConfig(await window.previewCheck.getConfig());
+  state.log = await window.previewCheck.getLog();
+  renderLog();
+  renderStatus();
 };
 
-void loadConfig();
+void load();

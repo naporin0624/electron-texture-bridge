@@ -15,6 +15,12 @@ export const PREVIEW_CHECK_CHANNEL = {
   reopen: "preview-check:reopen",
   /** page → main (invoke): read the config once the page has loaded */
   getConfig: "preview-check:get-config",
+  /**
+   * page → main (invoke): the log so far, newest first. Entries sent before
+   * the page listened (the registration and its first status, which the
+   * bridge reports only once) are only in here.
+   */
+  getLog: "preview-check:get-log",
 } as const;
 
 export interface PreviewCheckConfig {
@@ -26,6 +32,7 @@ export interface PreviewCheckConfig {
 /** What the preload exposes to the page as `window.previewCheck`. */
 export interface PreviewCheckApi {
   getConfig(): Promise<PreviewCheckConfig>;
+  getLog(): Promise<readonly StatusLogEntry[]>;
   /** Resolves to an error message when the bridge refused the size. */
   resizeSource(size: Size): Promise<string | undefined>;
   setBounds(size: Size): Promise<void>;
