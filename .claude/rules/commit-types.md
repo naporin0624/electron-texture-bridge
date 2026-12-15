@@ -17,3 +17,4 @@ git commit -m "refactor(renderer): simplify discovery's filter"
 - 動きが変わるなら `fix:` か `feat:` にする。等価かどうか迷ったら、等価ではないものとして扱う。
 - 公開 API を足す変更は `fix:` ではなく `feat:` にする（#228 は API の追加が Bug Fixes に載った）。
 - dev 用のもの（bench、CI、テスト用の補助）は、パッケージの中にあっても `feat:` にしない。`chore:` / `test:` / `ci:` にする（#193 の `feat(bench)` が native の Features に載った）。
+- `build:` は release notes の「Build System」に載り、release PR も作る。公開する package の manifest（`engines`、`exports`、`files` など）や配布物の作り方が変わり、利用者に見える変更に使う（#352 の `engines.node >=20`）。利用者に見えない dev 用の build 設定は `chore:` にする。
