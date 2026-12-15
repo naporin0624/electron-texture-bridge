@@ -10,7 +10,8 @@ example の確認モード（`PREVIEW_CHECK=1`）を使います。このモー�
 - 確認ウィンドウ：
   - 届いたサムネイルと期待する模様を、同じ大きさで並べて表示します。
   - 色と向きを 7 か所で調べた結果（Probes）を出します。
-  - 届いたサイズが、このプラットフォームで届くべきサイズと合うか（Windows では枠を覆う 2 のべき乗の mip level）を出します。
+  - 届いたサイズが、このプラットフォームで届くべきサイズと合うか（Windows では枠を覆う 2 のべき乗の mip level）を出します。source が 1 px ずれて描かれた場合に届くサイズも候補として認めます（下の「拡大率を変えて確認する」）。
+  - 最新の status（latest status）と Status log を出します。起動前やウィンドウを開き直す前の記録も、main process から読み直して表示します。
   - 上の結果をまとめた判定（`PASS` / `FAIL`）を、見出しの横に出します。
 
 ## 準備
@@ -59,29 +60,33 @@ pnpm --filter @napolab/texture-bridge-example dev:preview-check
 
 | # | 操作 | 期待する結果 |
 |---|---|---|
-| 1 | 起動したまま待つ | 見出しの判定が `PASS`。source `1280x720`、bounds `384x216`、expected `640x360`、received `640x360`。fps は 30 前後。Status log に `registered preview 384x216 (active: true)` と `status: ok` が出る |
+| 1 | 起動したまま待つ | 見出しの判定が `PASS`。source `1280x720`、bounds `384x216`、expected の先頭が `640x360`、received `640x360`。fps は 30 前後。latest status が `ok`。Status log に `registered preview 384x216 (active: true)` と `status: ok` が出る |
 | 2 | 目で見る | サムネイルと右の expected が同じ並び（左上が赤・右上が緑・左下が青・右下が白）。黒いマーカーと「TOP-LEFT」が左上にある。赤と青が入れ替わっていない（BGRA のままではない）。上下・左右が反転していない |
 | 3 | bounds `160x90` →「Set bounds」 | `PASS`。expected `160x90`、received `160x90`。log に `registered preview 160x90` と `status: ok` |
 | 4 | bounds `512x512` →「Set bounds」 | `PASS`。expected と received が `640x360`（縦横比は変わらず、枠を覆う mip level） |
 | 5 | bounds `4096x4096` →「Set bounds」 | `PASS`。expected と received が source と同じ `1280x720`（拡大しない） |
 | 6 | bounds を `384x216` に戻し、source `1920x1080` →「Resize source」 | `PASS`。source `1920x1080`、expected `480x270`。log に `source resized to 1920x1080`。`preview-unavailable` が出ない |
-| 7 | source `721x403`（奇数）→「Resize source」 | `PASS`。expected と received が 1 px 以内で一致。サムネイルの模様が崩れていない |
+| 7 | source `721x403`（奇数）→「Resize source」 | `PASS`。received が expected の候補のどれかと一致。サムネイルの模様が崩れていない |
 | 8 | source `640x480`（4:3）→「Resize source」 | `PASS`。サムネイルも 4:3 になる |
-| 9 | 「Close and reopen window」 | ウィンドウが閉じて、新しいウィンドウが開く。新しいウィンドウでも `PASS` で、frames が増え続ける。ターミナルにエラーが出ない |
+| 9 | 「Close and reopen window」 | ウィンドウが閉じて、新しいウィンドウが開く。新しいウィンドウでも `PASS` で、frames が増え続ける。latest status が `ok` で、Status log の先頭近くに `closing the window to reopen it`、`registered preview … (active: true)`、`status: ok` がある。ターミナルにエラーが出ない |
 | 10 | 9 を 5 回ほど繰り返す | 毎回 `PASS`。ターミナルに `MaxListenersExceededWarning` やエラーが出ない。タスクマネージャーで Electron のメモリが増え続けない |
 | 11 | 確認ウィンドウを閉じる | app が終わり、Electron のプロセスが残らない（タスクマネージャーで確認） |
 
 ### 拡大率を変えて確認する
 
-Windows の「設定 → ディスプレイ → 拡大/縮小」を 150% にして app を起動し直し、1〜9 をもう一度行います。拡大率が分数のときは、ウィンドウが要求より 1 px 大きいフレームを描くことがあるので、サイズは 1 px までの差を許しています。2 px 以上ずれたら `FAIL (size)` になります。
+Windows の「設定 → ディスプレイ → 拡大/縮小」を 150% にして app を起動し直し、1〜9 をもう一度行います。拡大率が分数のときは、ウィンドウが要求より 1 px ずれたフレーム（例: 1280x720 に対して 1279x720）を描くことがあります。1 px のずれで mip level が 1 段変わることもあるので（bounds `160x90` なら 1280x720 は `160x90`、1279x720 は `319x180`）、縦横それぞれ ±1 px の source で届くサイズをすべて候補にしています。expected の括弧の中がその候補です。どれとも合わなければ `FAIL (size)` になります。
 
 ### FAIL のときに見るところ
 
-- **赤と青が入れ替わる**：Probes の「top-left quadrant is red」と「bottom-left quadrant is blue」が FAIL になります。preview の readback が BGRA のまま届いています（`packages/native/cpp/win/spout_bridge.cpp` の preview 経路）。
-- **上下が反転する**：「marker is in the top-left corner」と「no marker in the bottom-left corner」が FAIL になります。
-- **サイズだけ FAIL**：mip level の選び方（`spout_preview_pick_mip`）か、`pixelExact` の DIP 計算を疑います。
-- **`status: preview-unavailable` が出る**：tap を張れていません。ターミナルのエラーと、続く `status:` の行を記録します。
-- **サムネイルが出ない、fps が 0**：Status log とターミナルの出力を記録します。
+まずサムネイルと右の expected を目で比べます。Probes の FAIL の組み合わせから、次のように原因を絞れます。
+
+- **赤と青が入れ替わる（BGRA のまま届いている）**：FAIL は「top-left quadrant is red」「bottom-left quadrant is blue」「no marker in the bottom-left corner」の 3 つだけです。マーカー・右上（緑）・右下（白）の probe は PASS します。サムネイルでは左上が青、左下が赤に見えます。preview の readback で R と B が入れ替わっています（`packages/native/cpp/win/spout_bridge.cpp` の preview 経路）。
+- **上下が反転している**：7 つの probe がすべて FAIL します。サムネイルでは黒いマーカーが左下にあり、上が青と白、下が赤と緑になります。
+- **左右が反転している**：7 つの probe がすべて FAIL します。サムネイルでは黒いマーカーが右上にあり、左が緑と白、右が赤と青になります。
+- **7 つすべて FAIL でマーカーが右下にある**：上下と左右の両方が反転しています（180° 回転）。
+- **サイズだけ FAIL**：mip level の選び方（`spout_preview_pick_mip`）か、`pixelExact` の DIP 計算を疑います。received と、expected の候補を記録します。
+- **latest status が `preview-unavailable`**：tap を張れていません。ターミナルのエラーと Status log を記録します。
+- **サムネイルが出ない、fps が 0**：latest status、Status log、ターミナルの出力を記録します。
 
 ## #355 に書くこと
 
