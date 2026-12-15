@@ -37,6 +37,9 @@
     "url": "https://github.com/naporin0624/electron-texture-bridge"
   },
   "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
   "publishConfig": {
     "access": "public"
   },
