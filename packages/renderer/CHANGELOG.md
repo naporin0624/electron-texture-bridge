@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.19.1](https://github.com/naporin0624/electron-texture-bridge/compare/renderer-v0.19.0...renderer-v0.19.1) (2026-12-15)
+
+
+### Build System
+
+* declare engines.node &gt;=20 in the published packages ([a80c20b](https://github.com/naporin0624/electron-texture-bridge/commit/a80c20b6ba464d184ed57e308bcb5fe543024c45))
+* declare engines.node &gt;=20 in the published packages ([2617c6c](https://github.com/naporin0624/electron-texture-bridge/commit/2617c6cd8cb442e0c98c8baa84465edd804f7c58))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @napolab/texture-bridge-core bumped to 0.19.1
+
 ## [0.19.0](https://github.com/naporin0624/electron-texture-bridge/compare/renderer-v0.18.1...renderer-v0.19.0) (2026-12-14)
 
 
