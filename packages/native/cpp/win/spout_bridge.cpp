@@ -1923,49 +1923,18 @@ int32_t spout_discovery_get_sender_name(int32_t index, char* out_name, uint32_t 
 // Consolidated Discovery
 // ============================================================
 
-// Returns a JSON string: [{"name":"..."},{"name":"..."}]
-// Caller must free the returned string with spout_discovery_free_string().
-char* spout_discovery_list_senders(void) {
+// Called once per sender; Spout senders have no app name or UUID, so both are NULL.
+// The strings are valid only for the duration of the call.
+typedef void (*spout_visit_sender_fn)(void* ctx, const char* name, const char* app_name, const char* uuid);
+
+// Reports every Spout sender to `visit`, in name order.
+void spout_discovery_visit_senders(spout_visit_sender_fn visit, void* ctx) {
     spoutSenderNames names;
     std::set<std::string> senderSet;
     names.GetSenderNames(&senderSet);
-
-    std::string json = "[";
-    bool first = true;
     for (const std::string& name : senderSet) {
-        if (!first) json += ",";
-        first = false;
-        json += "{\"name\":\"";
-        // Escape JSON special characters (including all control chars per JSON spec)
-        for (char ch : name) {
-            unsigned char c = static_cast<unsigned char>(ch);
-            if (c == '"') {
-                json += "\\\"";
-            } else if (c == '\\') {
-                json += "\\\\";
-            } else if (c == '\n') {
-                json += "\\n";
-            } else if (c == '\r') {
-                json += "\\r";
-            } else if (c == '\t') {
-                json += "\\t";
-            } else if (c < 0x20) {
-                char buf[8];
-                snprintf(buf, sizeof(buf), "\\u%04x", c);
-                json += buf;
-            } else {
-                json += ch;
-            }
-        }
-        json += "\"}";
+        visit(ctx, name.c_str(), nullptr, nullptr);
     }
-    json += "]";
-
-    return _strdup(json.c_str());
-}
-
-void spout_discovery_free_string(char* str) {
-    if (str) free(str);
 }
 
 // Test-only: the format spout_copy_format picks for a texture of format

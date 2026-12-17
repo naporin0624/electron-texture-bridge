@@ -14,6 +14,8 @@ mod receiver_phase;
 mod receiver_slot;
 mod rgba_layout;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod sender_list;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod sender_phase;
 mod types;
 // Only the Windows receiver maps DXGI formats; benches/ measure it everywhere.
@@ -652,41 +654,6 @@ mod symbol_dispose {
 #[napi]
 pub fn get_platform() -> String {
     js_args::platform_name().to_string()
-}
-
-// ============================================================
-// Sender info for discovery
-// ============================================================
-
-/// Information about an available texture sender (Syphon server / Spout sender).
-#[derive(Debug, Clone, PartialEq)]
-pub struct SenderInfo {
-    pub name: String,
-    pub app_name: Option<String>,
-    pub uuid: Option<String>,
-}
-
-/// Parse a JSON string from the C++ discovery bridge into a Vec<SenderInfo>.
-fn parse_senders_json(json: &str) -> std::result::Result<Vec<SenderInfo>, String> {
-    let array: Vec<serde_json::Value> =
-        serde_json::from_str(json).map_err(|e| format!("Invalid JSON: {}", e))?;
-
-    array
-        .into_iter()
-        .map(|v| {
-            let name = v
-                .get("name")
-                .and_then(|n| n.as_str())
-                .ok_or_else(|| "Missing 'name' field in sender info".to_string())?;
-            let app_name = v.get("appName").and_then(|n| n.as_str()).map(String::from);
-            let uuid = v.get("uuid").and_then(|n| n.as_str()).map(String::from);
-            Ok(SenderInfo {
-                name: name.to_string(),
-                app_name,
-                uuid,
-            })
-        })
-        .collect()
 }
 
 // ============================================================
@@ -1459,15 +1426,13 @@ pub fn close_native_handle(handle: napi::bindgen_prelude::Buffer) -> Result<()> 
 #[napi]
 pub fn list_senders() -> Result<Vec<JsSenderInfo>> {
     #[cfg(target_os = "macos")]
-    let json = mac::receiver::list_servers_json().map_err(|e| Error::from_reason(e))?;
+    let infos = mac::receiver::list_servers().map_err(|e| Error::from_reason(e))?;
 
     #[cfg(target_os = "windows")]
-    let json = win::receiver::list_senders_json().map_err(|e| Error::from_reason(e))?;
+    let infos = win::receiver::list_senders().map_err(|e| Error::from_reason(e))?;
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let json = "[]".to_string();
-
-    let infos = parse_senders_json(&json).map_err(|e| Error::from_reason(e))?;
+    let infos: Vec<sender_list::SenderInfo> = Vec::new();
 
     Ok(infos
         .into_iter()
@@ -1518,53 +1483,9 @@ mod tests {
         assert_eq!(frame.handle(), 0x1234_5678);
     }
 
-    // ---- parse_senders_json tests ----
-
-    #[test]
-    fn parse_senders_json_valid_array() {
-        let json = r#"[{"name":"VJ","appName":"Resolume","uuid":"abc-123"}]"#;
-        let result = parse_senders_json(json).unwrap();
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].name, "VJ");
-        assert_eq!(result[0].app_name, Some("Resolume".to_string()));
-        assert_eq!(result[0].uuid, Some("abc-123".to_string()));
-    }
-
-    #[test]
-    fn parse_senders_json_multiple_senders() {
-        let json = r#"[{"name":"A","appName":"App1","uuid":"1"},{"name":"B"}]"#;
-        let result = parse_senders_json(json).unwrap();
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].name, "A");
-        assert_eq!(result[1].name, "B");
-        assert_eq!(result[1].app_name, None);
-        assert_eq!(result[1].uuid, None);
-    }
-
-    #[test]
-    fn parse_senders_json_empty_array() {
-        let json = "[]";
-        let result = parse_senders_json(json).unwrap();
-        assert!(result.is_empty());
-    }
-
-    #[test]
-    fn parse_senders_json_invalid_json() {
-        let json = "not valid json";
-        let result = parse_senders_json(json);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn parse_senders_json_missing_name() {
-        let json = r#"[{"appName":"App"}]"#;
-        let result = parse_senders_json(json);
-        assert!(result.is_err());
-    }
-
     #[test]
     fn sender_info_to_js_sender_info_conversion() {
-        let info = SenderInfo {
+        let info = sender_list::SenderInfo {
             name: "Test".to_string(),
             app_name: Some("App".to_string()),
             uuid: None,
@@ -1577,23 +1498,5 @@ mod tests {
         assert_eq!(js_info.name, "Test");
         assert_eq!(js_info.app_name, Some("App".to_string()));
         assert_eq!(js_info.uuid, None);
-    }
-
-    #[test]
-    fn parse_senders_json_with_special_characters_in_name() {
-        let json = r#"[{"name":"My \"VJ\" App"}]"#;
-        let result = parse_senders_json(json).unwrap();
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].name, r#"My "VJ" App"#);
-    }
-
-    #[test]
-    fn parse_senders_json_with_null_fields() {
-        let json = r#"[{"name":"VJ","appName":null,"uuid":null}]"#;
-        let result = parse_senders_json(json).unwrap();
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].name, "VJ");
-        assert_eq!(result[0].app_name, None);
-        assert_eq!(result[0].uuid, None);
     }
 }

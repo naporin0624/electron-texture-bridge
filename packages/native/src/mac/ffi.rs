@@ -100,8 +100,10 @@ extern "C" {
     pub fn syphon_ring_pick_slot(retain_counts: *const u32, gpu_busy: *const u8, n: u32) -> i32;
 
     // ---- Discovery ----
-    pub fn syphon_discovery_list_servers() -> *mut c_char;
-    pub fn syphon_discovery_free_string(str: *mut c_char);
+    pub fn syphon_discovery_visit_servers(
+        visit: crate::sender_list::VisitSender,
+        ctx: *mut std::ffi::c_void,
+    );
 
     // ---- Pixel format utilities (used by C++ internally + Rust tests) ----
     #[allow(dead_code)]

@@ -1718,45 +1718,15 @@ int syphon_receiver_receive_shared_iosurface(SyphonReceiverHandle handle,
 // Discovery (SyphonServerDirectory)
 // ============================================================
 
-char* syphon_discovery_list_servers(void) {
+void syphon_discovery_visit_servers(syphon_visit_server_fn visit, void* ctx) {
     @autoreleasepool {
-        SyphonServerDirectory* dir = [SyphonServerDirectory sharedDirectory];
-        NSArray* servers = dir.servers;
-
-        NSMutableArray* result = [NSMutableArray array];
-        for (NSDictionary* desc in servers) {
-            NSMutableDictionary* entry = [NSMutableDictionary dictionary];
+        for (NSDictionary* desc in [SyphonServerDirectory sharedDirectory].servers) {
             NSString* name = desc[SyphonServerDescriptionNameKey];
-            if (name) entry[@"name"] = name;
-            else entry[@"name"] = @"";
-
             NSString* appName = desc[SyphonServerDescriptionAppNameKey];
-            if (appName) entry[@"appName"] = appName;
-
             NSString* uuid = desc[SyphonServerDescriptionUUIDKey];
-            if (uuid) entry[@"uuid"] = uuid;
-
-            [result addObject:entry];
+            visit(ctx, name ? name.UTF8String : "", appName.UTF8String, uuid.UTF8String);
         }
-
-        NSError* error = nil;
-        NSData* jsonData = [NSJSONSerialization dataWithJSONObject:result
-                                                           options:0
-                                                             error:&error];
-        if (error || !jsonData) {
-            NSLog(@"[SyphonDiscovery] ERROR: Failed to serialize server list: %@", error);
-            // Return empty array as fallback
-            char* empty = strdup("[]");
-            return empty;
-        }
-
-        NSString* jsonStr = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
-        return strdup([jsonStr UTF8String]);
     }
-}
-
-void syphon_discovery_free_string(char* str) {
-    if (str) free(str);
 }
 
 // ============================================================

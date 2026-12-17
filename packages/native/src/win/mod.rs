@@ -815,13 +815,10 @@ mod tests {
     }
 
     fn listed_sender_names() -> Vec<String> {
-        let json = receiver::list_senders_json().expect("list Spout senders");
-        let parsed: serde_json::Value = serde_json::from_str(&json).expect("sender list is JSON");
-        parsed
-            .as_array()
-            .expect("sender list is a JSON array")
-            .iter()
-            .filter_map(|entry| entry["name"].as_str().map(str::to_string))
+        receiver::list_senders()
+            .expect("list Spout senders")
+            .into_iter()
+            .map(|sender| sender.name)
             .collect()
     }
 
@@ -858,7 +855,7 @@ mod tests {
     // dropping it releases the name (`Drop` -> `spout_bridge_destroy` ->
     // `ReleaseSender`).
     #[test]
-    fn list_senders_json_lists_a_live_sender_until_it_is_dropped() {
+    fn list_senders_lists_a_live_sender_until_it_is_dropped() {
         use std::time::{Duration, Instant};
         const WIDTH: u32 = 16;
         const HEIGHT: u32 = 16;
