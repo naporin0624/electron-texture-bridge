@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.2](https://github.com/naporin0624/electron-texture-bridge/compare/native-v0.19.1...native-v0.19.2) (2026-12-17)
+
+
+### Dependencies
+
+* **native:** report discovered senders through a visitor, not JSON ([6c3085a](https://github.com/naporin0624/electron-texture-bridge/commit/6c3085a9626bb80db178d6c8fa8ce086d44f200f))
+
 ## [0.19.1](https://github.com/naporin0624/electron-texture-bridge/compare/native-v0.19.0...native-v0.19.1) (2026-12-15)
 
 
