@@ -879,10 +879,9 @@ mod tests {
     }
 
     #[test]
-    fn list_servers_json_returns_a_json_array() {
-        let json = receiver::list_servers_json().expect("list servers");
-        let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
-        assert!(value.is_array(), "got: {json}");
+    fn list_servers_reports_through_the_visitor() {
+        // The directory fills on the main thread's run loop, which tests do not run.
+        receiver::list_servers().expect("list servers");
     }
 
     // Regression: `Sender::drop` used to call `-[SyphonMetalServer stop]` while

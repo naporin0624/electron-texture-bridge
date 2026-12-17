@@ -24,6 +24,11 @@ mod receiver_slot;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[allow(dead_code, unused_imports)]
+#[path = "../src/sender_list.rs"]
+mod sender_list;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[allow(dead_code, unused_imports)]
 #[path = "../src/types.rs"]
 mod types;
 

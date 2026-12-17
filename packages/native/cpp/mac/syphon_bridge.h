@@ -268,13 +268,12 @@ int32_t native_close_shared_iosurface(uintptr_t raw_ptr);
 // Discovery (SyphonServerDirectory)
 // ============================================================
 
-// Returns a JSON string describing all available Syphon servers.
-// Format: [{"name":"...","appName":"...","uuid":"..."},...]
-// Caller must free the returned string with syphon_discovery_free_string().
-char*    syphon_discovery_list_servers(void);
+// Called once per server; app_name / uuid are NULL when the server has none.
+// The strings are valid only for the duration of the call.
+typedef void (*syphon_visit_server_fn)(void* ctx, const char* name, const char* app_name, const char* uuid);
 
-// Free a string returned by syphon_discovery_list_servers().
-void     syphon_discovery_free_string(char* str);
+// Reports every available Syphon server to `visit`, in directory order.
+void     syphon_discovery_visit_servers(syphon_visit_server_fn visit, void* ctx);
 
 #ifdef __cplusplus
 }

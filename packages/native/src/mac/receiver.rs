@@ -1,6 +1,7 @@
 use super::ffi;
 use crate::push_rejection::{PushEvent, PushRejection};
 use crate::receiver_slot::ReceiverSlot;
+use crate::sender_list::{collect_senders, SenderInfo};
 use std::ffi::CString;
 
 /// Push-path frame sink. A `PushEvent::Frame` arrives on a Metal completion
@@ -323,21 +324,9 @@ impl Drop for Receiver {
     }
 }
 
-/// List available Syphon servers as a JSON string.
-pub fn list_servers_json() -> Result<String, String> {
-    unsafe {
-        let ptr = ffi::syphon_discovery_list_servers();
-        if ptr.is_null() {
-            return Err("Failed to list Syphon servers".into());
-        }
-        // Always free the C string, even if UTF-8 conversion fails
-        let result = std::ffi::CStr::from_ptr(ptr)
-            .to_str()
-            .map(|s| s.to_string())
-            .map_err(|e| e.to_string());
-        ffi::syphon_discovery_free_string(ptr);
-        result
-    }
+/// List available Syphon servers.
+pub fn list_servers() -> Result<Vec<SenderInfo>, String> {
+    collect_senders(|visit, ctx| unsafe { ffi::syphon_discovery_visit_servers(visit, ctx) })
 }
 
 #[cfg(test)]

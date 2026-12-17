@@ -1,6 +1,7 @@
 use super::ffi;
 use crate::push_rejection::{PushEvent, PushRejection};
 use crate::receiver_slot::ReceiverSlot;
+use crate::sender_list::{collect_senders, SenderInfo};
 use std::ffi::CString;
 
 /// Push-path frame sink. Invoked on the receiver's native push worker thread;
@@ -288,20 +289,8 @@ impl Drop for Receiver {
 }
 
 /// List available Spout senders.
-pub fn list_senders_json() -> Result<String, String> {
-    unsafe {
-        let ptr = ffi::spout_discovery_list_senders();
-        if ptr.is_null() {
-            return Err("Failed to list Spout senders".into());
-        }
-        // Always free the C string, even if UTF-8 conversion fails
-        let result = std::ffi::CStr::from_ptr(ptr)
-            .to_str()
-            .map(|s| s.to_string())
-            .map_err(|e| e.to_string());
-        ffi::spout_discovery_free_string(ptr);
-        result
-    }
+pub fn list_senders() -> Result<Vec<SenderInfo>, String> {
+    collect_senders(|visit, ctx| unsafe { ffi::spout_discovery_visit_senders(visit, ctx) })
 }
 
 #[cfg(test)]

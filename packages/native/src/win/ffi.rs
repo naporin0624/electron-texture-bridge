@@ -73,8 +73,10 @@ extern "C" {
     pub fn spout_ring_pick_slot(held: *const u8, gpu_busy: *const u8, n: u32) -> i32;
 
     // ---- Discovery ----
-    pub fn spout_discovery_list_senders() -> *mut c_char;
-    pub fn spout_discovery_free_string(str: *mut c_char);
+    pub fn spout_discovery_visit_senders(
+        visit: crate::sender_list::VisitSender,
+        ctx: *mut std::ffi::c_void,
+    );
     /// Test-only: make a sender declare a size its texture does not have.
     #[cfg(test)]
     pub fn spout_debug_override_declared_size(
