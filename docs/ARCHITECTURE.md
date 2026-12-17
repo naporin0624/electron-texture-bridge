@@ -315,10 +315,10 @@ flowchart TD
   WM --> WF --> WC --> WS
 ```
 
-`lib.rs` is the only napi-rs surface. It selects the platform module with `#[cfg(target_os)]` and holds the platform-neutral push machinery (`PushSubscription`, `PendingHandles`). Each platform module wraps the raw C handles in RAII types (`Drop` calls the matching `*_destroy`) and declares the C ABI in `ffi.rs`. The C++/ObjC++ bridges talk to the vendor SDKs. On the sender side Windows uses the `spoutDX` helper, while the receiver talks to `SpoutSenderNames` / `SpoutFrameCount` / `SpoutDirectX` directly. `build.rs` resolves `vendor/` relative to the workspace root.
+`lib.rs` is the only napi-rs surface. It selects the platform module with `#[cfg(target_os)]` and holds the platform-neutral push machinery (`PushSubscription`, `PendingHandles`). Each platform module wraps the raw C handles in RAII types (`Drop` calls the matching `*_destroy`) and declares the C ABI in `ffi.rs`. The C++/ObjC++ bridges talk to the vendor SDKs. On the sender side Windows uses the `spoutDX` helper, while the receiver talks to `SpoutSenderNames` / `SpoutFrameCount` / `SpoutDirectX` directly. `build.rs` resolves `vendor/` relative to the workspace root. For sender discovery, each bridge calls a Rust visitor once per sender, and `sender_list.rs` collects those calls into `SenderInfo`.
 
 Source files:
-- `packages/native/src/lib.rs`, `packages/native/src/types.rs`
+- `packages/native/src/lib.rs`, `packages/native/src/types.rs`, `packages/native/src/sender_list.rs`
 - `packages/native/src/mac/mod.rs`, `packages/native/src/mac/receiver.rs`, `packages/native/src/mac/ffi.rs`
 - `packages/native/src/win/mod.rs`, `packages/native/src/win/receiver.rs`, `packages/native/src/win/ffi.rs`
 - `packages/native/cpp/mac/syphon_bridge.mm`, `packages/native/cpp/mac/syphon_bridge.h`, `packages/native/cpp/win/spout_bridge.cpp`
