@@ -38,13 +38,18 @@ unsafe extern "C" fn visit_sender(
     uuid: *const c_char,
 ) {
     let visited = &mut *ctx.cast::<Visited>();
-    visited.push(read_sender(name, app_name, uuid));
+    visited.push(read_sender(as_text(name), as_text(app_name), as_text(uuid)));
 }
 
-unsafe fn read_sender(
-    name: *const c_char,
-    app_name: *const c_char,
-    uuid: *const c_char,
+/// A bridge's string for the duration of the visit; null means absent.
+unsafe fn as_text<'a>(text: *const c_char) -> Option<&'a CStr> {
+    (!text.is_null()).then(|| CStr::from_ptr(text))
+}
+
+fn read_sender(
+    name: Option<&CStr>,
+    app_name: Option<&CStr>,
+    uuid: Option<&CStr>,
 ) -> Result<SenderInfo, String> {
     let name = read_text(name)?.ok_or_else(|| "Missing 'name' field in sender info".to_string())?;
     Ok(SenderInfo {
@@ -54,14 +59,13 @@ unsafe fn read_sender(
     })
 }
 
-unsafe fn read_text(text: *const c_char) -> Result<Option<String>, String> {
-    if text.is_null() {
-        return Ok(None);
-    }
-    CStr::from_ptr(text)
-        .to_str()
-        .map(|s| Some(s.to_owned()))
-        .map_err(|e| format!("sender info is not UTF-8: {e}"))
+fn read_text(text: Option<&CStr>) -> Result<Option<String>, String> {
+    text.map(|t| {
+        t.to_str()
+            .map(str::to_owned)
+            .map_err(|e| format!("sender info is not UTF-8: {e}"))
+    })
+    .transpose()
 }
 
 #[cfg(test)]

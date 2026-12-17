@@ -1724,7 +1724,7 @@ void syphon_discovery_visit_servers(syphon_visit_server_fn visit, void* ctx) {
             NSString* name = desc[SyphonServerDescriptionNameKey];
             NSString* appName = desc[SyphonServerDescriptionAppNameKey];
             NSString* uuid = desc[SyphonServerDescriptionUUIDKey];
-            visit(ctx, name ? name.UTF8String : "", appName.UTF8String, uuid.UTF8String);
+            visit(ctx, name.UTF8String ?: "", appName.UTF8String, uuid.UTF8String);
         }
     }
 }

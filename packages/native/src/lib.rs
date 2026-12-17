@@ -1426,10 +1426,10 @@ pub fn close_native_handle(handle: napi::bindgen_prelude::Buffer) -> Result<()> 
 #[napi]
 pub fn list_senders() -> Result<Vec<JsSenderInfo>> {
     #[cfg(target_os = "macos")]
-    let infos = mac::receiver::list_servers().map_err(|e| Error::from_reason(e))?;
+    let infos = mac::receiver::list_servers().map_err(Error::from_reason)?;
 
     #[cfg(target_os = "windows")]
-    let infos = win::receiver::list_senders().map_err(|e| Error::from_reason(e))?;
+    let infos = win::receiver::list_senders().map_err(Error::from_reason)?;
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let infos: Vec<sender_list::SenderInfo> = Vec::new();
