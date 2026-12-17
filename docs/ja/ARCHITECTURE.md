@@ -299,10 +299,10 @@ flowchart TD
   WM --> WF --> WC --> WS
 ```
 
-napi-rs の公開面は `lib.rs` だけです。`#[cfg(target_os)]` でプラットフォームモジュールを選び、プラットフォームに依存しない push の仕組み（`PushSubscription`, `PendingHandles`）も `lib.rs` が持っています。各プラットフォームモジュールは生の C ハンドルを RAII 型で包み（`Drop` が対応する `*_destroy` を呼びます）、C ABI の宣言は `ffi.rs` にまとめています。ベンダー SDK を呼ぶのは C++/ObjC++ のブリッジです。Windows の送信側は `spoutDX` ヘルパーを使い、受信側は `SpoutSenderNames` / `SpoutFrameCount` / `SpoutDirectX` を直接扱います。`build.rs` は `vendor/` をワークスペースルートからの相対パスで解決します。
+napi-rs の公開面は `lib.rs` だけです。`#[cfg(target_os)]` でプラットフォームモジュールを選び、プラットフォームに依存しない push の仕組み（`PushSubscription`, `PendingHandles`）も `lib.rs` が持っています。各プラットフォームモジュールは生の C ハンドルを RAII 型で包み（`Drop` が対応する `*_destroy` を呼びます）、C ABI の宣言は `ffi.rs` にまとめています。ベンダー SDK を呼ぶのは C++/ObjC++ のブリッジです。Windows の送信側は `spoutDX` ヘルパーを使い、受信側は `SpoutSenderNames` / `SpoutFrameCount` / `SpoutDirectX` を直接扱います。`build.rs` は `vendor/` をワークスペースルートからの相対パスで解決します。送信元の検出では、各ブリッジが送信元ごとに Rust の visitor を 1 回呼び、`sender_list.rs` がその呼び出しを `SenderInfo` にまとめます。
 
 ソースファイル:
-- `packages/native/src/lib.rs`, `packages/native/src/types.rs`
+- `packages/native/src/lib.rs`, `packages/native/src/types.rs`, `packages/native/src/sender_list.rs`
 - `packages/native/src/mac/mod.rs`, `packages/native/src/mac/receiver.rs`, `packages/native/src/mac/ffi.rs`
 - `packages/native/src/win/mod.rs`, `packages/native/src/win/receiver.rs`, `packages/native/src/win/ffi.rs`
 - `packages/native/cpp/mac/syphon_bridge.mm`, `packages/native/cpp/mac/syphon_bridge.h`, `packages/native/cpp/win/spout_bridge.cpp`
