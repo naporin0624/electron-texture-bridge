@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.19.2](https://github.com/naporin0624/electron-texture-bridge/compare/renderer-v0.19.1...renderer-v0.19.2) (2026-12-17)
+
+
+### Miscellaneous Chores
+
+* **renderer:** Synchronize electron-texture-bridge versions
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @napolab/texture-bridge-core bumped to 0.19.2
+
 ## [0.19.1](https://github.com/naporin0624/electron-texture-bridge/compare/renderer-v0.19.0...renderer-v0.19.1) (2026-12-15)
 
 
